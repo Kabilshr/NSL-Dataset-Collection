@@ -27,3 +27,19 @@ threshold. Validate with real recordings before finalizing.
 
 Open: clock calibration accuracy on target hardware, exact ffprobe fit method eval,
 Safari capture support, retention policy wording, target-device 30/60-minute benchmark.
+
+## Phase 1–4 implementation decisions (2026-12-07)
+
+- Ingest tokens are `HMAC-SHA256(server secret, sessionId)` with the secret stored at
+  `<data>/.ingest_secret` (0600). This survives restarts without storing raw tokens.
+- The web client must send `X-NSL-Ingest`; this was missing in the first UI pass and
+  was caught only by a live browser + server check. Keep an integration check for
+  header-bearing requests, not just unit tests.
+- `dev` builds a binary and runs it directly instead of `go run`, because signalling
+  the wrapper orphaned the server child.
+- Vision extraction is deferred only when the worker *and* all three `.task` models
+  exist; otherwise proposals fall back to low-confidence anchor-only windows.
+- Review clips are generated on demand through the job queue and invalidated when a
+  reviewer changes a boundary.
+- Exports keep samples in `reviewed` (not `exported`) so datasets can be rebuilt;
+  export items and manifest hashes record what was produced.

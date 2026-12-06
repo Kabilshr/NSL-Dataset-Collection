@@ -1,56 +1,69 @@
 # Project state
 
-## Phase 0 — bootstrap: COMPLETE (2026-12-07)
-Verified — OpenCode 2.4.4; Bun 1.3.14; uv 0.11.14; Python 3.11.9; SQLite 3.54.0;
-macOS 27.2.1 arm64. Go and FFmpeg were missing from PATH, so Go 1.27.4 and FFmpeg 9.1
-were provisioned project-locally in `.tools/` (gitignored, no sudo, Go SHA-256 verified).
-Agent and skill discovery confirmed against the installed runtime.
+## Summary
 
-Locked contracts: `packages/contracts/openapi.yaml` (33 paths), `src/types.ts`,
-`src/worker.ts`; `docs/SCHEMA.md`, `docs/RECORDING-PROTOCOL.md`, `docs/RISKS.md`.
-Gate evidence: `bun run contracts:check` -> "contracts OK: 33 paths, 35 schemas";
-`bunx tsc -p packages/contracts --noEmit` -> clean.
+Phases 0–4 are implemented and gated with executed tests; phase 5 is design-only.
+No real participant data was used: all media is synthetic `testsrc`/`lavfi` generated
+locally. Nothing is uploaded anywhere.
 
-## Phase 1 — foundation: COMPLETE (backend + scripts)
-Implemented Go service (SQLite migrations, durable streamed chunk ingest, session
-state machine, vocabulary CSV/XLSX parsing, participants/consent, settings, volumes,
-SSE bus, job runner, graceful shutdown) and Bun scripts: setup, doctor, dev, build,
-start, test, benchmark. Evidence: `go build ./...`, `go vet ./...`, `go test ./...`
-(all packages pass), synthetic end-to-end test passes.
+## Phase 0 — bootstrap: COMPLETE
+OpenCode 2.4.4, Bun 1.3.14, uv 0.11.14, Python 3.11.9, SQLite 3.54.0, macOS 27.2.1
+arm64. Go was absent from PATH, so Go 1.27.4 and FFmpeg 9.1 were provisioned
+project-locally in `.tools/` (gitignored, no sudo, Go SHA-256 verified from go.dev).
 
-## Phase 2 — collection: backend COMPLETE, UI in progress
-Streamed chunks with 8 MiB cap, idempotent replay, gap and conflict rejection,
-ingest token, event timeline, pause/resume/finish, recovery that truncates missing
-chunk rows, disk availability checks, automatic provisional/job creation. Synthetic
-collection test verifies ffprobe decodability, source byte equality, proposal output
-and recovery. UI is being completed in apps/web.
+Locked: `packages/contracts/openapi.yaml` (33 paths), `src/types.ts`, `src/worker.ts`,
+`docs/SCHEMA.md`, `docs/RECORDING-PROTOCOL.md`, `docs/RISKS.md`.
+Evidence: `bun run contracts:check` cross-checks the Go router (0 drift).
 
-## Phase 3 — processing: COMPLETE (synthetic evidence only)
-Vision worker verified: `uv sync` (mediapipe 0.10.35, Python 3.11.15), health returns
-`missingModels: []`, `pytest` 60 passed, and an opt-in Go test
-(`NSL_WORKER_E2E=1 go test ./internal/api -run TestWorkerFeaturePipeline`) produced a
-`features-v1` artifact and a proposed sample with confidence/uncertainty.
-FFmpeg concat + probe with failure state, exact re-encoded clip export, on-demand
-worker client, motion-energy boundary proposals with confidence/uncertainty and
-negative candidates (idle, unrelated_movement, no_signer), no fixed offsets, no auto
-approval. Tests cover static holds, missing landmarks, multi-sign sessions, anchor
-fallback. Real NSL validation remains pending.
+## Phase 1 — foundation: COMPLETE
+Go service with SQLite migrations, streamed durable ingest, state machine, JSON API,
+SSE, SQLite job runner, static UI serving, graceful shutdown. Bun scripts: setup,
+doctor, dev (builds and runs the binary, no orphaned `go run`), build, start, test,
+benchmark. Mistake found in a first pass (dev wrote to `apps/server/data`) and fixed.
+
+Evidence: `bun run setup` → 0 blocking; `bun run doctor` → no blocking problems;
+`bun run build`; `bun run start` served UI and health, SIGTERM logged
+"stopped cleanly"; `bun run dev` served Vite proxy and shut down cleanly.
+
+## Phase 2 — collection: COMPLETE (synthetic)
+Chunk durability (temp → fsync → rename → dir fsync → DB commit), 8 MiB cap,
+HMAC ingest tokens, idempotent replay, gap/conflict/hash rejection, pause/resume,
+recovery truncation, disk checks, per-session label validation. UI implements
+consent, CSV/XLSX preview/import, camera preview, bounded 8-chunk/16 MiB queue,
+ordered retries, backpressure banner, keyboard shortcuts, and visible failures.
+
+Live UI verification (in-app browser against the built server): participant created,
+training+retention consent recorded, vocabulary CSV previewed (UTF-8 Nepali, 2 rows)
+and imported; Setup/Session/Review/Exports/Dashboard rendered with zero console
+errors. A missing `X-NSL-Ingest` header in the web client was found during this check
+and fixed. Camera/MediaRecorder capture itself was not exercised (permission prompt).
+
+## Phase 3 — processing: COMPLETE (synthetic)
+FFmpeg concat/probe with explicit failed state, exact re-encoded review/export clips,
+on-demand MediaPipe worker (60 Python tests, 23 packages), Go orchestration requiring
+model assets before deferring to extraction, motion-energy proposals with confidence,
+uncertainty and negative candidates; no fixed offsets and no auto approval.
+
+Evidence: `NSL_WORKER_E2E=1 go test ./internal/api -run TestWorkerFeaturePipeline`
+produced `features-v1` (model `mediapipe-0.10.35`, 1.1 KB for a blank clip) and a
+`proposed` sample. Boundary tests cover static holds, missing landmarks, multiple
+signs and anchor fallback. Real NSL footage is still unverified.
 
 ## Phase 4 — dataset management: COMPLETE (backend + harness)
-Review queue API with versioned annotations and optimistic concurrency, statistics,
-UTF-8 CSV/JSON/XLSX manifests, relative paths, SHA-256 checksums, consent-filtered
-exports with recorded exclusions, privacy assertion (no internal participant ids).
-Benchmark harness ran: 30-chunk smoke, 0 RSS growth; per-chunk 42 KiB allocations.
-Target-device 30/60-minute benchmark remains pending.
+Versioned review with optimistic concurrency, on-demand clips, statistics, CSV/JSON/
+XLSX manifests, relative paths, checksums verified against bytes, consent-filtered
+exports with exclusion reasons, privacy assertion (no participant id in manifests).
+Benchmark harness: 30-chunk smoke showed 0 RSS growth; 42 KiB allocated per 256 KiB
+chunk. **No 30/60-minute target-device benchmark has been run.**
 
 ## Phase 5 — distributed design: COMPLETE (design only)
-See docs/DISTRIBUTED-DESIGN.md. No sync/upload code by design.
+`docs/DISTRIBUTED-DESIGN.md`; no sync or upload code exists.
 
-## Blockers
-- No target-device camera/benchmark evidence; no real participant data (by policy).
-- MediaPipe worker installed and tested on synthetic video; real NSL footage unverified.
-- Safari/mp4 capture path unverified.
-- Web UI build gate pending until apps/web lands.
+## Blockers / unverified
+- Camera/MediaRecorder behaviour, browser-internal buffer, Safari/mp4 path.
+- 30/60-minute recording memory on the real collection device.
+- Real NSL recordings and boundary accuracy against them (consent required).
+- MediaPipe handedness assumes mirrored input; unmirrored use may swap hands.
 
 ## Latest checkpoint
-`4270f01 feat(server): implement streaming ingest, sessions, jobs and export pipeline`
+`99ea43e fix(dev): run the built server binary to avoid orphaned go run children`
