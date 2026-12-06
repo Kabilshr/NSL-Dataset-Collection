@@ -11,7 +11,7 @@ if (!go) {
 }
 const addr = process.env.NSL_ADDR ?? "127.0.0.1:8787";
 const children = [
-  spawnChild("api", [go, "run", "./cmd/nsl-server", "--addr", addr, "--data", process.env.NSL_DATA ?? "./data"], join(root, "apps/server"), toolEnv()),
+  spawnChild("api", [go, "run", "./cmd/nsl-server", "--addr", addr, "--data", process.env.NSL_DATA ?? join(root, "data")], join(root, "apps/server"), toolEnv()),
   spawnChild("web", [findBin("bun") ?? "bun", "run", "dev"], join(root, "apps/web"), toolEnv()),
 ];
 installSignalHandlers(children);

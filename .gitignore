@@ -33,6 +33,7 @@ apps/server/dist/
 
 # --- Local databases ---
 /data/
+/apps/server/data/
 *.sqlite
 *.sqlite3
 *.sqlite-*
