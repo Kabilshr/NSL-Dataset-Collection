@@ -214,7 +214,7 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 			}
 		}
 	}
-	if _, featuresErr := a.Store.Asset(ctx, p.SessionID, "features", ""); featuresErr != nil && a.Vision.Available() {
+	if _, featuresErr := a.Store.Asset(ctx, p.SessionID, "features", ""); featuresErr != nil && a.Vision.Available() && a.Vision.ModelsPresent() {
 		// Defer to the worker; extraction re-enqueues proposal analysis.
 		_, err := a.Store.EnqueueJob(ctx, "extract_features", "features:"+p.SessionID, sessionPayload{p.SessionID})
 		return err

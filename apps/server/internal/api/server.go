@@ -218,9 +218,14 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		ff["version"] = s.App.Tools.Version(ctx)
 	}
 	health["ffmpeg"] = ff
-	worker := map[string]any{"available": s.App.Vision.Available()}
-	if !s.App.Vision.Available() {
+	workerReady := s.App.Vision.Available() && s.App.Vision.ModelsPresent()
+	worker := map[string]any{"available": workerReady}
+	switch {
+	case !s.App.Vision.Available():
 		worker["note"] = "run bun run setup to install the uv worker environment"
+	case !s.App.Vision.ModelsPresent():
+		worker["note"] = "worker installed but MediaPipe models are missing; run workers/vision/fetch_models.py"
+		worker["missingModels"] = s.App.Vision.MissingModels()
 	}
 	health["worker"] = worker
 	writeJSON(w, http.StatusOK, health)

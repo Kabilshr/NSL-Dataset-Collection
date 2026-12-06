@@ -3,20 +3,20 @@ package store
 // Wire-shaped models. JSON tags mirror packages/contracts/src/types.ts.
 
 type Settings struct {
-	DefaultVolumeID   string          `json:"defaultVolumeId,omitempty"`
-	TargetRepetitions int             `json:"targetRepetitions"`
-	AutoProvisional   bool            `json:"autoProvisional"`
+	DefaultVolumeID   string           `json:"defaultVolumeId,omitempty"`
+	TargetRepetitions int              `json:"targetRepetitions"`
+	AutoProvisional   bool             `json:"autoProvisional"`
 	RecordingProfile  RecordingProfile `json:"recordingProfile"`
-	RetentionDays     int             `json:"retentionDays,omitempty"`
+	RetentionDays     int              `json:"retentionDays,omitempty"`
 }
 
 type RecordingProfile struct {
-	Width               int    `json:"width"`
-	Height              int    `json:"height"`
-	FPS                 int    `json:"fps"`
-	VideoBitsPerSecond  int    `json:"videoBitsPerSecond"`
-	Container           string `json:"container,omitempty"`
-	MimeType            string `json:"mimeType,omitempty"`
+	Width              int    `json:"width"`
+	Height             int    `json:"height"`
+	FPS                int    `json:"fps"`
+	VideoBitsPerSecond int    `json:"videoBitsPerSecond"`
+	Container          string `json:"container,omitempty"`
+	MimeType           string `json:"mimeType,omitempty"`
 }
 
 func DefaultSettings() Settings {
@@ -41,12 +41,12 @@ type Volume struct {
 }
 
 type VocabularyRow struct {
-	Ordinal      int    `json:"ordinal"`
-	SignID       string `json:"signId"`
-	LabelNe      string `json:"labelNe"`
-	LabelEn      string `json:"labelEn,omitempty"`
-	Kind         string `json:"kind,omitempty"`
-	Repetitions  int    `json:"repetitions,omitempty"`
+	Ordinal     int    `json:"ordinal"`
+	SignID      string `json:"signId"`
+	LabelNe     string `json:"labelNe"`
+	LabelEn     string `json:"labelEn,omitempty"`
+	Kind        string `json:"kind,omitempty"`
+	Repetitions int    `json:"repetitions,omitempty"`
 }
 
 type VocabularyIssue struct {
@@ -65,13 +65,13 @@ type VocabularyPreview struct {
 }
 
 type VocabularyImport struct {
-	ID           string `json:"id"`
-	SourceName   string `json:"sourceName"`
-	SHA256       string `json:"sha256"`
-	Format       string `json:"format"`
-	RowCount     int    `json:"rowCount"`
-	CreatedAtMs  int64  `json:"createdAtMs"`
-	Rows         []VocabularyRow `json:"rows,omitempty"`
+	ID          string          `json:"id"`
+	SourceName  string          `json:"sourceName"`
+	SHA256      string          `json:"sha256"`
+	Format      string          `json:"format"`
+	RowCount    int             `json:"rowCount"`
+	CreatedAtMs int64           `json:"createdAtMs"`
+	Rows        []VocabularyRow `json:"rows,omitempty"`
 }
 
 type Participant struct {
@@ -82,17 +82,17 @@ type Participant struct {
 }
 
 type Consent struct {
-	ID              string `json:"id"`
-	ParticipantID   string `json:"participantId"`
-	Version         string `json:"version"`
-	GrantedAtMs     int64  `json:"grantedAtMs"`
-	RevokedAtMs     *int64 `json:"revokedAtMs,omitempty"`
-	RevokeReason    string `json:"revokeReason,omitempty"`
-	ScopeTraining   bool   `json:"scopeTraining"`
-	ScopeRetention  bool   `json:"scopeRetention"`
-	ScopeSharing    bool   `json:"scopeSharing"`
+	ID               string `json:"id"`
+	ParticipantID    string `json:"participantId"`
+	Version          string `json:"version"`
+	GrantedAtMs      int64  `json:"grantedAtMs"`
+	RevokedAtMs      *int64 `json:"revokedAtMs,omitempty"`
+	RevokeReason     string `json:"revokeReason,omitempty"`
+	ScopeTraining    bool   `json:"scopeTraining"`
+	ScopeRetention   bool   `json:"scopeRetention"`
+	ScopeSharing     bool   `json:"scopeSharing"`
 	RetentionUntilMs *int64 `json:"retentionUntilMs,omitempty"`
-	DocumentSHA256  string `json:"documentSha256,omitempty"`
+	DocumentSHA256   string `json:"documentSha256,omitempty"`
 }
 
 type ConsentInput struct {
@@ -105,23 +105,23 @@ type ConsentInput struct {
 }
 
 type Session struct {
-	ID              string           `json:"id"`
-	ParticipantID   string           `json:"participantId"`
-	ParticipantCode string           `json:"participantCode,omitempty"`
-	VocabularyImportID string        `json:"vocabularyImportId,omitempty"`
-	VolumeID        string           `json:"volumeId,omitempty"`
-	State           string           `json:"state"`
-	TargetRepetitions int            `json:"targetRepetitions"`
-	CreatedAtMs     int64            `json:"createdAtMs"`
-	StartedAtMs     *int64           `json:"startedAtMs,omitempty"`
-	EndedAtMs       *int64           `json:"endedAtMs,omitempty"`
-	LastSeq         int              `json:"lastSeq"`
-	LastEventSeq    int              `json:"lastEventSeq"`
-	DurationMs      *int64           `json:"durationMs,omitempty"`
-	Profile         RecordingProfile `json:"profile"`
-	Notes           string           `json:"notes,omitempty"`
-	FailureReason   string           `json:"failureReason,omitempty"`
-	IngestTokenHash string           `json:"-"`
+	ID                 string           `json:"id"`
+	ParticipantID      string           `json:"participantId"`
+	ParticipantCode    string           `json:"participantCode,omitempty"`
+	VocabularyImportID string           `json:"vocabularyImportId,omitempty"`
+	VolumeID           string           `json:"volumeId,omitempty"`
+	State              string           `json:"state"`
+	TargetRepetitions  int              `json:"targetRepetitions"`
+	CreatedAtMs        int64            `json:"createdAtMs"`
+	StartedAtMs        *int64           `json:"startedAtMs,omitempty"`
+	EndedAtMs          *int64           `json:"endedAtMs,omitempty"`
+	LastSeq            int              `json:"lastSeq"`
+	LastEventSeq       int              `json:"lastEventSeq"`
+	DurationMs         *int64           `json:"durationMs,omitempty"`
+	Profile            RecordingProfile `json:"profile"`
+	Notes              string           `json:"notes,omitempty"`
+	FailureReason      string           `json:"failureReason,omitempty"`
+	IngestTokenHash    string           `json:"-"`
 }
 
 type SessionLabel struct {
@@ -147,13 +147,13 @@ type SessionDetail struct {
 }
 
 type Chunk struct {
-	Seq            int    `json:"seq"`
-	RelPath        string `json:"relpath"`
-	Bytes          int64  `json:"bytes"`
-	SHA256         string `json:"sha256"`
-	ClientMediaMs  int64  `json:"mediaMs"`
-	ClientWallMs   int64  `json:"wallMs"`
-	ServerReceivedMs int64 `json:"serverReceivedMs"`
+	Seq              int    `json:"seq"`
+	RelPath          string `json:"relpath"`
+	Bytes            int64  `json:"bytes"`
+	SHA256           string `json:"sha256"`
+	ClientMediaMs    int64  `json:"mediaMs"`
+	ClientWallMs     int64  `json:"wallMs"`
+	ServerReceivedMs int64  `json:"serverReceivedMs"`
 }
 
 type ChunkAck struct {
@@ -166,23 +166,23 @@ type ChunkAck struct {
 }
 
 type Event struct {
-	ID              string `json:"id,omitempty"`
-	SessionID       string `json:"-"`
-	Seq             int    `json:"seq"`
-	ClientEventID   string `json:"clientEventId"`
-	Type            string `json:"type"`
-	LabelOrdinal    *int   `json:"labelOrdinal,omitempty"`
-	RepetitionIndex *int   `json:"repetitionIndex,omitempty"`
-	ClientMediaMs   *int64 `json:"mediaMs,omitempty"`
-	ClientWallMs    int64  `json:"wallMs"`
-	ServerReceivedMs int64 `json:"serverReceivedMs"`
-	Payload         any    `json:"payload,omitempty"`
+	ID               string `json:"id,omitempty"`
+	SessionID        string `json:"-"`
+	Seq              int    `json:"seq"`
+	ClientEventID    string `json:"clientEventId"`
+	Type             string `json:"type"`
+	LabelOrdinal     *int   `json:"labelOrdinal,omitempty"`
+	RepetitionIndex  *int   `json:"repetitionIndex,omitempty"`
+	ClientMediaMs    *int64 `json:"mediaMs,omitempty"`
+	ClientWallMs     int64  `json:"wallMs"`
+	ServerReceivedMs int64  `json:"serverReceivedMs"`
+	Payload          any    `json:"payload,omitempty"`
 }
 
 type Timeline struct {
-	SessionID string   `json:"sessionId"`
-	Events    []Event  `json:"events"`
-	Chunks    []Chunk  `json:"chunks"`
+	SessionID string    `json:"sessionId"`
+	Events    []Event   `json:"events"`
+	Chunks    []Chunk   `json:"chunks"`
 	ClockFit  *ClockFit `json:"clockFit,omitempty"`
 }
 
@@ -193,23 +193,23 @@ type ClockFit struct {
 }
 
 type Sample struct {
-	ID             string  `json:"id"`
-	SessionID      string  `json:"sessionId"`
-	LabelOrdinal   int     `json:"labelOrdinal"`
-	SignID         string  `json:"signId"`
-	LabelNe        string  `json:"labelNe"`
-	RepetitionIndex int    `json:"repetitionIndex"`
-	State          string  `json:"state"`
-	StartMs        *int64  `json:"startMs,omitempty"`
-	EndMs          *int64  `json:"endMs,omitempty"`
-	StartSource    string  `json:"startSource,omitempty"`
-	EndSource      string  `json:"endSource,omitempty"`
-	Confidence     *float64 `json:"confidence,omitempty"`
-	UncertaintyMs  *int64  `json:"uncertaintyMs,omitempty"`
-	NegativeClass  string  `json:"negativeClass,omitempty"`
-	Version        int     `json:"version"`
-	CreatedAtMs    int64   `json:"createdAtMs"`
-	UpdatedAtMs    int64   `json:"updatedAtMs"`
+	ID              string   `json:"id"`
+	SessionID       string   `json:"sessionId"`
+	LabelOrdinal    int      `json:"labelOrdinal"`
+	SignID          string   `json:"signId"`
+	LabelNe         string   `json:"labelNe"`
+	RepetitionIndex int      `json:"repetitionIndex"`
+	State           string   `json:"state"`
+	StartMs         *int64   `json:"startMs,omitempty"`
+	EndMs           *int64   `json:"endMs,omitempty"`
+	StartSource     string   `json:"startSource,omitempty"`
+	EndSource       string   `json:"endSource,omitempty"`
+	Confidence      *float64 `json:"confidence,omitempty"`
+	UncertaintyMs   *int64   `json:"uncertaintyMs,omitempty"`
+	NegativeClass   string   `json:"negativeClass,omitempty"`
+	Version         int      `json:"version"`
+	CreatedAtMs     int64    `json:"createdAtMs"`
+	UpdatedAtMs     int64    `json:"updatedAtMs"`
 }
 
 type SampleVersion struct {
@@ -227,11 +227,11 @@ type SampleVersion struct {
 
 type SampleDetail struct {
 	Sample
-	FeaturesPath    string         `json:"featuresPath,omitempty"`
-	FeaturesVersion string         `json:"featuresVersion,omitempty"`
-	Model           string         `json:"model,omitempty"`
-	ClipPath        string         `json:"clipPath,omitempty"`
-	Provenance      map[string]any `json:"provenance,omitempty"`
+	FeaturesPath    string          `json:"featuresPath,omitempty"`
+	FeaturesVersion string          `json:"featuresVersion,omitempty"`
+	Model           string          `json:"model,omitempty"`
+	ClipPath        string          `json:"clipPath,omitempty"`
+	Provenance      map[string]any  `json:"provenance,omitempty"`
 	Versions        []SampleVersion `json:"versions"`
 }
 
@@ -269,18 +269,18 @@ type ExportFilters struct {
 }
 
 type Export struct {
-	ID             string         `json:"id"`
-	Name           string         `json:"name"`
-	State          string         `json:"state"`
-	VolumeID       string         `json:"volumeId,omitempty"`
-	RelPath        string         `json:"relpath,omitempty"`
-	Filters        ExportFilters  `json:"-"`
-	SampleCount    int            `json:"sampleCount"`
-	ExcludedCount  int            `json:"excludedCount"`
-	ManifestSHA256 string         `json:"manifestSha256,omitempty"`
-	LastError      string         `json:"lastError,omitempty"`
-	CreatedAtMs    int64          `json:"createdAtMs"`
-	CompletedAtMs  *int64         `json:"completedAtMs,omitempty"`
+	ID             string        `json:"id"`
+	Name           string        `json:"name"`
+	State          string        `json:"state"`
+	VolumeID       string        `json:"volumeId,omitempty"`
+	RelPath        string        `json:"relpath,omitempty"`
+	Filters        ExportFilters `json:"-"`
+	SampleCount    int           `json:"sampleCount"`
+	ExcludedCount  int           `json:"excludedCount"`
+	ManifestSHA256 string        `json:"manifestSha256,omitempty"`
+	LastError      string        `json:"lastError,omitempty"`
+	CreatedAtMs    int64         `json:"createdAtMs"`
+	CompletedAtMs  *int64        `json:"completedAtMs,omitempty"`
 }
 
 type ManifestClip struct {
@@ -314,7 +314,7 @@ type Stats struct {
 	Sessions     map[string]int `json:"sessions"`
 	Samples      map[string]int `json:"samples"`
 	Labels       struct {
-		Total                  int `json:"total"`
+		Total                   int `json:"total"`
 		WithReviewedRepetitions int `json:"withReviewedRepetitions"`
 	} `json:"labels"`
 	Storage struct {

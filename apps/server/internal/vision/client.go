@@ -15,8 +15,34 @@ import (
 
 // Client invokes the one-shot JSON-stdio Python worker.
 type Client struct {
-	Python string // path to venv python
-	Script string // path to worker.py
+	Python    string // path to venv python
+	Script    string // path to worker.py
+	ModelsDir string // directory holding the MediaPipe .task assets
+}
+
+var modelFiles = []string{"hand_landmarker.task", "pose_landmarker_lite.task", "face_landmarker.task"}
+
+// ModelsPresent reports whether the reproducible model assets have been fetched.
+func (c Client) ModelsPresent() bool {
+	if c.ModelsDir == "" {
+		return false
+	}
+	for _, name := range modelFiles {
+		if _, err := os.Stat(filepath.Join(c.ModelsDir, name)); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+func (c Client) MissingModels() []string {
+	missing := []string{}
+	for _, name := range modelFiles {
+		if _, err := os.Stat(filepath.Join(c.ModelsDir, name)); err != nil {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }
 
 func (c Client) Available() bool {
@@ -46,11 +72,11 @@ type Response struct {
 	JobID           string `json:"jobId"`
 	OK              bool   `json:"ok"`
 	Result          struct {
-		Kind        string `json:"kind"`
-		FeaturesPath string `json:"featuresPath"`
-		FrameCount  int    `json:"frameCount"`
-		Meta        map[string]any `json:"meta"`
-		Health      *struct {
+		Kind         string         `json:"kind"`
+		FeaturesPath string         `json:"featuresPath"`
+		FrameCount   int            `json:"frameCount"`
+		Meta         map[string]any `json:"meta"`
+		Health       *struct {
 			PythonVersion    string   `json:"pythonVersion"`
 			MediapipeVersion string   `json:"mediapipeVersion"`
 			MissingModels    []string `json:"missingModels"`

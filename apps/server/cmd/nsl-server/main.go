@@ -69,8 +69,9 @@ func main() {
 	writeDir := filepath.Dir(*dataDir)
 	_ = writeDir
 	visionClient := vision.Client{
-		Python: envOr("NSL_WORKER_PYTHON", filepath.Join("workers", "vision", ".venv", "bin", "python")),
-		Script: envOr("NSL_WORKER_SCRIPT", filepath.Join("workers", "vision", "worker.py")),
+		Python:    resolveUp(envOr("NSL_WORKER_PYTHON", filepath.Join("workers", "vision", ".venv", "bin", "python"))),
+		Script:    resolveUp(envOr("NSL_WORKER_SCRIPT", filepath.Join("workers", "vision", "worker.py"))),
+		ModelsDir: resolveUp(envOr("NSL_WORKER_MODELS", filepath.Join("workers", "vision", "models"))),
 	}
 	if !visionClient.Available() {
 		log.Warn("vision worker not installed; boundary proposals will be anchor-only until setup")
@@ -164,6 +165,34 @@ func recoverInterrupted(ctx context.Context, st *store.Store, log *slog.Logger) 
 		}
 		log.Info("recovered session", "session", sess.ID, "removedChunks", removed, "gapAt", gapAt, "state", sess.State)
 	}
+}
+
+// resolveUp makes a relative project path work from apps/server as well as the
+// repository root (dev script runs the server from apps/server).
+func resolveUp(path string) string {
+	if filepath.IsAbs(path) {
+		return path
+	}
+	if _, err := os.Stat(path); err == nil {
+		return path
+	}
+	cwd, err := os.Getwd()
+	if err != nil {
+		return path
+	}
+	dir := cwd
+	for i := 0; i < 5; i++ {
+		candidate := filepath.Join(dir, path)
+		if _, err := os.Stat(candidate); err == nil {
+			return candidate
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return path
 }
 
 func envOr(key, def string) string {

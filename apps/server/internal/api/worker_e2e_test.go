@@ -25,6 +25,7 @@ func TestWorkerFeaturePipeline(t *testing.T) {
 	vc := vision.Client{
 		Python: filepath.Join(root, "workers/vision/.venv/bin/python"),
 		Script: filepath.Join(root, "workers/vision/worker.py"),
+		ModelsDir: filepath.Join(root, "workers/vision/models"),
 	}
 	if !vc.Available() {
 		t.Skip("vision worker not installed")
