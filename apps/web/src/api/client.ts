@@ -1,0 +1,336 @@
+import { API_PREFIX } from "@nsl/contracts";
+import type {
+  ApiErrorCode,
+  ChunkAck,
+  Consent,
+  ConsentInput,
+  ExportCreate,
+  ExportJob,
+  Health,
+  Job,
+  Manifest,
+  Participant,
+  Sample,
+  SampleDetail,
+  SampleState,
+  SampleUpdate,
+  SampleVersion,
+  Session,
+  SessionCreate,
+  SessionDetail,
+  SessionState,
+  Settings,
+  Stats,
+  Timeline,
+  TimelineEvent,
+  VocabularyImport,
+  VocabularyImportDetail,
+  VocabularyPreview,
+  Volume,
+  EventInput,
+} from "@nsl/contracts";
+
+const REQUEST_TIMEOUT_MS = 20_000;
+
+const KNOWN_ERROR_CODES = new Set<ApiErrorCode>([
+  "bad_request",
+  "not_found",
+  "conflict",
+  "consent_required",
+  "chunk_conflict",
+  "chunk_gap",
+  "too_large",
+  "storage_unavailable",
+  "state_invalid",
+  "version_conflict",
+  "internal",
+]);
+
+export class ApiError extends Error {
+  readonly code: ApiErrorCode | "network";
+  readonly status: number;
+  readonly detail?: unknown;
+
+  constructor(code: ApiErrorCode | "network", message: string, status: number, detail?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.code = code;
+    this.status = status;
+    if (detail !== undefined) this.detail = detail;
+  }
+
+  get retryable(): boolean {
+    return (
+      this.code === "network" ||
+      this.code === "storage_unavailable" ||
+      this.status === 0 ||
+      this.status === 408 ||
+      this.status === 429 ||
+      this.status >= 500
+    );
+  }
+}
+
+export function isApiError(error: unknown): error is ApiError {
+  return error instanceof ApiError;
+}
+
+export function errorMessage(error: unknown): string {
+  if (error instanceof Error) return error.message;
+  if (typeof error === "string") return error;
+  return "Unexpected error";
+}
+
+export interface ApiClientOptions {
+  baseUrl?: string;
+  fetchImpl?: typeof fetch;
+}
+
+export interface SamplesPage {
+  total: number;
+  samples: Sample[];
+}
+
+export interface UploadChunkRequest {
+  seq: number;
+  sha256: string;
+  mediaMs: number;
+  wallMs: number;
+  container: "webm" | "mp4";
+  blob: Blob;
+}
+
+export interface ListSamplesQuery {
+  sessionId?: string;
+  state?: SampleState;
+  negativeClass?: string;
+  limit?: number;
+  offset?: number;
+}
+
+type QueryValue = string | number | boolean | undefined | null;
+
+function queryString(params: Record<string, QueryValue>): string {
+  const search = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value === undefined || value === null || value === "") continue;
+    search.set(key, String(value));
+  }
+  const encoded = search.toString();
+  return encoded ? `?${encoded}` : "";
+}
+
+function extractApiError(body: unknown): { code?: string; message?: string; detail?: unknown } {
+  if (typeof body !== "object" || body === null) return {};
+  const record = body as Record<string, unknown>;
+  const error = record["error"];
+  if (typeof error !== "object" || error === null) return {};
+  const inner = error as Record<string, unknown>;
+  const result: { code?: string; message?: string; detail?: unknown } = {};
+  if (typeof inner["code"] === "string") result.code = inner["code"];
+  if (typeof inner["message"] === "string") result.message = inner["message"];
+  if ("detail" in inner) result.detail = inner["detail"];
+  return result;
+}
+
+function fallbackCode(status: number): ApiErrorCode {
+  if (status === 400) return "bad_request";
+  if (status === 404) return "not_found";
+  if (status === 409) return "conflict";
+  if (status === 413) return "too_large";
+  if (status >= 500) return "internal";
+  return "bad_request";
+}
+
+function timeoutSignal(): AbortSignal | undefined {
+  const candidate = AbortSignal as unknown as { timeout?: (ms: number) => AbortSignal };
+  return typeof candidate.timeout === "function" ? candidate.timeout(REQUEST_TIMEOUT_MS) : undefined;
+}
+
+async function readBody(response: Response): Promise<unknown> {
+  const text = await response.text();
+  if (!text) return undefined;
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    return text;
+  }
+}
+
+export type ApiClient = ReturnType<typeof createApiClient>;
+
+export function createApiClient(options: ApiClientOptions = {}) {
+  const baseUrl = (options.baseUrl ?? API_PREFIX).replace(/\/+$/, "");
+  const fetchImpl = options.fetchImpl ?? fetch;
+
+  async function request<T>(path: string, init?: RequestInit): Promise<T> {
+    let response: Response;
+    const signal = init?.signal ?? timeoutSignal();
+    try {
+      response = await fetchImpl(`${baseUrl}${path}`, {
+        ...init,
+        ...(signal ? { signal } : {}),
+      });
+    } catch (error) {
+      const timedOut =
+        error instanceof Error && (error.name === "TimeoutError" || error.name === "AbortError");
+      throw new ApiError(
+        "network",
+        timedOut
+          ? `The collector service at ${baseUrl} did not respond within ${REQUEST_TIMEOUT_MS / 1000} seconds.`
+          : `Cannot reach the local collector service at ${baseUrl}. ${errorMessage(error)}`,
+        0,
+      );
+    }
+
+    const body = await readBody(response);
+    if (!response.ok) {
+      const extracted = extractApiError(body);
+      const code: ApiErrorCode =
+        extracted.code && KNOWN_ERROR_CODES.has(extracted.code as ApiErrorCode)
+          ? (extracted.code as ApiErrorCode)
+          : fallbackCode(response.status);
+      throw new ApiError(
+        code,
+        extracted.message ?? `Request failed with HTTP ${response.status}`,
+        response.status,
+        extracted.detail,
+      );
+    }
+    return body as T;
+  }
+
+  function jsonInit(method: string, body: unknown): RequestInit {
+    return {
+      method,
+      headers: { "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify(body),
+    };
+  }
+
+  function fileForm(file: File): FormData {
+    const form = new FormData();
+    form.append("file", file, file.name);
+    return form;
+  }
+
+  return {
+    baseUrl,
+
+    getHealth: () => request<Health>("/health"),
+    getTime: () => request<{ serverTimeMs: number }>("/time"),
+
+    getSettings: () => request<Settings>("/settings"),
+    putSettings: (settings: Settings) => request<Settings>("/settings", jsonInit("PUT", settings)),
+
+    listVolumes: () => request<{ volumes: Volume[] }>("/volumes"),
+    createVolume: (input: { label: string; rootPath: string; mode?: "local" | "external" }) =>
+      request<Volume>("/volumes", jsonInit("POST", input)),
+    checkVolume: (volumeId: string) =>
+      request<Volume>(`/volumes/${encodeURIComponent(volumeId)}/check`, { method: "POST" }),
+
+    previewVocabulary: (file: File) =>
+      request<VocabularyPreview>("/vocabulary/preview", { method: "POST", body: fileForm(file) }),
+    importVocabulary: (file: File) =>
+      request<VocabularyImport>("/vocabulary/imports", { method: "POST", body: fileForm(file) }),
+    listVocabularyImports: () => request<{ imports: VocabularyImport[] }>("/vocabulary/imports"),
+    getVocabularyImport: (importId: string) =>
+      request<VocabularyImportDetail>(`/vocabulary/imports/${encodeURIComponent(importId)}`),
+
+    listParticipants: () => request<{ participants: Participant[] }>("/participants"),
+    createParticipant: (input: { code?: string } = {}) =>
+      request<Participant>("/participants", jsonInit("POST", input)),
+    listConsents: (participantId: string) =>
+      request<{ consents: Consent[] }>(`/participants/${encodeURIComponent(participantId)}/consents`),
+    createConsent: (participantId: string, input: ConsentInput) =>
+      request<Consent>(
+        `/participants/${encodeURIComponent(participantId)}/consents`,
+        jsonInit("POST", input),
+      ),
+    revokeConsent: (consentId: string, reason?: string) =>
+      request<Consent>(
+        `/consents/${encodeURIComponent(consentId)}/revoke`,
+        jsonInit("POST", reason ? { reason } : {}),
+      ),
+
+    listSessions: (query: { state?: SessionState; limit?: number } = {}) =>
+      request<{ sessions: Session[] }>(`/sessions${queryString(query)}`),
+    createSession: (input: SessionCreate) =>
+      request<SessionDetail>("/sessions", jsonInit("POST", input)),
+    getSession: (sessionId: string) =>
+      request<SessionDetail>(`/sessions/${encodeURIComponent(sessionId)}`),
+    startSession: (sessionId: string) =>
+      request<SessionDetail>(`/sessions/${encodeURIComponent(sessionId)}/start`, { method: "POST" }),
+    pauseSession: (sessionId: string) =>
+      request<Session>(`/sessions/${encodeURIComponent(sessionId)}/pause`, { method: "POST" }),
+    resumeSession: (sessionId: string) =>
+      request<Session>(`/sessions/${encodeURIComponent(sessionId)}/resume`, { method: "POST" }),
+    finishSession: (sessionId: string) =>
+      request<Session>(`/sessions/${encodeURIComponent(sessionId)}/finish`, { method: "POST" }),
+    recoverSession: (sessionId: string) =>
+      request<SessionDetail>(`/sessions/${encodeURIComponent(sessionId)}/recover`, { method: "POST" }),
+
+    uploadChunk: (sessionId: string, input: UploadChunkRequest, ingestToken?: string) => {
+      const query = queryString({
+        seq: input.seq,
+        sha256: input.sha256,
+        mediaMs: input.mediaMs,
+        wallMs: input.wallMs,
+        container: input.container,
+      });
+      return request<ChunkAck>(`/sessions/${encodeURIComponent(sessionId)}/chunks${query}`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/octet-stream",
+          accept: "application/json",
+          ...(ingestToken ? { "X-NSL-Ingest": ingestToken } : {}),
+        },
+        body: input.blob,
+      });
+    },
+    recordEvent: (sessionId: string, event: EventInput, ingestToken?: string) =>
+      request<TimelineEvent>(`/sessions/${encodeURIComponent(sessionId)}/events`, {
+        ...jsonInit("POST", event),
+        headers: {
+          "content-type": "application/json",
+          ...(ingestToken ? { "X-NSL-Ingest": ingestToken } : {}),
+        },
+      }),
+    getTimeline: (sessionId: string) =>
+      request<Timeline>(`/sessions/${encodeURIComponent(sessionId)}/timeline`),
+    sourceUrl: (sessionId: string) =>
+      `${baseUrl}/sessions/${encodeURIComponent(sessionId)}/source`,
+
+    listSamples: (query: ListSamplesQuery = {}) =>
+      request<SamplesPage>(`/samples${queryString({ ...query })}`),
+    getSample: (sampleId: string) =>
+      request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}`),
+    updateSample: (sampleId: string, update: SampleUpdate) =>
+      request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}`, jsonInit("PATCH", update)),
+    listSampleVersions: (sampleId: string) =>
+      request<{ versions: SampleVersion[] }>(`/samples/${encodeURIComponent(sampleId)}/versions`),
+    sampleClipUrl: (sampleId: string) =>
+      `${baseUrl}/samples/${encodeURIComponent(sampleId)}/clip`,
+
+    listJobs: (query: { status?: string; limit?: number } = {}) =>
+      request<{ jobs: Job[] }>(`/jobs${queryString(query)}`),
+    retryJob: (jobId: string) =>
+      request<Job>(`/jobs/${encodeURIComponent(jobId)}/retry`, { method: "POST" }),
+
+    listExports: () => request<{ exports: ExportJob[] }>("/exports"),
+    createExport: (input: ExportCreate) =>
+      request<ExportJob>("/exports", jsonInit("POST", input)),
+    getExport: (exportId: string) =>
+      request<ExportJob>(`/exports/${encodeURIComponent(exportId)}`),
+    getExportManifest: (exportId: string, format: "json" | "csv" = "json") =>
+      request<Manifest>(
+        `/exports/${encodeURIComponent(exportId)}/manifest${queryString({ format })}`,
+      ),
+    getExportManifestText: (exportId: string, format: "json" | "csv" = "csv") =>
+      request<string>(`/exports/${encodeURIComponent(exportId)}/manifest${queryString({ format })}`),
+    exportManifestUrl: (exportId: string, format: "json" | "csv" = "json") =>
+      `${baseUrl}/exports/${encodeURIComponent(exportId)}/manifest${queryString({ format })}`,
+
+    getStats: () => request<Stats>("/stats"),
+  };
+}
