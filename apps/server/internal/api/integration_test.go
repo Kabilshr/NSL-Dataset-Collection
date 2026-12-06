@@ -460,6 +460,24 @@ func TestExportRoundTripWithExactCutAndPrivacy(t *testing.T) {
 	if dur < 850 || dur > 1200 {
 		t.Fatalf("clip duration %dms not near requested 1000ms", dur)
 	}
+	// Checksums must match bytes and be reproducible from the manifest.
+	f, err := os.Open(clipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasher := sha256.New()
+	if _, err := io.Copy(hasher, f); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if got := hex.EncodeToString(hasher.Sum(nil)); got != clip.SHA256 {
+		t.Fatalf("manifest checksum mismatch: %s vs %s", got, clip.SHA256)
+	}
+	checks, _ := os.ReadFile(filepath.Join(root, filepath.FromSlash(done.RelPath), "checksums.sha256"))
+	if !bytes.Contains(checks, []byte(clip.SHA256)) {
+		t.Fatalf("checksums.sha256 missing clip hash")
+	}
+
 	for _, name := range []string{"manifest.json", "manifest.csv", "manifest.xlsx", "checksums.sha256", "README.txt"} {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(done.RelPath), name)); err != nil {
 			t.Fatalf("missing %s", name)
