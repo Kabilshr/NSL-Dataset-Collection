@@ -1,0 +1,144 @@
+package store_test
+
+import (
+	"context"
+	"path/filepath"
+	"testing"
+
+	"nslcollector/internal/store"
+)
+
+func fixture(t *testing.T) (*store.Store, store.Session) {
+	t.Helper()
+	dir := t.TempDir()
+	st, err := store.Open(filepath.Join(dir, "nsl.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	ctx := context.Background()
+	if _, err := st.EnsureDefaultVolume(ctx, dir); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreateParticipant(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.CreateConsent(ctx, p.ID, store.ConsentInput{Version: "v1", ScopeTraining: true, ScopeRetention: true}); err != nil {
+		t.Fatal(err)
+	}
+	imp, err := st.SaveVocabularyImport(ctx, "v.csv", "s", "csv", []store.VocabularyRow{
+		{Ordinal: 1, SignID: "S1", LabelNe: "क"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _, err := st.CreateSession(ctx, store.SessionCreateInput{ParticipantID: p.ID, VocabularyImportID: imp.ID, TargetRepetitions: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.StartSession(ctx, d.ID); err != nil {
+		t.Fatal(err)
+	}
+	return st, d.Session
+}
+
+func TestConsentRequiredForSession(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(filepath.Join(dir, "nsl.db"))
+	defer st.Close()
+	ctx := context.Background()
+	st.EnsureDefaultVolume(ctx, dir)
+	p, _ := st.CreateParticipant(ctx, "P-1")
+	imp, _ := st.SaveVocabularyImport(ctx, "v.csv", "s", "csv", []store.VocabularyRow{{Ordinal: 1, SignID: "S1", LabelNe: "क"}})
+	if _, _, err := st.CreateSession(ctx, store.SessionCreateInput{ParticipantID: p.ID, VocabularyImportID: imp.ID}); err != store.ErrConsentRequired {
+		t.Fatalf("want consent required, got %v", err)
+	}
+}
+
+func TestEventIdempotencyAndProvisionalSample(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	label, rep := 1, 1
+	media := int64(1500)
+	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "c1", Type: "next", LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media, ClientWallMs: 100}
+	if _, _, err := st.AppendEvent(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	stored, dup, err := st.AppendEvent(ctx, ev)
+	if err != nil || !dup {
+		t.Fatalf("expected idempotent replay, err=%v dup=%v", err, dup)
+	}
+	_ = stored
+	samples, total, err := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
+	if err != nil || total != 1 {
+		t.Fatalf("expected one provisional sample, total=%d err=%v", total, err)
+	}
+	if samples[0].State != "pending" {
+		t.Fatalf("state %q", samples[0].State)
+	}
+}
+
+func TestSkipMarksSampleSkipped(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	label, rep := 1, 2
+	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "s1", Type: "skip", LabelOrdinal: &label, RepetitionIndex: &rep, ClientWallMs: 1}
+	if _, _, err := st.AppendEvent(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
+	if len(samples) != 1 || samples[0].State != "skipped" {
+		t.Fatalf("skip not recorded: %+v", samples)
+	}
+}
+
+func TestSampleVersionOptimisticConcurrency(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	label, rep := 1, 1
+	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "c1", Type: "next", LabelOrdinal: &label, RepetitionIndex: &rep, ClientWallMs: 1}
+	st.AppendEvent(ctx, ev)
+	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
+	id := samples[0].ID
+	start, end := int64(100), int64(900)
+	state := "reviewed"
+	d, err := st.UpdateSample(ctx, id, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end, State: &state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.Version != 2 || d.State != "reviewed" {
+		t.Fatalf("bad update: %+v", d)
+	}
+	if _, err := st.UpdateSample(ctx, id, store.SampleUpdate{ExpectedVersion: 1}); err != store.ErrVersionConflict {
+		t.Fatalf("want version conflict, got %v", err)
+	}
+	versions, _ := st.SampleVersions(ctx, id)
+	if len(versions) != 2 {
+		t.Fatalf("expected 2 versions, got %d", len(versions))
+	}
+}
+
+func TestExportExcludesRevokedConsent(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	label, rep := 1, 1
+	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "c1", Type: "next", LabelOrdinal: &label, RepetitionIndex: &rep, ClientWallMs: 1}
+	st.AppendEvent(ctx, ev)
+	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
+	start, end := int64(0), int64(1000)
+	state := "reviewed"
+	st.UpdateSample(ctx, samples[0].ID, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end, State: &state})
+	rows, excluded, err := st.ExportCandidates(ctx, store.ExportFilters{})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("expected eligible row, rows=%d err=%v", len(rows), err)
+	}
+	consents, _ := st.ListConsents(ctx, sess.ParticipantID)
+	if _, err := st.RevokeConsent(ctx, consents[0].ID, "withdrawn"); err != nil {
+		t.Fatal(err)
+	}
+	rows, excluded, _ = st.ExportCandidates(ctx, store.ExportFilters{})
+	if len(rows) != 0 || len(excluded) != 1 {
+		t.Fatalf("revoked consent must exclude: rows=%d excluded=%d", len(rows), len(excluded))
+	}
+}

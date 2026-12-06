@@ -1,0 +1,319 @@
+package store
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"nslcollector/internal/ids"
+)
+
+type SessionCreateInput struct {
+	ParticipantID       string           `json:"participantId"`
+	VocabularyImportID  string           `json:"vocabularyImportId"`
+	VolumeID            string           `json:"volumeId"`
+	TargetRepetitions   int              `json:"targetRepetitions"`
+	Notes               string           `json:"notes"`
+	Profile             SessionProfileIn `json:"profile"`
+}
+
+type SessionProfileIn struct {
+	Width              int    `json:"width"`
+	Height             int    `json:"height"`
+	FPS                int    `json:"fps"`
+	VideoBitsPerSecond int    `json:"videoBitsPerSecond"`
+	Container          string `json:"container"`
+	MimeType           string `json:"mimeType"`
+}
+
+func hashToken(t string) string {
+	sum := sha256.Sum256([]byte(t))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) CreateSession(ctx context.Context, in SessionCreateInput) (SessionDetail, string, error) {
+	settings, err := s.GetSettings(ctx)
+	if err != nil {
+		return SessionDetail{}, "", err
+	}
+	consent, err := s.ActiveConsent(ctx, in.ParticipantID)
+	if err != nil || !consent.ScopeTraining {
+		return SessionDetail{}, "", ErrConsentRequired
+	}
+	if in.VolumeID == "" {
+		if settings.DefaultVolumeID != "" {
+			in.VolumeID = settings.DefaultVolumeID
+		} else {
+			v, err := s.EnsureDefaultVolume(ctx, "")
+			if err != nil {
+				return SessionDetail{}, "", err
+			}
+			in.VolumeID = v.ID
+		}
+	}
+	if _, err := s.GetVolume(ctx, in.VolumeID); err != nil {
+		return SessionDetail{}, "", fmt.Errorf("volume: %w", err)
+	}
+	rows, err := s.VocabularyRows(ctx, in.VocabularyImportID)
+	if err != nil {
+		return SessionDetail{}, "", fmt.Errorf("vocabulary: %w", err)
+	}
+	if len(rows) == 0 {
+		return SessionDetail{}, "", errors.New("vocabulary import has no rows")
+	}
+	target := in.TargetRepetitions
+	if target <= 0 {
+		target = settings.TargetRepetitions
+	}
+	if target > 20 {
+		return SessionDetail{}, "", errors.New("targetRepetitions must be <= 20")
+	}
+	profile := settings.RecordingProfile
+	if in.Profile.Width > 0 {
+		profile = RecordingProfile{Width: in.Profile.Width, Height: in.Profile.Height, FPS: in.Profile.FPS, VideoBitsPerSecond: in.Profile.VideoBitsPerSecond, Container: in.Profile.Container, MimeType: in.Profile.MimeType}
+	}
+	token, err := ids.Token()
+	if err != nil {
+		return SessionDetail{}, "", err
+	}
+	now := NowMs()
+	sid := ids.New("ses")
+	profileJSON, _ := json.Marshal(profile)
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO sessions(id, participant_id, volume_id, vocabulary_import_id, state, target_repetitions, profile_json, notes, created_at_ms, ingest_token_hash)
+			 VALUES(?,?,?,?,'draft',?,?,?,?,?)`,
+			sid, in.ParticipantID, in.VolumeID, in.VocabularyImportID, target, string(profileJSON), in.Notes, now, hashToken(token)); err != nil {
+			return err
+		}
+		for _, r := range rows {
+			reps := target
+			if r.Repetitions > 0 {
+				reps = r.Repetitions
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO session_labels(id, session_id, ordinal, sign_id, label_ne, label_en, kind, repetitions) VALUES(?,?,?,?,?,?,?,?)`,
+				ids.New("slb"), sid, r.Ordinal, r.SignID, r.LabelNe, r.LabelEn, r.Kind, reps); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return SessionDetail{}, "", err
+	}
+	s.Audit(ctx, "session.create", "session", sid, map[string]any{"participantId": in.ParticipantID, "importId": in.VocabularyImportID})
+	detail, err := s.SessionDetail(ctx, sid)
+	return detail, token, err
+}
+
+var (
+	ErrConsentRequired = errors.New("active training consent required")
+	ErrStateInvalid    = errors.New("state transition not allowed")
+)
+
+func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
+	var v Session
+	var profileJSON string
+	var started, ended sql.NullInt64
+	err := sc.Scan(&v.ID, &v.ParticipantID, &v.ParticipantCode, &v.VocabularyImportID, &v.VolumeID,
+		&v.State, &v.TargetRepetitions, &v.CreatedAtMs, &started, &ended, &v.LastSeq, &v.LastEventSeq, &profileJSON, &v.Notes, &v.FailureReason, &v.IngestTokenHash)
+	if err != nil {
+		return v, err
+	}
+	v.StartedAtMs = toNullInt64(started)
+	v.EndedAtMs = toNullInt64(ended)
+	_ = json.Unmarshal([]byte(profileJSON), &v.Profile)
+	return v, nil
+}
+
+const sessionSelect = `SELECT s.id, s.participant_id, p.code, s.vocabulary_import_id, s.volume_id,
+	s.state, s.target_repetitions, s.created_at_ms, s.started_at_ms, s.ended_at_ms,
+	s.last_seq, s.last_event_seq, s.profile_json, s.notes, s.failure_reason, s.ingest_token_hash
+	FROM sessions s JOIN participants p ON p.id = s.participant_id`
+
+func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
+	return scanSession(s.db.QueryRowContext(ctx, sessionSelect+` WHERE s.id=?`, id))
+}
+
+func (s *Store) ListSessions(ctx context.Context, state string, limit int) ([]Session, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	q := sessionSelect
+	args := []any{}
+	if state != "" {
+		q += ` WHERE s.state=?`
+		args = append(args, state)
+	}
+	q += ` ORDER BY s.created_at_ms DESC LIMIT ?`
+	args = append(args, limit)
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Session{}
+	for rows.Next() {
+		v, err := scanSession(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SessionLabels(ctx context.Context, sessionID string) ([]SessionLabel, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT l.ordinal, l.sign_id, l.label_ne, l.label_en, l.kind, l.repetitions,
+		        COALESCE((SELECT COUNT(*) FROM samples sm WHERE sm.session_id=l.session_id AND sm.label_ordinal=l.ordinal AND sm.state NOT IN ('skipped','invalid')),0)
+		 FROM session_labels l WHERE l.session_id=? ORDER BY l.ordinal`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []SessionLabel{}
+	for rows.Next() {
+		var l SessionLabel
+		if err := rows.Scan(&l.Ordinal, &l.SignID, &l.LabelNe, &l.LabelEn, &l.Kind, &l.Repetitions, &l.CompletedRepetitions); err != nil {
+			return nil, err
+		}
+		out = append(out, l)
+	}
+	return out, rows.Err()
+}
+
+func (s *Store) SessionDetail(ctx context.Context, id string) (SessionDetail, error) {
+	sess, err := s.GetSession(ctx, id)
+	if err != nil {
+		return SessionDetail{}, err
+	}
+	d := SessionDetail{Session: sess}
+	d.Labels, err = s.SessionLabels(ctx, id)
+	if err != nil {
+		return d, err
+	}
+	if c, err := s.ActiveConsent(ctx, sess.ParticipantID); err == nil {
+		d.Consent = &c
+	}
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM samples WHERE session_id=?`, id).Scan(&d.Counts.Samples)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM samples WHERE session_id=? AND state='reviewed'`, id).Scan(&d.Counts.Reviewed)
+	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE session_id=?`, id).Scan(&d.Counts.Chunks)
+	if sess.EndedAtMs != nil && sess.StartedAtMs != nil {
+		ms := *sess.EndedAtMs - *sess.StartedAtMs
+		d.DurationMs = &ms
+	}
+	return d, nil
+}
+
+// transition moves a session between states atomically.
+func (s *Store) transition(ctx context.Context, id, to string, from ...string) (Session, error) {
+	args := []any{to, NowMs()}
+	placeholders := ""
+	for i, f := range from {
+		if i > 0 {
+			placeholders += ","
+		}
+		placeholders += "?"
+		args = append(args, f)
+	}
+	args = append(args, id)
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET state=? WHERE state IN (`+placeholders+`) AND id=?`, args...)
+	if err != nil {
+		return Session{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Session{}, ErrStateInvalid
+	}
+	s.Audit(ctx, "session.transition", "session", id, map[string]any{"to": to})
+	return s.GetSession(ctx, id)
+}
+
+func (s *Store) StartSession(ctx context.Context, id string) (Session, error) {
+	now := NowMs()
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET state='recording', started_at_ms=COALESCE(started_at_ms, ?) WHERE id=? AND state IN ('draft','interrupted')`, now, id)
+	if err != nil {
+		return Session{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		sess, err := s.GetSession(ctx, id)
+		if err == nil && sess.State == "recording" {
+			return sess, nil
+		}
+		return Session{}, ErrStateInvalid
+	}
+	s.Audit(ctx, "session.start", "session", id, nil)
+	return s.GetSession(ctx, id)
+}
+
+func (s *Store) PauseSession(ctx context.Context, id string) (Session, error) {
+	return s.transition(ctx, id, "paused", "recording")
+}
+
+func (s *Store) ResumeSession(ctx context.Context, id string) (Session, error) {
+	return s.transition(ctx, id, "recording", "paused")
+}
+
+func (s *Store) FinishSession(ctx context.Context, id string) (Session, error) {
+	now := NowMs()
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET state='finalizing', ended_at_ms=? WHERE id=? AND state IN ('recording','paused')`, now, id)
+	if err != nil {
+		return Session{}, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return Session{}, ErrStateInvalid
+	}
+	s.Audit(ctx, "session.finish", "session", id, nil)
+	return s.GetSession(ctx, id)
+}
+
+func (s *Store) SetSessionCompleted(ctx context.Context, id string, durationMs *int64) error {
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE sessions SET state='completed' WHERE id=? AND state IN ('finalizing','completed')`, id)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrStateInvalid
+	}
+	if durationMs != nil {
+		_, _ = s.db.ExecContext(ctx, `UPDATE sessions SET ended_at_ms = started_at_ms + ? WHERE id=?`, *durationMs, id)
+	}
+	s.Audit(ctx, "session.completed", "session", id, nil)
+	return nil
+}
+
+func (s *Store) FailSession(ctx context.Context, id, reason string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET state='failed', failure_reason=? WHERE id=?`, reason, id)
+	s.Audit(ctx, "session.failed", "session", id, map[string]any{"reason": reason})
+	return err
+}
+
+func (s *Store) MarkInterrupted(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE sessions SET state='interrupted' WHERE id=? AND state IN ('recording','paused')`, id)
+	return err
+}
+
+func (s *Store) VerifyIngestToken(ctx context.Context, id, token string) bool {
+	var hash string
+	if err := s.db.QueryRowContext(ctx, `SELECT ingest_token_hash FROM sessions WHERE id=?`, id).Scan(&hash); err != nil {
+		return false
+	}
+	return hash != "" && hashToken(token) == hash
+}
+
+func (s *Store) SessionVolumeRoot(ctx context.Context, id string) (string, error) {
+	var volID string
+	if err := s.db.QueryRowContext(ctx, `SELECT volume_id FROM sessions WHERE id=?`, id).Scan(&volID); err != nil {
+		return "", err
+	}
+	return s.VolumeRoot(ctx, volID)
+}
