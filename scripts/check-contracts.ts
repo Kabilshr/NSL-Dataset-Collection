@@ -2,7 +2,7 @@
  * Contract gate: parse the OpenAPI document, assert the locked route surface,
  * and verify every local $ref resolves. Run with `bun run contracts:check`.
  */
-import { readFileSync } from "node:fs";
+import { readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { parse } from "yaml";
 
@@ -52,6 +52,28 @@ const walk = (node: unknown) => {
 };
 walk(doc);
 for (const r of refs) if (!schemas[r]) problems.push(`dangling $ref ${r}`);
+
+// Cross-check the Go router against the OpenAPI document.
+const serverFile = join(root, "apps/server/internal/api/server.go");
+if (existsSync(serverFile)) {
+  const code = readFileSync(serverFile, "utf8");
+  const routes = new Set<string>();
+  for (const m of code.matchAll(/mux\.HandleFunc\("(GET|POST|PUT|PATCH|DELETE) ([^"]+)"/g)) {
+    routes.add(`${m[1]} ${m[2]}`);
+  }
+  const contract = new Set<string>();
+  for (const [p, ops] of Object.entries(doc.paths as Record<string, any>)) {
+    for (const method of ["get", "post", "put", "patch", "delete"]) {
+      if (ops[method]) contract.add(`${method.toUpperCase()} ${p}`);
+    }
+  }
+  for (const r of contract) {
+    if (![...routes].some((x) => x === r)) problems.push(`route missing in Go: ${r}`);
+  }
+  for (const r of routes) {
+    if (!contract.has(r)) problems.push(`route not documented: ${r}`);
+  }
+}
 
 if (problems.length) {
   console.error("contract problems:\n" + problems.map((p) => ` - ${p}`).join("\n"));
