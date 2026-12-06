@@ -26,6 +26,10 @@ collection test verifies ffprobe decodability, source byte equality, proposal ou
 and recovery. UI is being completed in apps/web.
 
 ## Phase 3 — processing: COMPLETE (synthetic evidence only)
+Vision worker verified: `uv sync` (mediapipe 0.10.35, Python 3.11.15), health returns
+`missingModels: []`, `pytest` 60 passed, and an opt-in Go test
+(`NSL_WORKER_E2E=1 go test ./internal/api -run TestWorkerFeaturePipeline`) produced a
+`features-v1` artifact and a proposed sample with confidence/uncertainty.
 FFmpeg concat + probe with failure state, exact re-encoded clip export, on-demand
 worker client, motion-energy boundary proposals with confidence/uncertainty and
 negative candidates (idle, unrelated_movement, no_signer), no fixed offsets, no auto
@@ -44,7 +48,7 @@ See docs/DISTRIBUTED-DESIGN.md. No sync/upload code by design.
 
 ## Blockers
 - No target-device camera/benchmark evidence; no real participant data (by policy).
-- MediaPipe wheel install for the uv worker is being verified by a scoped task.
+- MediaPipe worker installed and tested on synthetic video; real NSL footage unverified.
 - Safari/mp4 capture path unverified.
 - Web UI build gate pending until apps/web lands.
 
