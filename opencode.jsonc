@@ -1,0 +1,135 @@
+// OpenCode V2; unrestricted tool permissions. Direct DeepSeek API.
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "deepseek/deepseek-flash",
+  "default_agent": "build",
+  "permissions": [
+    {
+      "action": "*",
+      "resource": "*",
+      "effect": "allow"
+    }
+  ],
+  "agents": {
+    "build": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "plan": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "general": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "explore": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "compaction": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "title": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "summary": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "architect": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "backend": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "frontend": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "vision": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "reviewer": {
+      "model": "deepseek/deepseek-flash",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    }
+  }
+}

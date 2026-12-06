@@ -1,0 +1,75 @@
+# --- JavaScript / Bun ---
+node_modules/
+bun.lockb.bak
+.vite/
+.vite-cache/
+apps/web/dist/
+coverage/
+coverage.out
+coverage-final.json
+*.lcov
+.playwright/
+test-results/
+
+# --- TypeScript build info ---
+*.tsbuildinfo
+
+# --- Python / uv ---
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.python-version
+
+# --- Go ---
+apps/server/bin/
+apps/server/dist/
+*.exe
+*.test
+*.out
+
+# --- Local databases ---
+/data/
+*.sqlite
+*.sqlite3
+*.sqlite-*
+*.sqlite3-*
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# --- Environment / secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Recordings, processed media, datasets ---
+/recordings/
+/exports/
+/media/
+*.webm
+*.mp4
+*.mov
+*.mkv
+*.avi
+*.wav
+*.flac
+*.jsonl
+*.part
+
+# --- Reproducible model assets (fetched, not source) ---
+workers/vision/models/
+models/
+.cache/
+.tools/
+
+# --- Temporary files and logs ---
+tmp/
+.tmp/
+*.tmp
+*.log
+.DS_Store

@@ -1,0 +1,4 @@
+# Phase 01-foundation
+Read AGENTS.md and docs/STATE.md plus relevant skills. Use up to three independent subagents, no overlapping writes.
+Implement monorepo, React/Vite/TS with Bun, Go server, SQLite migrations, contracts, typed API client, local storage adapter, disk health, persistent job queue, settings UI. Implement root Bun setup/dev/build/start/doctor/test scripts with single terminal, graceful child shutdown, uv environment and on-demand Python worker contract; no npm. Go serves built UI for start. Setup checks external binaries and installs project dependencies only; no privileged installs. Offline after dependencies/models installed. Gate: unit/integration tests, build, startup and shutdown smoke test.
+Run relevant checks, record exact results and update STATE and DECISIONS. Stop dependent work if critical gate fails; do not fabricate evidence.

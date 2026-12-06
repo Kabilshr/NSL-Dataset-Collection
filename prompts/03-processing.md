@@ -1,0 +1,4 @@
+# Phase 03-processing
+Read AGENTS.md and docs/STATE.md plus relevant skills. Use up to three independent subagents, no overlapping writes.
+Implement persistent FFmpeg segmentation and on-demand uv MediaPipe worker. Export independent playable repetition clips, original and refined timestamps, hands+pose+face features with confidence and missing masks, reviewable boundary proposals and negative candidate classes. Manual review and correction, no fixed cut or automatic approval. Test static holds, dynamic motion, facial continuation, missing landmarks, pause and click delays. Gate: synthetic timestamp tests and clear uncertainty behavior; real NSL validation remains pending until consented recordings exist.
+Run relevant checks, record exact results and update STATE and DECISIONS. Stop dependent work if critical gate fails; do not fabricate evidence.

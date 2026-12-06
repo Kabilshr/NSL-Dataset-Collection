@@ -1,0 +1,4 @@
+# Phase 00-bootstrap
+Read AGENTS.md and docs/STATE.md plus relevant skills. Use up to three independent subagents, no overlapping writes.
+Verify opencode --version and agent/skill discovery against installed docs; fix compatibility locally without overriding permissions. Check Bun, Go, uv, FFmpeg and native MediaPipe support; record versions or blockers. Architect locks requirements, module boundaries, OpenAPI, schema, recording protocol (PTS mapping, durable ack, container strategy, recovery), storage, consent, job protocol, tests, risk register and phase plan. No application feature code. Document unresolved choices, avoid irreversible decisions. Gate: consistent contracts and acceptance criteria.
+Run relevant checks, record exact results and update STATE and DECISIONS. Stop dependent work if critical gate fails; do not fabricate evidence.
