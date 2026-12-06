@@ -66,4 +66,4 @@ chunk. **No 30/60-minute target-device benchmark has been run.**
 - MediaPipe handedness assumes mirrored input; unmirrored use may swap hands.
 
 ## Latest checkpoint
-`99ea43e fix(dev): run the built server binary to avoid orphaned go run children`
+`8a4f666 docs(state): record complete phase evidence and remaining blockers`
