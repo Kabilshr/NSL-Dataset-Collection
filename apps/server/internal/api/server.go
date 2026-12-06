@@ -392,6 +392,8 @@ func mapStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "version_conflict", "sample was changed by another review", nil)
 	case errors.Is(err, store.ErrChunkConflict):
 		writeError(w, http.StatusConflict, "chunk_conflict", "chunk sequence already stored with different content", nil)
+	case errors.Is(err, store.ErrBadEvent):
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 	case errors.Is(err, store.ErrEventConflict):
 		writeError(w, http.StatusConflict, "conflict", "event sequence or client event id conflict", nil)
 	case errors.Is(err, store.ErrChunkGap):

@@ -25,6 +25,14 @@ func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &in) {
 		return
 	}
+	if in.VolumeID == "" {
+		settings, _ := s.App.Store.GetSettings(r.Context())
+		if settings.DefaultVolumeID != "" {
+			in.VolumeID = settings.DefaultVolumeID
+		} else if v, err := s.App.Store.EnsureDefaultVolume(r.Context(), s.App.DataDir); err == nil {
+			in.VolumeID = v.ID
+		}
+	}
 	detail, _, err := s.App.Store.CreateSession(r.Context(), in)
 	if err != nil {
 		mapStoreError(w, err)

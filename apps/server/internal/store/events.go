@@ -10,6 +10,7 @@ import (
 )
 
 var ErrEventConflict = errors.New("event sequence or client id conflict")
+var ErrBadEvent = errors.New("event does not match the session label snapshot")
 
 // AppendEvent stores an event idempotently and creates provisional samples for
 // labeled navigation events (next/repeat/skip).
@@ -46,6 +47,20 @@ func (s *Store) AppendEvent(ctx context.Context, e Event) (Event, bool, error) {
 		}
 		if e.Seq != last+1 {
 			return ErrEventConflict
+		}
+		if e.Type == "next" || e.Type == "repeat" || e.Type == "skip" {
+			if e.LabelOrdinal == nil || e.RepetitionIndex == nil {
+				return ErrBadEvent
+			}
+			var reps int
+			if err := tx.QueryRowContext(ctx,
+				`SELECT repetitions FROM session_labels WHERE session_id=? AND ordinal=?`,
+				e.SessionID, *e.LabelOrdinal).Scan(&reps); err != nil {
+				return ErrBadEvent
+			}
+			if *e.RepetitionIndex < 1 || *e.RepetitionIndex > reps {
+				return ErrBadEvent
+			}
 		}
 		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO events(id, session_id, seq, client_event_id, type, label_ordinal, repetition_index, client_media_ms, client_wall_ms, server_received_ms, payload_json)

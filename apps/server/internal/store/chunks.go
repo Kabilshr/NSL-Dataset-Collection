@@ -67,12 +67,12 @@ func (s *Store) RecoverChunks(ctx context.Context, sessionID string, exists func
 	last := 0
 	for _, c := range chunks {
 		if !exists(c.Seq, c.RelPath) {
-			if last != c.Seq-1 {
-				gapAt = c.Seq
-			}
-		} else {
-			last = c.Seq
+			// Sequence must stay contiguous: everything from the first missing
+			// chunk onward is truncated, never left as a hole.
+			gapAt = c.Seq
+			break
 		}
+		last = c.Seq
 	}
 	res, err := s.db.ExecContext(ctx, `DELETE FROM chunks WHERE session_id=? AND seq>?`, sessionID, last)
 	if err != nil {
