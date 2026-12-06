@@ -391,7 +391,7 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 			name = fmt.Sprintf("negative_%s_%s.mp4", safeName(row.NegativeClass), row.ID[len(row.ID)-6:])
 		}
 		clipRel := filepath.ToSlash(filepath.Join("clips", name))
-		clipAbs := filepath.Join(dirAbs, name)
+		clipAbs := filepath.Join(dirAbs, "clips", name)
 		if err := a.Tools.Cut(ctx, srcAbs, clipAbs, *row.StartMs, *row.EndMs); err != nil {
 			return fmt.Errorf("clip %s: %w", row.ID, err)
 		}

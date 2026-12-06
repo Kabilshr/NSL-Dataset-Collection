@@ -2,6 +2,7 @@ package boundary
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"io"
 	"math"
@@ -78,7 +79,7 @@ func ParseFeatures(r io.Reader) ([]Frame, error) {
 		if err := json.Unmarshal(line, &rf); err != nil {
 			continue
 		}
-		if rf.TMs == 0 && rf.Coverage.Hands == 0 && rf.Coverage.Pose == 0 {
+		if !bytes.Contains(line, []byte(`"tMs"`)) {
 			continue
 		}
 		raws = append(raws, rf)
@@ -333,7 +334,7 @@ func negatives(frames []Frame, thr float64, used []struct{ s, e int64 }, duratio
 	}
 	addSpan(func(f Frame) bool { return f.Activity < thr*0.7 }, "idle")
 	addSpan(func(f Frame) bool { return f.Activity > thr*1.8 }, "unrelated_movement")
-	if len(frames) > 10 {
+	if len(frames) > 2 {
 		covSum := 0.0
 		for _, f := range frames {
 			covSum += f.Coverage

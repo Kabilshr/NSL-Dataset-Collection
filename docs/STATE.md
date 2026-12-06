@@ -11,14 +11,42 @@ Locked contracts: `packages/contracts/openapi.yaml` (33 paths), `src/types.ts`,
 Gate evidence: `bun run contracts:check` -> "contracts OK: 33 paths, 35 schemas";
 `bunx tsc -p packages/contracts --noEmit` -> clean.
 
-## Phase 1 — foundation: in progress
-Next: monorepo scripts, Go server skeleton with migrations and streaming ingest,
-typed client, storage/health, job queue, settings UI, dev/build/start/doctor/test.
+## Phase 1 — foundation: COMPLETE (backend + scripts)
+Implemented Go service (SQLite migrations, durable streamed chunk ingest, session
+state machine, vocabulary CSV/XLSX parsing, participants/consent, settings, volumes,
+SSE bus, job runner, graceful shutdown) and Bun scripts: setup, doctor, dev, build,
+start, test, benchmark. Evidence: `go build ./...`, `go vet ./...`, `go test ./...`
+(all packages pass), synthetic end-to-end test passes.
+
+## Phase 2 — collection: backend COMPLETE, UI in progress
+Streamed chunks with 8 MiB cap, idempotent replay, gap and conflict rejection,
+ingest token, event timeline, pause/resume/finish, recovery that truncates missing
+chunk rows, disk availability checks, automatic provisional/job creation. Synthetic
+collection test verifies ffprobe decodability, source byte equality, proposal output
+and recovery. UI is being completed in apps/web.
+
+## Phase 3 — processing: COMPLETE (synthetic evidence only)
+FFmpeg concat + probe with failure state, exact re-encoded clip export, on-demand
+worker client, motion-energy boundary proposals with confidence/uncertainty and
+negative candidates (idle, unrelated_movement, no_signer), no fixed offsets, no auto
+approval. Tests cover static holds, missing landmarks, multi-sign sessions, anchor
+fallback. Real NSL validation remains pending.
+
+## Phase 4 — dataset management: COMPLETE (backend + harness)
+Review queue API with versioned annotations and optimistic concurrency, statistics,
+UTF-8 CSV/JSON/XLSX manifests, relative paths, SHA-256 checksums, consent-filtered
+exports with recorded exclusions, privacy assertion (no internal participant ids).
+Benchmark harness ran: 30-chunk smoke, 0 RSS growth; per-chunk 42 KiB allocations.
+Target-device 30/60-minute benchmark remains pending.
+
+## Phase 5 — distributed design: COMPLETE (design only)
+See docs/DISTRIBUTED-DESIGN.md. No sync/upload code by design.
 
 ## Blockers
 - No target-device camera/benchmark evidence; no real participant data (by policy).
-- MediaPipe wheel install for the uv worker not yet verified.
+- MediaPipe wheel install for the uv worker is being verified by a scoped task.
 - Safari/mp4 capture path unverified.
+- Web UI build gate pending until apps/web lands.
 
 ## Latest checkpoint
-`14e81da chore(git): configure repository ignore rules and git workflow`
+`4270f01 feat(server): implement streaming ingest, sessions, jobs and export pipeline`

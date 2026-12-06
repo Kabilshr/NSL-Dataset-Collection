@@ -89,3 +89,69 @@ func TestParseFeaturesMonotonicAndCoverage(t *testing.T) {
 		t.Fatalf("expected motion energy")
 	}
 }
+
+func TestStaticHoldStillProducesReviewableWindow(t *testing.T) {
+	frames := mkFrames(80, 0, 0, 100) // no movement at all (static hold / idle)
+	frames[30].Activity = 0.05
+	props, _ := Propose(frames, []Anchor{{TMs: 3200}}, 8000)
+	if len(props) != 1 {
+		t.Fatalf("want one proposal")
+	}
+	p := props[0]
+	if p.EndMs <= p.StartMs || p.StartMs < 0 || p.EndMs > 8000 {
+		t.Fatalf("invalid bounds for static hold: %+v", p)
+	}
+	if p.Confidence >= 0.9 {
+		t.Fatalf("static hold must not be high confidence")
+	}
+}
+
+func TestMissingLandmarksFallBackSafely(t *testing.T) {
+	jsonl := `{"tMs":0,"hands":{"left":[],"right":[]},"pose":[],"face":[],"coverage":{"hands":0,"pose":0,"face":0}}
+{"tMs":100,"hands":{"left":[],"right":[]},"pose":[],"face":[],"coverage":{"hands":0,"pose":0,"face":0}}
+{"tMs":200,"hands":{"left":[],"right":[]},"pose":[],"face":[],"coverage":{"hands":0,"pose":0,"face":0}}
+`
+	frames, err := ParseFeatures(strings.NewReader(jsonl))
+	if err != nil {
+		t.Fatal(err)
+	}
+	props, negs := Propose(frames, []Anchor{{TMs: 200}}, 400)
+	if len(props) != 1 {
+		t.Fatalf("want a proposal even with no landmarks")
+	}
+	if props[0].EndMs < props[0].StartMs {
+		t.Fatalf("bad bounds")
+	}
+	found := false
+	for _, n := range negs {
+		if n.Class == "no_signer" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected no_signer negative, got %+v", negs)
+	}
+}
+
+func TestTwoSignsProduceDistinctWindows(t *testing.T) {
+	frames := make([]Frame, 200)
+	for i := range frames {
+		t := int64(i) * 100
+		act := 0.001
+		if (t >= 2000 && t <= 3200) || (t >= 9000 && t <= 10200) {
+			act = 0.08
+		}
+		coverage := 0.9
+		frames[i] = Frame{TMs: t, Activity: act, Coverage: coverage}
+	}
+	props, _ := Propose(frames, []Anchor{{TMs: 3300}, {TMs: 10300}}, 20000)
+	if len(props) != 2 {
+		t.Fatalf("want 2 proposals")
+	}
+	if props[0].EndMs == props[1].EndMs || props[0].StartMs == props[1].StartMs {
+		t.Fatalf("two signs collapsed to one window: %+v", props)
+	}
+	if props[1].StartMs < 8000 {
+		t.Fatalf("second window did not follow its own motion onset: %+v", props[1])
+	}
+}

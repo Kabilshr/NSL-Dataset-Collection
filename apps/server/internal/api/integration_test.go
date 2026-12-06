@@ -325,3 +325,189 @@ func TestRecoverDropsMissingChunkRows(t *testing.T) {
 }
 
 func discardLogger() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+func TestExportRoundTripWithExactCutAndPrivacy(t *testing.T) {
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne,label_en\nS1,नमस्ते,Hello\n")
+	p := h.participant()
+	createBody, _ := json.Marshal(map[string]any{"participantId": p.ID, "vocabularyImportId": imp.ID})
+	resp := h.do("POST", "/api/v1/sessions", bytes.NewReader(createBody), map[string]string{"Content-Type": "application/json"})
+	detail := decode[store.SessionDetail](t, resp)
+	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
+	started := decode[store.SessionDetail](t, resp)
+
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=%d", detail.ID, sum(video), time.Now().UnixMilli())
+	r := h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"})
+	if r.StatusCode != 201 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("chunk %d: %s", r.StatusCode, b)
+	}
+	r.Body.Close()
+	ev := map[string]any{"seq": 1, "clientEventId": "e1", "type": "next", "labelOrdinal": 1, "repetitionIndex": 1, "mediaMs": 1500, "wallMs": time.Now().UnixMilli()}
+	b, _ := json.Marshal(ev)
+	r = h.do("POST", "/api/v1/sessions/"+detail.ID+"/events", bytes.NewReader(b), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/json"})
+	if r.StatusCode != 201 {
+		body, _ := io.ReadAll(r.Body)
+		t.Fatalf("event %d: %s", r.StatusCode, body)
+	}
+	r.Body.Close()
+	r = h.do("POST", "/api/v1/sessions/"+detail.ID+"/finish", nil, nil)
+	r.Body.Close()
+
+	deadline := time.Now().Add(25 * time.Second)
+	var samples struct {
+		Samples []store.Sample `json:"samples"`
+		Total   int            `json:"total"`
+	}
+	for time.Now().Before(deadline) {
+		rr := h.do("GET", "/api/v1/samples?sessionId="+detail.ID, nil, nil)
+		samples = decode[struct {
+			Samples []store.Sample `json:"samples"`
+			Total   int            `json:"total"`
+		}](t, rr)
+		if samples.Total == 1 && samples.Samples[0].State == "proposed" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if samples.Total != 1 {
+		t.Fatalf("sample missing: %+v", samples)
+	}
+	sampleID := samples.Samples[0].ID
+	start, end := int64(500), int64(1500)
+	state := "reviewed"
+	patch, _ := json.Marshal(map[string]any{"expectedVersion": samples.Samples[0].Version, "startMs": start, "endMs": end, "state": state})
+	r = h.do("PATCH", "/api/v1/samples/"+sampleID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"})
+	if r.StatusCode != 200 {
+		body, _ := io.ReadAll(r.Body)
+		t.Fatalf("review %d: %s", r.StatusCode, body)
+	}
+	r.Body.Close()
+
+	expBody, _ := json.Marshal(map[string]any{"name": "smoke export", "filters": map[string]any{}})
+	r = h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
+	if r.StatusCode != 202 {
+		body, _ := io.ReadAll(r.Body)
+		t.Fatalf("export %d: %s", r.StatusCode, body)
+	}
+	exp := decode[store.Export](t, r)
+
+	var done store.Export
+	for time.Now().Before(deadline) {
+		rr := h.do("GET", "/api/v1/exports/"+exp.ID, nil, nil)
+		done = decode[store.Export](t, rr)
+		if done.State == "succeeded" || done.State == "failed" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if done.State != "succeeded" || done.SampleCount != 1 {
+		t.Fatalf("export did not succeed: %+v", done)
+	}
+
+	r = h.do("GET", "/api/v1/exports/"+exp.ID+"/manifest", nil, nil)
+	if r.StatusCode != 200 {
+		t.Fatalf("manifest %d", r.StatusCode)
+	}
+	var manifest store.Manifest
+	raw, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if err := json.Unmarshal(raw, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Clips) != 1 {
+		t.Fatalf("manifest clips = %d", len(manifest.Clips))
+	}
+	clip := manifest.Clips[0]
+	if clip.ParticipantCode != p.Code || clip.LabelNe != "नमस्ते" {
+		t.Fatalf("manifest content wrong: %+v", clip)
+	}
+	if bytes.Contains(raw, []byte("participantId")) {
+		t.Fatalf("manifest leaks internal participant id")
+	}
+
+	root, _ := h.st.VolumeRoot(context.Background(), done.VolumeID)
+	clipPath := filepath.Join(root, filepath.FromSlash(done.RelPath), filepath.FromSlash(clip.RelPath))
+	info, err := os.Stat(clipPath)
+	if err != nil || info.Size() == 0 {
+		t.Fatalf("clip missing: %v", err)
+	}
+	tools := media.Locate("", "")
+	dur, err := tools.ProbeDurationMs(context.Background(), clipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dur < 850 || dur > 1200 {
+		t.Fatalf("clip duration %dms not near requested 1000ms", dur)
+	}
+	for _, name := range []string{"manifest.json", "manifest.csv", "manifest.xlsx", "checksums.sha256", "README.txt"} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(done.RelPath), name)); err != nil {
+			t.Fatalf("missing %s", name)
+		}
+	}
+}
+
+func TestExportExcludesAfterConsentRevocation(t *testing.T) {
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne\nS1,क\n")
+	p := h.participant()
+	createBody, _ := json.Marshal(map[string]any{"participantId": p.ID, "vocabularyImportId": imp.ID})
+	resp := h.do("POST", "/api/v1/sessions", bytes.NewReader(createBody), map[string]string{"Content-Type": "application/json"})
+	detail := decode[store.SessionDetail](t, resp)
+	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
+	started := decode[store.SessionDetail](t, resp)
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}).Body.Close()
+	ev := map[string]any{"seq": 1, "clientEventId": "e1", "type": "next", "labelOrdinal": 1, "repetitionIndex": 1, "mediaMs": 1400, "wallMs": 1}
+	b, _ := json.Marshal(ev)
+	h.do("POST", "/api/v1/sessions/"+detail.ID+"/events", bytes.NewReader(b), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/json"}).Body.Close()
+	h.do("POST", "/api/v1/sessions/"+detail.ID+"/finish", nil, nil).Body.Close()
+
+	deadline := time.Now().Add(25 * time.Second)
+	var sample store.Sample
+	for time.Now().Before(deadline) {
+		var s struct {
+			Samples []store.Sample `json:"samples"`
+		}
+		rr := h.do("GET", "/api/v1/samples?sessionId="+detail.ID, nil, nil)
+		s = decode[struct {
+			Samples []store.Sample `json:"samples"`
+		}](t, rr)
+		if len(s.Samples) == 1 && s.Samples[0].State == "proposed" {
+			sample = s.Samples[0]
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if sample.ID == "" {
+		t.Fatal("sample not proposed")
+	}
+	start, end, state := int64(100), int64(1000), "reviewed"
+	patch, _ := json.Marshal(map[string]any{"expectedVersion": sample.Version, "startMs": start, "endMs": end, "state": state})
+	h.do("PATCH", "/api/v1/samples/"+sample.ID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"}).Body.Close()
+
+	consents, _ := h.st.ListConsents(context.Background(), p.ID)
+	if _, err := h.st.RevokeConsent(context.Background(), consents[0].ID, "test revocation"); err != nil {
+		t.Fatal(err)
+	}
+	expBody, _ := json.Marshal(map[string]any{"name": "revoked export"})
+	r := h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
+	exp := decode[store.Export](t, r)
+	for time.Now().Before(deadline) {
+		rr := h.do("GET", "/api/v1/exports/"+exp.ID, nil, nil)
+		done := decode[store.Export](t, rr)
+		if done.State == "succeeded" {
+			if done.SampleCount != 0 || done.ExcludedCount != 1 {
+				t.Fatalf("revoked consent not excluded: %+v", done)
+			}
+			return
+		}
+		if done.State == "failed" {
+			t.Fatalf("export failed: %+v", done)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal("export timed out")
+}
