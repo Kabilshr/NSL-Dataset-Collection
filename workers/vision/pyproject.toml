@@ -1,0 +1,24 @@
+[project]
+name = "nsl-vision-worker"
+version = "0.1.0"
+description = "On-demand MediaPipe feature extraction worker for NSL dataset collection"
+readme = "README.md"
+requires-python = ">=3.11,<3.12"
+dependencies = [
+  # Tasks API bundles (hand/pose/face .task) are fetched by fetch_models.py.
+  "mediapipe>=0.10.14,<0.11",
+  "numpy>=1.24",
+]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
+
+[tool.uv]
+# Top-level modules (worker.py, features.py) are run from the project directory;
+# there is no importable package to build or install.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-rav"

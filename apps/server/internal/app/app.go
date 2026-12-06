@@ -170,6 +170,9 @@ func (a *App) probeSource(ctx context.Context, j store.Job) error {
 		_ = a.Store.FailSession(ctx, p.SessionID, "source is not decodable: "+err.Error())
 		return jobs.Permanent(err)
 	}
+	if err := a.Store.SetAssetDuration(ctx, p.SessionID, "source", dur); err != nil {
+		return err
+	}
 	if err := a.Store.SetSessionCompleted(ctx, p.SessionID, &dur); err != nil {
 		return err
 	}
@@ -210,6 +213,11 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 				anchorSample = append(anchorSample, s.ID)
 			}
 		}
+	}
+	if _, featuresErr := a.Store.Asset(ctx, p.SessionID, "features", ""); featuresErr != nil && a.Vision.Available() {
+		// Defer to the worker; extraction re-enqueues proposal analysis.
+		_, err := a.Store.EnqueueJob(ctx, "extract_features", "features:"+p.SessionID, sessionPayload{p.SessionID})
+		return err
 	}
 	var frames []boundary.Frame
 	if asset, err := a.Store.Asset(ctx, p.SessionID, "features", ""); err == nil {
@@ -311,7 +319,7 @@ func (a *App) extractFeatures(ctx context.Context, j store.Job) error {
 	}); err != nil {
 		return err
 	}
-	_, err = a.Store.EnqueueJob(ctx, "propose_boundaries", "propose:"+p.SessionID+"-features", sessionPayload{p.SessionID})
+	_, err = a.Store.EnqueueJob(ctx, "propose_boundaries", "propose:"+p.SessionID+":features", sessionPayload{p.SessionID})
 	return err
 }
 

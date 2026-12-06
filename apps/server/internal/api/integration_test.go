@@ -24,6 +24,7 @@ import (
 	"nslcollector/internal/jobs"
 	"nslcollector/internal/media"
 	"nslcollector/internal/store"
+	"nslcollector/internal/vision"
 )
 
 type harness struct {
@@ -35,7 +36,9 @@ type harness struct {
 	state  *app.App
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T) *harness { return newHarnessWith(t, vision.Client{}) }
+
+func newHarnessWith(t *testing.T, vc vision.Client) *harness {
 	t.Helper()
 	dir := t.TempDir()
 	st, err := store.Open(filepath.Join(dir, "nsl.db"))
@@ -45,7 +48,7 @@ func newHarness(t *testing.T) *harness {
 	if _, err := st.EnsureDefaultVolume(context.Background(), dir); err != nil {
 		t.Fatal(err)
 	}
-	a := &app.App{Store: st, Tools: media.Locate("", ""), Bus: events.NewBus(), DataDir: dir, Version: "test", Log: discardLogger()}
+	a := &app.App{Store: st, Tools: media.Locate("", ""), Vision: vc, Bus: events.NewBus(), DataDir: dir, Version: "test", Log: discardLogger()}
 	runner := jobs.NewRunner(st, a.HandleJob, discardLogger(), "test-worker")
 	ctx, cancel := context.WithCancel(context.Background())
 	runner.Start(ctx)

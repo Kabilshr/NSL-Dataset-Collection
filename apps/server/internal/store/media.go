@@ -54,6 +54,14 @@ func (s *Store) Asset(ctx context.Context, sessionID, kind, sampleID string) (Me
 	return a, err
 }
 
+// SetAssetDuration stores probed duration for the newest asset of a kind.
+func (s *Store) SetAssetDuration(ctx context.Context, sessionID, kind string, durationMs int64) error {
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE media_assets SET duration_ms=? WHERE id=(SELECT id FROM media_assets WHERE session_id=? AND kind=? ORDER BY created_at_ms DESC LIMIT 1)`,
+		durationMs, sessionID, kind)
+	return err
+}
+
 func (s *Store) DeleteAssets(ctx context.Context, sessionID, kind string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM media_assets WHERE session_id=? AND kind=?`, sessionID, kind)
 	return err
