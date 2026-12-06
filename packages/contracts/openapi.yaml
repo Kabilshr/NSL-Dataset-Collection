@@ -1,0 +1,1296 @@
+openapi: 3.1.0
+info:
+  title: NSL Dataset Collector local API
+  version: 1.0.0
+  description: |
+    Loopback-only API served by the Go collection service. All timestamps are
+    integer epoch milliseconds unless stated otherwise. All ids are opaque strings.
+    Media bytes never leave the machine. The browser records, streams chunks to
+    this API, and the service persists them incrementally.
+servers:
+  - url: http://127.0.0.1:8787
+    description: default loopback bind
+tags:
+  - name: system
+  - name: vocabulary
+  - name: participants
+  - name: sessions
+  - name: samples
+  - name: jobs
+  - name: exports
+  - name: settings
+
+paths:
+  /api/v1/health:
+    get:
+      tags: [system]
+      operationId: getHealth
+      responses:
+        "200":
+          description: service health
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Health" }
+  /api/v1/time:
+    get:
+      tags: [system]
+      operationId: getTime
+      responses:
+        "200":
+          description: server clock sample for offset estimation
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [serverTimeMs]
+                properties:
+                  serverTimeMs: { type: integer, format: int64 }
+  /api/v1/stream:
+    get:
+      tags: [system]
+      operationId: streamEvents
+      description: Server-sent events for session, job and sample updates.
+      responses:
+        "200":
+          description: text/event-stream of JSON payloads
+          content:
+            text/event-stream:
+              schema: { type: string }
+
+  /api/v1/settings:
+    get:
+      tags: [settings]
+      operationId: getSettings
+      responses:
+        "200":
+          description: current settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+    put:
+      tags: [settings]
+      operationId: putSettings
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Settings" }
+      responses:
+        "200":
+          description: saved settings
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Settings" }
+
+  /api/v1/volumes:
+    get:
+      tags: [system]
+      operationId: listVolumes
+      responses:
+        "200":
+          description: registered storage volumes
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [volumes]
+                properties:
+                  volumes:
+                    type: array
+                    items: { $ref: "#/components/schemas/Volume" }
+    post:
+      tags: [system]
+      operationId: createVolume
+      description: Register a local or external directory as a storage volume.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [label, rootPath]
+              properties:
+                label: { type: string, minLength: 1, maxLength: 80 }
+                rootPath: { type: string, minLength: 1 }
+                mode: { type: string, enum: [local, external], default: local }
+      responses:
+        "201":
+          description: registered volume
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        "400":
+          $ref: "#/components/responses/Error"
+  /api/v1/volumes/{volumeId}/check:
+    post:
+      tags: [system]
+      operationId: checkVolume
+      parameters:
+        - $ref: "#/components/parameters/VolumeId"
+      responses:
+        "200":
+          description: freshness report
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Volume" }
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/vocabulary/preview:
+    post:
+      tags: [vocabulary]
+      operationId: previewVocabulary
+      description: Parse and validate an ordered CSV/XLSX without persisting it.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "200":
+          description: parsed rows and issues
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularyPreview" }
+        "400":
+          $ref: "#/components/responses/Error"
+  /api/v1/vocabulary/imports:
+    get:
+      tags: [vocabulary]
+      operationId: listVocabularyImports
+      responses:
+        "200":
+          description: import history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [imports]
+                properties:
+                  imports:
+                    type: array
+                    items: { $ref: "#/components/schemas/VocabularyImport" }
+    post:
+      tags: [vocabulary]
+      operationId: importVocabulary
+      description: Validate and persist an ordered vocabulary snapshot.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: persisted import
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularyImport" }
+        "400":
+          $ref: "#/components/responses/Error"
+  /api/v1/vocabulary/imports/{importId}:
+    get:
+      tags: [vocabulary]
+      operationId: getVocabularyImport
+      parameters:
+        - $ref: "#/components/parameters/ImportId"
+      responses:
+        "200":
+          description: import with rows
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularyImportDetail" }
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/participants:
+    get:
+      tags: [participants]
+      operationId: listParticipants
+      responses:
+        "200":
+          description: participants
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [participants]
+                properties:
+                  participants:
+                    type: array
+                    items: { $ref: "#/components/schemas/Participant" }
+    post:
+      tags: [participants]
+      operationId: createParticipant
+      description: Create a pseudonymous participant. No names or contact data are required.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: { type: string, maxLength: 40, description: "optional human code; generated when omitted" }
+      responses:
+        "201":
+          description: participant
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Participant" }
+
+  /api/v1/participants/{participantId}/consents:
+    get:
+      tags: [participants]
+      operationId: listConsents
+      parameters:
+        - $ref: "#/components/parameters/ParticipantId"
+      responses:
+        "200":
+          description: consent history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [consents]
+                properties:
+                  consents:
+                    type: array
+                    items: { $ref: "#/components/schemas/Consent" }
+    post:
+      tags: [participants]
+      operationId: createConsent
+      parameters:
+        - $ref: "#/components/parameters/ParticipantId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ConsentInput" }
+      responses:
+        "201":
+          description: recorded consent
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Consent" }
+        "400":
+          $ref: "#/components/responses/Error"
+  /api/v1/consents/{consentId}/revoke:
+    post:
+      tags: [participants]
+      operationId: revokeConsent
+      parameters:
+        - name: consentId
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: { type: string, maxLength: 500 }
+      responses:
+        "200":
+          description: consent with revoked timestamp
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Consent" }
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/sessions:
+    get:
+      tags: [sessions]
+      operationId: listSessions
+      parameters:
+        - name: state
+          in: query
+          schema: { $ref: "#/components/schemas/SessionState" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: sessions
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sessions]
+                properties:
+                  sessions:
+                    type: array
+                    items: { $ref: "#/components/schemas/Session" }
+    post:
+      tags: [sessions]
+      operationId: createSession
+      description: |
+        Requires an active consent covering training scope. Snapshots vocabulary
+        labels and repetition targets into the session at creation time.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SessionCreate" }
+      responses:
+        "201":
+          description: draft session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionDetail" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/sessions/{sessionId}:
+    get:
+      tags: [sessions]
+      operationId: getSession
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: session detail
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionDetail" }
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{sessionId}/start:
+    post:
+      tags: [sessions]
+      operationId: startSession
+      description: draft|interrupted -> recording. Idempotent while recording.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: recording session with ingest token
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionDetail" }
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{sessionId}/pause:
+    post:
+      tags: [sessions]
+      operationId: pauseSession
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{sessionId}/resume:
+    post:
+      tags: [sessions]
+      operationId: resumeSession
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{sessionId}/finish:
+    post:
+      tags: [sessions]
+      operationId: finishSession
+      description: recording|paused -> finalizing; enqueues concat and probe jobs.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "202":
+          description: finalizing session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Session" }
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{sessionId}/recover:
+    post:
+      tags: [sessions]
+      operationId: recoverSession
+      description: Reconcile chunk rows with files, truncate entries without durable bytes, then resume or finalize.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: recovered session
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SessionDetail" }
+        "409":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/sessions/{sessionId}/chunks:
+    post:
+      tags: [sessions]
+      operationId: uploadChunk
+      description: |
+        Streams one MediaRecorder fragment. The body is written to a temp file,
+        fsynced, atomically renamed, and only then acknowledged. Maximum body
+        size is 8 MiB. Duplicate (seq, sha256) is acknowledged without rewriting;
+        the same seq with a different hash is rejected.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - name: seq
+          in: query
+          required: true
+          schema: { type: integer, minimum: 1 }
+        - name: sha256
+          in: query
+          required: true
+          schema: { type: string, pattern: "^[a-f0-9]{64}$" }
+        - name: mediaMs
+          in: query
+          required: true
+          description: Client-measured monotonic capture time of the chunk start, minus recording start.
+          schema: { type: integer, format: int64, minimum: 0 }
+        - name: wallMs
+          in: query
+          required: true
+          description: Client wall clock at chunk start (epoch ms).
+          schema: { type: integer, format: int64 }
+        - name: container
+          in: query
+          schema: { type: string, enum: [webm, mp4], default: webm }
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: { type: string, format: binary }
+      responses:
+        "201":
+          description: durably stored chunk
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChunkAck" }
+        "200":
+          description: idempotent replay of an identical chunk
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ChunkAck" }
+        "409":
+          $ref: "#/components/responses/Error"
+        "413":
+          $ref: "#/components/responses/Error"
+        "422":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/sessions/{sessionId}/events:
+    post:
+      tags: [sessions]
+      operationId: recordEvent
+      description: Append a timeline event. Events are ordered independently of chunks.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/EventInput" }
+      responses:
+        "201":
+          description: stored event
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/TimelineEvent" }
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/sessions/{sessionId}/timeline:
+    get:
+      tags: [sessions]
+      operationId: getTimeline
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: ordered events and chunk boundaries
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Timeline" }
+  /api/v1/sessions/{sessionId}/source:
+    get:
+      tags: [sessions]
+      operationId: getSource
+      description: Concatenated source media after finalization. Supports single byte ranges.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+      responses:
+        "200":
+          description: source media
+          content:
+            video/webm:
+              schema: { type: string, format: binary }
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/samples:
+    get:
+      tags: [samples]
+      operationId: listSamples
+      parameters:
+        - name: sessionId
+          in: query
+          schema: { type: string }
+        - name: state
+          in: query
+          schema: { $ref: "#/components/schemas/SampleState" }
+        - name: negativeClass
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: samples
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [samples, total]
+                properties:
+                  total: { type: integer }
+                  samples:
+                    type: array
+                    items: { $ref: "#/components/schemas/Sample" }
+  /api/v1/samples/{sampleId}:
+    get:
+      tags: [samples]
+      operationId: getSample
+      parameters:
+        - $ref: "#/components/parameters/SampleId"
+      responses:
+        "200":
+          description: sample with feature provenance
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SampleDetail" }
+        "404":
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [samples]
+      operationId: updateSample
+      description: Create a new annotation version. Optimistic concurrency via expectedVersion.
+      parameters:
+        - $ref: "#/components/parameters/SampleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/SampleUpdate" }
+      responses:
+        "200":
+          description: updated sample
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/SampleDetail" }
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/samples/{sampleId}/versions:
+    get:
+      tags: [samples]
+      operationId: listSampleVersions
+      parameters:
+        - $ref: "#/components/parameters/SampleId"
+      responses:
+        "200":
+          description: annotation history
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [versions]
+                properties:
+                  versions:
+                    type: array
+                    items: { $ref: "#/components/schemas/SampleVersion" }
+  /api/v1/samples/{sampleId}/clip:
+    get:
+      tags: [samples]
+      operationId: getSampleClip
+      description: Exported clip once processing succeeded.
+      parameters:
+        - $ref: "#/components/parameters/SampleId"
+      responses:
+        "200":
+          description: clip bytes
+          content:
+            video/mp4:
+              schema: { type: string, format: binary }
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/jobs:
+    get:
+      tags: [jobs]
+      operationId: listJobs
+      parameters:
+        - name: status
+          in: query
+          schema: { $ref: "#/components/schemas/JobState" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: jobs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jobs]
+                properties:
+                  jobs:
+                    type: array
+                    items: { $ref: "#/components/schemas/Job" }
+  /api/v1/jobs/{jobId}/retry:
+    post:
+      tags: [jobs]
+      operationId: retryJob
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: requeued job
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Job" }
+        "409":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/exports:
+    get:
+      tags: [exports]
+      operationId: listExports
+      responses:
+        "200":
+          description: exports
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [exports]
+                properties:
+                  exports:
+                    type: array
+                    items: { $ref: "#/components/schemas/Export" }
+    post:
+      tags: [exports]
+      operationId: createExport
+      description: |
+        Enqueues a dataset export. Reviewed samples without active training+retention
+        consent are excluded by default. Paths in manifests are relative to the
+        export root.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/ExportCreate" }
+      responses:
+        "202":
+          description: queued export
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Export" }
+        "400":
+          $ref: "#/components/responses/Error"
+  /api/v1/exports/{exportId}:
+    get:
+      tags: [exports]
+      operationId: getExport
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: export status
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Export" }
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/exports/{exportId}/manifest:
+    get:
+      tags: [exports]
+      operationId: getExportManifest
+      parameters:
+        - name: exportId
+          in: path
+          required: true
+          schema: { type: string }
+        - name: format
+          in: query
+          schema: { type: string, enum: [json, csv], default: json }
+      responses:
+        "200":
+          description: manifest
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Manifest" }
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/stats:
+    get:
+      tags: [system]
+      operationId: getStats
+      responses:
+        "200":
+          description: collection progress
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Stats" }
+
+components:
+  parameters:
+    SessionId:
+      name: sessionId
+      in: path
+      required: true
+      schema: { type: string }
+    SampleId:
+      name: sampleId
+      in: path
+      required: true
+      schema: { type: string }
+    ParticipantId:
+      name: participantId
+      in: path
+      required: true
+      schema: { type: string }
+    VolumeId:
+      name: volumeId
+      in: path
+      required: true
+      schema: { type: string }
+    ImportId:
+      name: importId
+      in: path
+      required: true
+      schema: { type: string }
+
+  responses:
+    Error:
+      description: structured error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              enum:
+                [bad_request, not_found, conflict, consent_required, chunk_conflict,
+                 chunk_gap, too_large, storage_unavailable, state_invalid,
+                 version_conflict, internal]
+            message: { type: string }
+            detail: {}
+
+    Health:
+      type: object
+      required: [ok, version, dataDir, storage]
+      properties:
+        ok: { type: boolean }
+        version: { type: string }
+        dataDir: { type: string }
+        storage:
+          type: object
+          required: [volumeId, freeBytes, writable]
+          properties:
+            volumeId: { type: string }
+            freeBytes: { type: integer, format: int64 }
+            writable: { type: boolean }
+            lowSpace: { type: boolean }
+        ffmpeg:
+          type: object
+          properties:
+            available: { type: boolean }
+            version: { type: string }
+        worker:
+          type: object
+          properties:
+            available: { type: boolean }
+            pythonVersion: { type: string }
+            note: { type: string }
+
+    Settings:
+      type: object
+      properties:
+        defaultVolumeId: { type: string }
+        targetRepetitions: { type: integer, minimum: 1, maximum: 20, default: 3 }
+        autoProvisional: { type: boolean, default: true }
+        recordingProfile:
+          type: object
+          properties:
+            width: { type: integer, default: 1280 }
+            height: { type: integer, default: 720 }
+            fps: { type: integer, default: 30 }
+            videoBitsPerSecond: { type: integer, default: 2500000 }
+        retentionDays: { type: integer, description: informational default for new consents }
+
+    Volume:
+      type: object
+      required: [id, label, rootPath, mode, writable]
+      properties:
+        id: { type: string }
+        label: { type: string }
+        rootPath: { type: string }
+        mode: { type: string, enum: [local, external] }
+        writable: { type: boolean }
+        freeBytes: { type: integer, format: int64 }
+        lowSpace: { type: boolean }
+        lastCheckedMs: { type: integer, format: int64 }
+
+    VocabularyRow:
+      type: object
+      required: [ordinal, signId, labelNe]
+      properties:
+        ordinal: { type: integer, minimum: 1 }
+        signId: { type: string }
+        labelNe: { type: string }
+        labelEn: { type: string }
+        kind: { type: string, enum: [static, dynamic] }
+        repetitions: { type: integer, minimum: 1, maximum: 20 }
+
+    VocabularyIssue:
+      type: object
+      required: [row, field, message, severity]
+      properties:
+        row: { type: integer }
+        field: { type: string }
+        message: { type: string }
+        severity: { type: string, enum: [error, warning] }
+
+    VocabularyPreview:
+      type: object
+      required: [format, sha256, rows, issues]
+      properties:
+        format: { type: string, enum: [csv, xlsx] }
+        sha256: { type: string }
+        rows:
+          type: array
+          items: { $ref: "#/components/schemas/VocabularyRow" }
+        issues:
+          type: array
+          items: { $ref: "#/components/schemas/VocabularyIssue" }
+        valid: { type: boolean }
+
+    VocabularyImport:
+      type: object
+      required: [id, sourceName, sha256, format, rowCount, createdAtMs]
+      properties:
+        id: { type: string }
+        sourceName: { type: string }
+        sha256: { type: string }
+        format: { type: string }
+        rowCount: { type: integer }
+        createdAtMs: { type: integer, format: int64 }
+
+    VocabularyImportDetail:
+      allOf:
+        - $ref: "#/components/schemas/VocabularyImport"
+        - type: object
+          properties:
+            rows:
+              type: array
+              items: { $ref: "#/components/schemas/VocabularyRow" }
+
+    Participant:
+      type: object
+      required: [id, code, createdAtMs]
+      properties:
+        id: { type: string }
+        code: { type: string }
+        createdAtMs: { type: integer, format: int64 }
+        activeConsent:
+          oneOf:
+            - $ref: "#/components/schemas/Consent"
+            - type: "null"
+
+    ConsentInput:
+      type: object
+      required: [version, scopeTraining]
+      properties:
+        version: { type: string, minLength: 1 }
+        scopeTraining: { type: boolean }
+        scopeRetention: { type: boolean }
+        scopeSharing: { type: boolean }
+        retentionUntilMs: { type: integer, format: int64 }
+        documentSha256: { type: string }
+
+    Consent:
+      type: object
+      required: [id, participantId, version, grantedAtMs, scopeTraining, scopeRetention, scopeSharing]
+      properties:
+        id: { type: string }
+        participantId: { type: string }
+        version: { type: string }
+        grantedAtMs: { type: integer, format: int64 }
+        revokedAtMs: { type: integer, format: int64 }
+        revokeReason: { type: string }
+        scopeTraining: { type: boolean }
+        scopeRetention: { type: boolean }
+        scopeSharing: { type: boolean }
+        retentionUntilMs: { type: integer, format: int64 }
+        documentSha256: { type: string }
+
+    SessionState:
+      type: string
+      enum: [draft, recording, paused, finalizing, completed, interrupted, failed]
+    Session:
+      type: object
+      required: [id, participantId, state, targetRepetitions, createdAtMs]
+      properties:
+        id: { type: string }
+        participantId: { type: string }
+        participantCode: { type: string }
+        vocabularyImportId: { type: string }
+        volumeId: { type: string }
+        state: { $ref: "#/components/schemas/SessionState" }
+        targetRepetitions: { type: integer }
+        createdAtMs: { type: integer, format: int64 }
+        startedAtMs: { type: integer, format: int64 }
+        endedAtMs: { type: integer, format: int64 }
+        lastSeq: { type: integer }
+        lastEventSeq: { type: integer }
+        durationMs: { type: integer, format: int64 }
+        profile:
+          type: object
+          properties:
+            width: { type: integer }
+            height: { type: integer }
+            fps: { type: integer }
+            videoBitsPerSecond: { type: integer }
+            container: { type: string }
+            mimeType: { type: string }
+        notes: { type: string }
+
+    SessionLabel:
+      type: object
+      required: [ordinal, signId, labelNe, repetitions]
+      properties:
+        ordinal: { type: integer }
+        signId: { type: string }
+        labelNe: { type: string }
+        labelEn: { type: string }
+        kind: { type: string }
+        repetitions: { type: integer }
+        completedRepetitions: { type: integer }
+
+    SessionCreate:
+      type: object
+      required: [participantId, vocabularyImportId]
+      properties:
+        participantId: { type: string }
+        vocabularyImportId: { type: string }
+        volumeId: { type: string }
+        targetRepetitions: { type: integer, minimum: 1, maximum: 20 }
+        notes: { type: string }
+        profile:
+          type: object
+          properties:
+            width: { type: integer }
+            height: { type: integer }
+            fps: { type: integer }
+            videoBitsPerSecond: { type: integer }
+            container: { type: string, enum: [webm, mp4] }
+            mimeType: { type: string }
+
+    SessionDetail:
+      allOf:
+        - $ref: "#/components/schemas/Session"
+        - type: object
+          properties:
+            labels:
+              type: array
+              items: { $ref: "#/components/schemas/SessionLabel" }
+            ingestToken: { type: string }
+            consent:
+              $ref: "#/components/schemas/Consent"
+            counts:
+              type: object
+              properties:
+                samples: { type: integer }
+                reviewed: { type: integer }
+                chunks: { type: integer }
+
+    ChunkAck:
+      type: object
+      required: [seq, sha256, bytes, durable, storedAtMs]
+      properties:
+        seq: { type: integer }
+        sha256: { type: string }
+        bytes: { type: integer }
+        durable: { type: boolean }
+        duplicate: { type: boolean }
+        storedAtMs: { type: integer, format: int64 }
+
+    EventType:
+      type: string
+      enum: [start, next, repeat, skip, pause, resume, finish, marker, error]
+    EventInput:
+      type: object
+      required: [seq, clientEventId, type, wallMs]
+      properties:
+        seq: { type: integer, minimum: 1 }
+        clientEventId: { type: string, minLength: 1, maxLength: 80 }
+        type: { $ref: "#/components/schemas/EventType" }
+        labelOrdinal: { type: integer }
+        repetitionIndex: { type: integer }
+        mediaMs: { type: integer, format: int64 }
+        wallMs: { type: integer, format: int64 }
+        payload: {}
+    TimelineEvent:
+      allOf:
+        - $ref: "#/components/schemas/EventInput"
+        - type: object
+          properties:
+            serverReceivedMs: { type: integer, format: int64 }
+    Timeline:
+      type: object
+      required: [sessionId, events, chunks]
+      properties:
+        sessionId: { type: string }
+        events:
+          type: array
+          items: { $ref: "#/components/schemas/TimelineEvent" }
+        chunks:
+          type: array
+          items:
+            type: object
+            properties:
+              seq: { type: integer }
+              bytes: { type: integer }
+              mediaMs: { type: integer, format: int64 }
+              wallMs: { type: integer, format: int64 }
+              sha256: { type: string }
+        clockFit:
+          type: object
+          properties:
+            offsetMs: { type: number }
+            residualMs: { type: number }
+            samples: { type: integer }
+
+    SampleState:
+      type: string
+      enum: [pending, provisional, proposed, reviewed, exported, skipped, invalid]
+    NegativeClass:
+      type: string
+      enum: [idle, transition, button_reach, unrelated_movement, no_signer, other]
+    Sample:
+      type: object
+      required: [id, sessionId, labelOrdinal, repetitionIndex, state, version]
+      properties:
+        id: { type: string }
+        sessionId: { type: string }
+        labelOrdinal: { type: integer }
+        signId: { type: string }
+        labelNe: { type: string }
+        repetitionIndex: { type: integer }
+        state: { $ref: "#/components/schemas/SampleState" }
+        startMs: { type: integer, format: int64 }
+        endMs: { type: integer, format: int64 }
+        startSource: { type: string, enum: [proposal, manual, event_anchor] }
+        endSource: { type: string, enum: [proposal, manual, event_anchor] }
+        confidence: { type: number, minimum: 0, maximum: 1 }
+        uncertaintyMs: { type: integer, format: int64 }
+        negativeClass: { $ref: "#/components/schemas/NegativeClass" }
+        version: { type: integer }
+        createdAtMs: { type: integer, format: int64 }
+        updatedAtMs: { type: integer, format: int64 }
+    SampleDetail:
+      allOf:
+        - $ref: "#/components/schemas/Sample"
+        - type: object
+          properties:
+            featuresPath: { type: string }
+            featuresVersion: { type: string }
+            model: { type: string }
+            clipPath: { type: string }
+            provenance:
+              type: object
+              properties:
+                algorithmVersion: { type: string }
+                anchorEventId: { type: string }
+                anchorMs: { type: integer, format: int64 }
+                notes: { type: string }
+            versions:
+              type: array
+              items: { $ref: "#/components/schemas/SampleVersion" }
+    SampleUpdate:
+      type: object
+      required: [expectedVersion]
+      properties:
+        expectedVersion: { type: integer, minimum: 1 }
+        startMs: { type: integer, format: int64 }
+        endMs: { type: integer, format: int64 }
+        state: { $ref: "#/components/schemas/SampleState" }
+        negativeClass: { $ref: "#/components/schemas/NegativeClass" }
+        note: { type: string, maxLength: 2000 }
+    SampleVersion:
+      type: object
+      required: [sampleId, version, createdAtMs]
+      properties:
+        sampleId: { type: string }
+        version: { type: integer }
+        startMs: { type: integer, format: int64 }
+        endMs: { type: integer, format: int64 }
+        state: { type: string }
+        negativeClass: { type: string }
+        note: { type: string }
+        source: { type: string }
+        confidence: { type: number }
+        createdAtMs: { type: integer, format: int64 }
+
+    JobState:
+      type: string
+      enum: [queued, running, succeeded, failed, cancelled]
+    Job:
+      type: object
+      required: [id, kind, state, attempts]
+      properties:
+        id: { type: string }
+        kind:
+          type: string
+          enum: [concat_finalize, probe_source, propose_boundaries, export_sample_clip, extract_features, build_export]
+        state: { $ref: "#/components/schemas/JobState" }
+        attempts: { type: integer }
+        maxAttempts: { type: integer }
+        runAfterMs: { type: integer, format: int64 }
+        lastError: { type: string }
+        createdAtMs: { type: integer, format: int64 }
+        updatedAtMs: { type: integer, format: int64 }
+
+    ExportFilters:
+      type: object
+      properties:
+        participantIds:
+          type: array
+          items: { type: string }
+        sessionIds:
+          type: array
+          items: { type: string }
+        includeStates:
+          type: array
+          items: { $ref: "#/components/schemas/SampleState" }
+          default: [reviewed]
+        fromMs: { type: integer, format: int64 }
+        toMs: { type: integer, format: int64 }
+        requireTrainingConsent: { type: boolean, default: true }
+        requireRetentionConsent: { type: boolean, default: true }
+    ExportCreate:
+      type: object
+      required: [name]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 80 }
+        volumeId: { type: string }
+        filters: { $ref: "#/components/schemas/ExportFilters" }
+    Export:
+      type: object
+      required: [id, name, state, createdAtMs]
+      properties:
+        id: { type: string }
+        name: { type: string }
+        state: { $ref: "#/components/schemas/JobState" }
+        volumeId: { type: string }
+        relpath: { type: string }
+        sampleCount: { type: integer }
+        excludedCount: { type: integer }
+        manifestSha256: { type: string }
+        lastError: { type: string }
+        createdAtMs: { type: integer, format: int64 }
+        completedAtMs: { type: integer, format: int64 }
+    Manifest:
+      type: object
+      required: [datasetId, formatVersion, createdAtMs, clips]
+      properties:
+        datasetId: { type: string }
+        formatVersion: { type: string }
+        createdAtMs: { type: integer, format: int64 }
+        filters: { $ref: "#/components/schemas/ExportFilters" }
+        clips:
+          type: array
+          items:
+            type: object
+            required: [sampleId, participantCode, signId, labelNe, repetitionIndex, startMs, endMs, relpath, sha256]
+            properties:
+              sampleId: { type: string }
+              participantCode: { type: string }
+              signId: { type: string }
+              labelNe: { type: string }
+              labelEn: { type: string }
+              repetitionIndex: { type: integer }
+              negativeClass: { type: string }
+              startMs: { type: integer, format: int64 }
+              endMs: { type: integer, format: int64 }
+              relpath: { type: string }
+              sha256: { type: string }
+        excluded:
+          type: array
+          items:
+            type: object
+            properties:
+              sampleId: { type: string }
+              reason: { type: string }
+
+    Stats:
+      type: object
+      properties:
+        participants: { type: integer }
+        sessions:
+          type: object
+          additionalProperties: { type: integer }
+        samples:
+          type: object
+          additionalProperties: { type: integer }
+        labels:
+          type: object
+          properties:
+            total: { type: integer }
+            withReviewedRepetitions: { type: integer }
+        storage:
+          type: object
+          properties:
+            usedBytes: { type: integer, format: int64 }
+            freeBytes: { type: integer, format: int64 }

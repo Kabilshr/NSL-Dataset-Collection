@@ -1,0 +1,26 @@
+{
+  "name": "nsl-dataset-collector",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "apps/web",
+    "packages/contracts"
+  ],
+  "scripts": {
+    "setup": "bun run scripts/setup.ts",
+    "doctor": "bun run scripts/doctor.ts",
+    "dev": "bun run scripts/dev.ts",
+    "build": "bun run scripts/build.ts",
+    "start": "bun run scripts/start.ts",
+    "test": "bun run scripts/test.ts",
+    "typecheck": "bunx tsc -p packages/contracts --noEmit && bunx tsc -p apps/web --noEmit",
+    "contracts:check": "bun run scripts/check-contracts.ts"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0",
+    "yaml": "^2.6.0"
+  }
+}
