@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"nslcollector/internal/ingest"
 	"nslcollector/internal/store"
@@ -256,4 +255,3 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 	http.ServeFile(w, r, full)
 }
 
-var _ = time.Now

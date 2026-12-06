@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"nslcollector/internal/store"
 )
@@ -54,8 +55,9 @@ func (s *Server) handleUpdateSample(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := s.App.Store.UpdateSample(r.Context(), pathID(r, "sampleId"), in)
 	if err != nil {
-		if err.Error() == "endMs must be greater than startMs" || err.Error() == "startMs and endMs must be set together" || len(err.Error()) > 0 && err.Error()[0] == 's' {
-			writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+		msg := err.Error()
+		if strings.Contains(msg, "startMs") || strings.Contains(msg, "endMs") || strings.Contains(msg, "cannot be set manually") {
+			writeError(w, http.StatusBadRequest, "bad_request", msg, nil)
 			return
 		}
 		mapStoreError(w, err)

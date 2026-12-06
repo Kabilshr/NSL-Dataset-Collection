@@ -83,25 +83,22 @@ func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) 
 		return d, err
 	}
 	d.Sample = sm
-	var prov map[string]any
-	_ = s.db.QueryRowContext(ctx, `SELECT anchor_event_id, algorithm_version FROM samples WHERE id=?`, id).Scan(&d.FeaturesPath, &d.FeaturesVersion)
-	if d.FeaturesPath == "" {
-		var rel string
-		var model, modelVersion string
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT relpath, model, model_version FROM media_assets WHERE session_id=? AND kind='features' ORDER BY created_at_ms DESC LIMIT 1`,
-			sm.SessionID).Scan(&rel, &model, &modelVersion); err == nil {
-			d.FeaturesPath, d.Model, d.FeaturesVersion = rel, model, modelVersion
-		}
-	} else {
-		d.FeaturesPath = ""
+	var anchorEvent, algorithm string
+	_ = s.db.QueryRowContext(ctx, `SELECT anchor_event_id, algorithm_version FROM samples WHERE id=?`, id).Scan(&anchorEvent, &algorithm)
+	if anchorEvent != "" || algorithm != "" {
+		d.Provenance = map[string]any{"anchorEventId": anchorEvent, "algorithmVersion": algorithm}
+	}
+	var rel, model, modelVersion string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT relpath, model, model_version FROM media_assets WHERE session_id=? AND kind='features' ORDER BY created_at_ms DESC LIMIT 1`,
+		sm.SessionID).Scan(&rel, &model, &modelVersion); err == nil {
+		d.FeaturesPath, d.Model, d.FeaturesVersion = rel, model, modelVersion
 	}
 	var clip string
 	if err := s.db.QueryRowContext(ctx,
 		`SELECT relpath FROM media_assets WHERE sample_id=? AND kind='clip' ORDER BY created_at_ms DESC LIMIT 1`, id).Scan(&clip); err == nil {
 		d.ClipPath = clip
 	}
-	_ = prov
 	d.Versions, _ = s.SampleVersions(ctx, id)
 	return d, nil
 }

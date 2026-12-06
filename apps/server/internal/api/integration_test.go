@@ -511,3 +511,66 @@ func TestExportExcludesAfterConsentRevocation(t *testing.T) {
 	}
 	t.Fatal("export timed out")
 }
+
+func TestSessionStateMachineAndPauseResume(t *testing.T) {
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne\nS1,क\n")
+	p := h.participant()
+	body, _ := json.Marshal(map[string]any{"participantId": p.ID, "vocabularyImportId": imp.ID})
+	resp := h.do("POST", "/api/v1/sessions", bytes.NewReader(body), map[string]string{"Content-Type": "application/json"})
+	detail := decode[store.SessionDetail](t, resp)
+
+	if r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/pause", nil, nil); r.StatusCode != 409 {
+		t.Fatalf("pause from draft must be 409, got %d", r.StatusCode)
+	}
+	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
+	started := decode[store.SessionDetail](t, resp)
+	if r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil); r.StatusCode != 200 {
+		t.Fatalf("start is idempotent while recording, got %d", r.StatusCode)
+	}
+	if r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/pause", nil, nil); r.StatusCode != 200 {
+		t.Fatalf("pause %d", r.StatusCode)
+	}
+	if r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/pause", nil, nil); r.StatusCode != 409 {
+		t.Fatalf("double pause must be 409, got %d", r.StatusCode)
+	}
+	// In-flight chunk is accepted while paused (recorder drain), then resume.
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	if r := h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}); r.StatusCode != 201 {
+		t.Fatalf("in-flight chunk while paused: %d", r.StatusCode)
+	}
+	if r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/resume", nil, nil); r.StatusCode != 200 {
+		t.Fatalf("resume %d", r.StatusCode)
+	}
+	if r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/finish", nil, nil); r.StatusCode != 202 {
+		t.Fatalf("finish %d", r.StatusCode)
+	}
+	if r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/finish", nil, nil); r.StatusCode != 409 {
+		t.Fatalf("double finish must be 409, got %d", r.StatusCode)
+	}
+	// Uploads after finalization are rejected.
+	url2 := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=2&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	if r := h.do("POST", url2, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}); r.StatusCode != 409 {
+		t.Fatalf("chunk after finish must be 409, got %d", r.StatusCode)
+	}
+}
+
+func TestEventOrderingRejected(t *testing.T) {
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne\nS1,क\n")
+	p := h.participant()
+	body, _ := json.Marshal(map[string]any{"participantId": p.ID, "vocabularyImportId": imp.ID})
+	resp := h.do("POST", "/api/v1/sessions", bytes.NewReader(body), map[string]string{"Content-Type": "application/json"})
+	detail := decode[store.SessionDetail](t, resp)
+	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
+	started := decode[store.SessionDetail](t, resp)
+	_ = video
+	ev := map[string]any{"seq": 3, "clientEventId": "e3", "type": "next", "labelOrdinal": 1, "repetitionIndex": 1, "wallMs": 1}
+	b, _ := json.Marshal(ev)
+	r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/events", bytes.NewReader(b), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/json"})
+	if r.StatusCode != 409 {
+		t.Fatalf("out-of-order event must be 409, got %d", r.StatusCode)
+	}
+}

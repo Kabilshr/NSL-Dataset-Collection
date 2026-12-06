@@ -213,7 +213,7 @@ func (s *Store) SessionDetail(ctx context.Context, id string) (SessionDetail, er
 
 // transition moves a session between states atomically.
 func (s *Store) transition(ctx context.Context, id, to string, from ...string) (Session, error) {
-	args := []any{to, NowMs()}
+	args := []any{to}
 	placeholders := ""
 	for i, f := range from {
 		if i > 0 {
