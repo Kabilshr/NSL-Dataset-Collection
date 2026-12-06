@@ -177,6 +177,10 @@ func (s *Store) UpdateSample(ctx context.Context, id string, in SampleUpdate) (S
 		}
 		now := NowMs()
 		ver := cur.Version + 1
+		if in.StartMs != nil || in.EndMs != nil {
+			// Boundary changed: the cached review clip is stale.
+			_, _ = tx.ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, id)
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE samples SET state=?, start_ms=?, end_ms=?, start_source=?, end_source=?, negative_class=?, version=?, updated_at_ms=? WHERE id=?`,
 			cur.State, nullInt64(newStart), nullInt64(newEnd), startSource, endSource, cur.NegativeClass, ver, now, id); err != nil {

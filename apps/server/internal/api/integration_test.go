@@ -385,6 +385,22 @@ func TestExportRoundTripWithExactCutAndPrivacy(t *testing.T) {
 	}
 	r.Body.Close()
 
+	// Review clip is generated on demand by a job and must be independently playable.
+	var clipBytes []byte
+	for i := 0; i < 100; i++ {
+		rr := h.do("GET", "/api/v1/samples/"+sampleID+"/clip", nil, nil)
+		if rr.StatusCode == 200 {
+			clipBytes, _ = io.ReadAll(rr.Body)
+			rr.Body.Close()
+			break
+		}
+		rr.Body.Close()
+		time.Sleep(200 * time.Millisecond)
+	}
+	if len(clipBytes) == 0 {
+		t.Fatal("review clip was not generated")
+	}
+
 	expBody, _ := json.Marshal(map[string]any{"name": "smoke export", "filters": map[string]any{}})
 	r = h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
 	if r.StatusCode != 202 {

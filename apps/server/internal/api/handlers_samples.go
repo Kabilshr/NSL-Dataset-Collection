@@ -85,7 +85,9 @@ func (s *Server) handleSampleClip(w http.ResponseWriter, r *http.Request) {
 	}
 	asset, err := s.App.Store.Asset(ctx, sample.SessionID, "clip", sample.ID)
 	if err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "no clip generated for this sample yet", nil)
+		// Generate on demand; the reviewer can retry the request shortly.
+		_, _ = s.App.Store.EnqueueJob(ctx, "export_sample_clip", "clip:"+sample.ID, map[string]any{"sampleId": sample.ID})
+		writeError(w, http.StatusNotFound, "not_found", "clip is being generated; retry shortly", nil)
 		return
 	}
 	root, err := s.App.Store.SessionVolumeRoot(ctx, sample.SessionID)
