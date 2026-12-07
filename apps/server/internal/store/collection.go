@@ -74,6 +74,25 @@ func (s *Store) StartCollection(ctx context.Context, in CollectionStartInput) (S
 	)
 	created := false
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		// A reservation made from the Collect form already carries this request
+		// id; reuse that participant instead of creating a second one.
+		if in.ParticipantID == "" {
+			var reservedID, reservedCode, reservedName string
+			if err := tx.QueryRowContext(ctx,
+				`SELECT id, code, COALESCE(name,'') FROM participants WHERE client_request_id=?`,
+				in.ClientRequestID).Scan(&reservedID, &reservedCode, &reservedName); err == nil {
+				in.ParticipantID = reservedID
+				if in.ParticipantName != "" && reservedName == "" {
+					if _, err := tx.ExecContext(ctx, `UPDATE participants SET name=? WHERE id=?`, in.ParticipantName, reservedID); err != nil {
+						return err
+					}
+					reservedName = in.ParticipantName
+				}
+				participant = Participant{ID: reservedID, Code: reservedCode, Name: reservedName}
+			} else if !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		if in.ParticipantID != "" {
 			var code, name string
 			if err := tx.QueryRowContext(ctx, `SELECT code, COALESCE(name,'') FROM participants WHERE id=?`, in.ParticipantID).
