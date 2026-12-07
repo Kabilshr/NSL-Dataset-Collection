@@ -611,3 +611,100 @@ func TestEventOrderingRejected(t *testing.T) {
 		t.Fatalf("out-of-order event must be 409, got %d", r.StatusCode)
 	}
 }
+
+func TestVolunteerEventSequence(t *testing.T) {
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne,label_en\nS1,घर,House\nS2,खाना,Food\n")
+	p := h.participant()
+	body, _ := json.Marshal(map[string]any{
+		"participantId": p.ID, "vocabularyImportId": imp.ID, "targetRepetitions": 2, "selectedOrdinals": []int{1, 2},
+	})
+	resp := h.do("POST", "/api/v1/sessions", bytes.NewReader(body), map[string]string{"Content-Type": "application/json"})
+	detail := decode[store.SessionDetail](t, resp)
+	if len(detail.Labels) != 2 {
+		t.Fatalf("selected labels lost: %+v", detail.Labels)
+	}
+	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
+	started := decode[store.SessionDetail](t, resp)
+	token := started.IngestToken
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/octet-stream"}).Body.Close()
+
+	// Exact sequence the volunteer UI produces: presentation, dismiss, reps.
+	type step struct {
+		typ          string
+		labelOrdinal int
+		rep          int
+		mediaMs      int64
+	}
+	seq := 0
+	send := func(s step) {
+		seq++
+		ev := map[string]any{"seq": seq, "clientEventId": fmt.Sprintf("ev-%d", seq), "type": s.typ, "wallMs": 1}
+		if s.labelOrdinal > 0 {
+			ev["labelOrdinal"] = s.labelOrdinal
+		}
+		if s.rep > 0 {
+			ev["repetitionIndex"] = s.rep
+			ev["mediaMs"] = s.mediaMs
+		}
+		b, _ := json.Marshal(ev)
+		r := h.do("POST", "/api/v1/sessions/"+detail.ID+"/events", bytes.NewReader(b), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/json"})
+		if r.StatusCode != 201 {
+			body, _ := io.ReadAll(r.Body)
+			t.Fatalf("event %s (%d): %d %s", s.typ, seq, r.StatusCode, body)
+		}
+		r.Body.Close()
+	}
+	send(step{"label_shown", 1, 0, 0})
+	send(step{"label_dismissed", 1, 0, 0})
+	send(step{"next", 1, 1, 1500})
+	send(step{"repetition_done", 1, 1, 1600})
+	send(step{"next", 1, 2, 3600})
+	send(step{"repetition_done", 1, 2, 3700})
+	send(step{"label_shown", 2, 0, 4000})
+	send(step{"next", 2, 1, 6000})
+	send(step{"next", 2, 2, 8200})
+
+	h.do("POST", "/api/v1/sessions/"+detail.ID+"/finish", nil, nil).Body.Close()
+	deadline := time.Now().Add(25 * time.Second)
+	var samples struct {
+		Samples []store.Sample `json:"samples"`
+		Total   int            `json:"total"`
+	}
+	for time.Now().Before(deadline) {
+		r := h.do("GET", "/api/v1/samples?sessionId="+detail.ID, nil, nil)
+		samples = decode[struct {
+			Samples []store.Sample `json:"samples"`
+			Total   int            `json:"total"`
+		}](t, r)
+		if samples.Total == 4 && len(samples.Samples) == 4 {
+			allProposed := true
+			for _, s := range samples.Samples {
+				if s.State != "proposed" {
+					allProposed = false
+				}
+			}
+			if allProposed {
+				break
+			}
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if samples.Total != 4 {
+		t.Fatalf("expected 4 samples from the volunteer sequence, got %d: %+v", samples.Total, samples.Samples)
+	}
+	byRep := map[int]store.Sample{}
+	for _, s := range samples.Samples {
+		byRep[s.LabelOrdinal*10+s.RepetitionIndex] = s
+	}
+	if len(byRep) != 4 {
+		t.Fatalf("expected distinct label/rep samples: %+v", byRep)
+	}
+	for _, s := range byRep {
+		if s.State != "proposed" {
+			t.Fatalf("sample %s state %s", s.ID, s.State)
+		}
+	}
+}
