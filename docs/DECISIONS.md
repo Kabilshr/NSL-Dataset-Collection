@@ -43,3 +43,22 @@ Safari capture support, retention policy wording, target-device 30/60-minute ben
   reviewer changes a boundary.
 - Exports keep samples in `reviewed` (not `exported`) so datasets can be rebuilt;
   export items and manifest hashes record what was produced.
+
+## UI/UX redesign (2026-12-07)
+
+- Two experiences: an administrator shell (Dashboard, Vocabulary, Sessions, Review,
+  Exports, Settings) and a volunteer camera flow reachable only through
+  `#/volunteer/<sessionId>`; volunteers never see admin navigation.
+- Presentation events are part of the contract now (`label_shown`,
+  `label_dismissed`, `repetition_done`); `next` keeps creating samples. The
+  repetition flow is Next-only: no repeat/skip buttons for volunteers.
+- Session creation accepts `selectedOrdinals` so a session can be a subset of the
+  imported vocabulary; default repetitions changed from 3 to 2.
+- Live quality monitoring uses `@mediapipe/tasks-vision` with models served from
+  `apps/web/public/models/` (fetched by `scripts/fetch-web-models.ts`, gitignored).
+  When models or the module are missing the UI says checks are unavailable instead
+  of showing healthy readings.
+- Camera permission denial, framing warnings and tracking loss are the only quality
+  outputs; they never stop or corrupt recording.
+- The presentation overlay is a sibling of the `<video>` element, so the MediaRecorder
+  stream is never remounted during label transitions.

@@ -1,5 +1,15 @@
 # Project state
 
+## UI/UX redesign: COMPLETE (2026-12-07)
+Two experiences: a minimal administrator shell and a fullscreen bilingual volunteer camera flow
+(intro → camera check → focused sign presentation → recording → completion). Contract additions:
+presentation events, per-session label selection, default 2 repetitions, optional research contact
+email. Live quality monitoring runs in the browser with local MediaPipe models and degrades to an
+explicit "unavailable" state. Evidence: `bun run test` all green (51 web tests), rebuilt UI verified
+in the browser across all six admin screens plus intro/camera-check/error paths with zero console
+errors; camera permission denial shows an actionable bilingual error. Actual camera capture remains
+a physical-device check.
+
 ## Summary
 
 Phases 0–4 are implemented and gated with executed tests; phase 5 is design-only.

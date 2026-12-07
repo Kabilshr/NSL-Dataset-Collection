@@ -74,6 +74,7 @@ export interface AppContextValue {
   refreshStats(): Promise<void>;
   refreshImports(): Promise<void>;
   refreshVolumes(): Promise<void>;
+  refreshSessions(): Promise<void>;
   setSettings(next: Settings): void;
 }
 
@@ -268,13 +269,14 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshStats,
       refreshImports,
       refreshVolumes,
+      refreshSessions,
       setSettings,
     }),
     [
       api, view, health, healthError, settings, volumes, participants, imports, sessions, stats,
       loading, loadError, selectedParticipantId, selectedImportId, selectedVolumeId,
       reviewSessionId, toasts, notify, dismissToast, refreshHealth, refreshAdmin, refreshStats,
-      refreshImports, refreshVolumes,
+      refreshImports, refreshVolumes, refreshSessions,
     ],
   );
 

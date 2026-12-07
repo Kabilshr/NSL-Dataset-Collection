@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Session, SessionState } from "@nsl/contracts";
 import { useApp } from "../state/AppProvider";
 import { formatDateTime, formatDuration } from "../lib/format";
@@ -15,7 +15,11 @@ const STATE_TONE: Record<string, string> = {
 };
 
 export function DashboardScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId: string) => void }) {
-  const { stats, participants, sessions, api, notify, setReviewSessionId, setView, refreshStats } = useApp();
+  const { stats, participants, sessions, api, notify, setReviewSessionId, setView, refreshStats, refreshSessions } = useApp();
+
+  useEffect(() => {
+    void refreshSessions();
+  }, [refreshSessions]);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<string | null>(null);
 
@@ -56,7 +60,7 @@ export function DashboardScreen({ onOpenVolunteer }: { onOpenVolunteer: (session
   const totalLabels = stats?.labels?.total ?? 0;
   const withReviewed = stats?.labels?.withReviewedRepetitions ?? 0;
   const labelProgress = totalLabels > 0 ? Math.min(100, Math.round((withReviewed / totalLabels) * 100)) : 0;
-  const recent: Session[] = sessions.filter((session) => session.state !== "draft").slice(0, 6);
+  const recent: Session[] = sessions.slice(0, 6);
 
   return (
     <div className="stack">

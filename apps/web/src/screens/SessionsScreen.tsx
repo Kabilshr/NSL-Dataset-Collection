@@ -1,11 +1,15 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { Consent, ConsentInput, Participant, Session, SessionState } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { formatDateTime, formatDuration } from "../lib/format";
 import { useApp } from "../state/AppProvider";
 
 export function SessionsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId: string) => void }) {
-  const { api, participants, sessions, notify, refreshAdmin } = useApp();
+  const { api, participants, sessions, notify, refreshAdmin, refreshSessions } = useApp();
+
+  useEffect(() => {
+    void refreshSessions();
+  }, [refreshSessions]);
   const [newCode, setNewCode] = useState("");
   const [consentFor, setConsentFor] = useState<Participant | null>(null);
   const [scopes, setScopes] = useState({ training: true, retention: true, sharing: false });
@@ -96,7 +100,7 @@ export function SessionsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionI
                     <td>
                       {active ? (
                         <span className="badge badge-good">
-                          v{consent!.version} · training{consent!.scopeRetention ? " + retention" : ""}
+                          {consent!.version.startsWith("v") ? consent!.version : `v${consent!.version}`} · training{consent!.scopeRetention ? " + retention" : ""}
                           {consent!.scopeSharing ? " + sharing" : ""}
                         </span>
                       ) : consent ? (
