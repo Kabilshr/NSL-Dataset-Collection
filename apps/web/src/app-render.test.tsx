@@ -10,6 +10,7 @@ import { SettingsScreen } from "./screens/SettingsScreen";
 import { VocabularyScreen } from "./screens/VocabularyScreen";
 import { VolunteerIntro } from "./volunteer/VolunteerIntro";
 import { VolunteerSummary } from "./volunteer/RecordingView";
+import { QualityChecklist, QualityWarningLine } from "./volunteer/QualityPanel";
 
 function render(element: ReactElement): string {
   return renderToStaticMarkup(<AppProvider>{element}</AppProvider>);
@@ -119,5 +120,59 @@ describe("volunteer screens", () => {
     expect(html).toContain("The camera keeps recording behind this screen.");
     const video = renderToStaticMarkup(<video className="mirrored" muted playsInline />);
     expect(video).toContain("mirrored");
+  });
+});
+
+describe("quality checklist", () => {
+  it("shows truthful pending states and never a fabricated OK", () => {
+    const videoRef = { current: null } as React.RefObject<HTMLVideoElement | null>;
+    const html = renderToStaticMarkup(
+      <QualityChecklist
+        snapshot={{
+          status: "running",
+          metrics: { faceVisible: null, handsVisible: 0, upperBodyVisible: null, trackingLostMs: 0, lastSampleAtMs: null, samples: 3 },
+          warning: "none",
+        }}
+        videoRef={videoRef}
+        lighting="pending"
+      />,
+    );
+    expect(html).toContain("क्यामेरा जाँच");
+    expect(html).toContain("अनुहार देखिएको छ");
+    expect(html).toContain("दुवै हात देखिएका छन्");
+    expect(html).toContain("प्रकाश पर्याप्त छ");
+    expect(html).not.toContain("Quality: OK");
+    expect(html).not.toContain("गुणस्तर: ठीक");
+    // zero hands must not render a green check on that row
+    const rows = html.split("quality-item").slice(1);
+    expect(rows.some((row) => row.includes("दुवै हात") && row.includes("quality-warn"))).toBe(true);
+  });
+
+  it("marks every item unavailable when monitoring is unavailable", () => {
+    const videoRef = { current: null } as React.RefObject<HTMLVideoElement | null>;
+    const html = renderToStaticMarkup(
+      <QualityChecklist
+        snapshot={{ status: "unavailable", reason: "no models", metrics: { faceVisible: null, handsVisible: null, upperBodyVisible: null, trackingLostMs: 0, lastSampleAtMs: null, samples: 0 }, warning: "none" }}
+        videoRef={videoRef}
+        lighting="unavailable"
+      />,
+    );
+    expect(html).toContain("उपलब्ध छैन");
+    expect(html.match(/quality-off/g)?.length).toBeGreaterThanOrEqual(5);
+  });
+
+  it("recording shows only actionable warnings", () => {
+    const html = renderToStaticMarkup(
+      <QualityWarningLine
+        snapshot={{ status: "running", metrics: { faceVisible: true, handsVisible: 1, upperBodyVisible: true, trackingLostMs: 0, lastSampleAtMs: 1, samples: 5 }, warning: "framing" }}
+      />,
+    );
+    expect(html).toContain("अनुहार र हात फ्रेमभित्र देखिनुहोस्");
+    const quiet = renderToStaticMarkup(
+      <QualityWarningLine
+        snapshot={{ status: "running", metrics: { faceVisible: true, handsVisible: 2, upperBodyVisible: true, trackingLostMs: 0, lastSampleAtMs: 1, samples: 5 }, warning: "none" }}
+      />,
+    );
+    expect(quiet).toBe("");
   });
 });

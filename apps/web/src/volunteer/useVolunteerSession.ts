@@ -138,8 +138,13 @@ export function useVolunteerSession(sessionId: string, onSummary: () => void): V
 
   const beginRecording = useCallback(
     async (stream: MediaStream) => {
-      const detail = await api.getSession(sessionId);
+      // startSession is idempotent and is the only endpoint that re-issues the
+      // ingest token after a reload; getSession deliberately omits it.
+      const detail = await api.startSession(sessionId);
       setDetail(detail);
+      if (!detail.ingestToken) {
+        throw new Error("The service did not issue a recording token for this session.");
+      }
       const mime = await import("../recording/mime").then((m) => m.negotiateMimeType(isMimeSupported));
       if (!mime) {
         stopStreamSafe(stream);

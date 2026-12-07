@@ -2,14 +2,14 @@ import { useEffect, useRef, useState } from "react";
 import type { SessionDetail, SessionLabel } from "@nsl/contracts";
 import { formatBytes, formatDuration } from "../lib/format";
 import { estimateRemainingMs, progressPercent, sessionPlan } from "../lib/session-math";
-import type { QualitySnapshot } from "./QualityPanel";
-import { QualityPanel, useQualityMonitor } from "./QualityPanel";
+import { QualityWarningLine, useQualityMonitor } from "./QualityPanel";
 import type { VolunteerController } from "./useVolunteerSession";
 
 export function RecordingView({ controller }: { controller: VolunteerController }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const nextButtonRef = useRef<HTMLButtonElement | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const attached = useRef<MediaStream | null>(null);
 
   const { detail, position, currentLabel, presentationLabel, restCue, recordedMs, samplesRecorded, snapshot, stream, engineState } =
@@ -66,6 +66,9 @@ export function RecordingView({ controller }: { controller: VolunteerController 
       } else if (key === "e") {
         event.preventDefault();
         setConfirmOpen(true);
+      } else if (key === "d") {
+        // Operator diagnostics; harmless during recording, never a control.
+        setDiagnosticsOpen((open) => !open);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -107,14 +110,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
         </div>
 
         <div className="volunteer-side">
-          <QualityPanel snapshot={quality as QualitySnapshot} />
-          {snapshot && (snapshot.queueDepth > 0 || degraded) ? (
-            <div className="quality-card">
-              <span>
-                अपलोड पछि {snapshot.queueDepth} · {formatBytes(snapshot.queueBytes)}
-              </span>
-            </div>
-          ) : null}
+          <QualityWarningLine snapshot={quality} />
         </div>
 
         {degraded ? (
@@ -197,6 +193,32 @@ export function RecordingView({ controller }: { controller: VolunteerController 
           </div>
         ) : null}
       </div>
+
+      {diagnosticsOpen && snapshot ? (
+        <div className="diagnostics" role="dialog" aria-label="Operator diagnostics">
+          <div className="row space-between">
+            <h3>Operator diagnostics</h3>
+            <button type="button" className="button small" onClick={() => setDiagnosticsOpen(false)}>
+              Close (D)
+            </button>
+          </div>
+          <table>
+            <tbody>
+              <tr><th>Engine state</th><td>{snapshot.state}</td></tr>
+              <tr><th>Segment / chunk seq</th><td>{snapshot.segmentIndex} / {snapshot.seq}</td></tr>
+              <tr><th>Queue</th><td>{snapshot.queueDepth}/{snapshot.maxQueueChunks} chunks · {formatBytes(snapshot.queueBytes)} of {formatBytes(snapshot.maxQueueBytes)}</td></tr>
+              <tr><th>Held overflow</th><td>{formatBytes(snapshot.pendingBytes)}</td></tr>
+              <tr><th>Uploaded</th><td>{snapshot.uploadedChunks} chunks · {formatBytes(snapshot.uploadedBytes)}</td></tr>
+              <tr><th>Events queued</th><td>{snapshot.eventsQueued}</td></tr>
+              <tr><th>Upload retry</th><td>{snapshot.retry ? `${snapshot.retry.attempt}/${snapshot.retry.maxAttempts}` : "—"}</td></tr>
+              <tr><th>Recorded</th><td>{formatDuration(snapshot.recordedMs)}</td></tr>
+              <tr><th>Quality</th><td>{quality.status}{quality.metrics.lastSampleAtMs ? ` · last sample ${new Date(quality.metrics.lastSampleAtMs).toLocaleTimeString()}` : ""}</td></tr>
+              <tr><th>Errors</th><td>{snapshot.errors.length === 0 ? "none" : snapshot.errors.slice(-3).map((e) => `${e.code}: ${e.message}`).join(" | ")}</td></tr>
+            </tbody>
+          </table>
+          <p className="hint">Authentication: token held in memory only; never displayed. Press D to close.</p>
+        </div>
+      ) : null}
 
       <div className="volunteer-controls">
         <button

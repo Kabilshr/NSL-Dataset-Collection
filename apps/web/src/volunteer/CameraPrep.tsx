@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "@nsl/contracts";
 import { cameraErrorMessage, listVideoDevices, openCamera, stopStream, type VideoDevice } from "../recording/browser";
-import { QualityPanel, useQualityMonitor } from "./QualityPanel";
+import { QualityChecklist, useLightingCheck, useQualityMonitor } from "./QualityPanel";
 
 export function CameraPrep({
   settings,
@@ -14,6 +14,7 @@ export function CameraPrep({
 }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const transferredRef = useRef(false);
   const [devices, setDevices] = useState<VideoDevice[]>([]);
   const [deviceId, setDeviceId] = useState<string>("");
   const [error, setError] = useState<string | null>(null);
@@ -26,6 +27,7 @@ export function CameraPrep({
     try {
       const stream = await openCamera(settings.recordingProfile, device || undefined);
       if (streamRef.current) stopStream(streamRef.current);
+      transferredRef.current = false;
       streamRef.current = stream;
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
@@ -45,7 +47,9 @@ export function CameraPrep({
   useEffect(() => {
     void attach();
     return () => {
-      stopStream(streamRef.current);
+      // Once the stream is handed to the recording engine it belongs to the
+      // session; only unmounts without a transfer may stop the tracks.
+      if (!transferredRef.current) stopStream(streamRef.current);
       streamRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -53,6 +57,7 @@ export function CameraPrep({
 
   const stream = streamRef.current;
   const quality = useQualityMonitor(videoRef, Boolean(stream));
+  const lighting = useLightingCheck(videoRef, Boolean(stream));
 
   return (
     <div className="volunteer">
@@ -68,7 +73,7 @@ export function CameraPrep({
         </div>
       </div>
       <div className="volunteer-side">
-        <QualityPanel snapshot={quality} />
+        <QualityChecklist snapshot={quality} videoRef={videoRef} lighting={lighting} />
       </div>
       <div className="volunteer-controls">
         {devices.length > 1 ? (
@@ -91,7 +96,11 @@ export function CameraPrep({
         <button
           type="button"
           className="button primary large"
-          onClick={() => streamRef.current && onReady(streamRef.current)}
+          onClick={() => {
+            if (!streamRef.current) return;
+            transferredRef.current = true; // ownership moves to the recording engine
+            onReady(streamRef.current);
+          }}
           disabled={!streamRef.current || opening || quality.warning === "framing"}
         >
           सुरु / Start

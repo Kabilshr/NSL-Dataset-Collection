@@ -876,3 +876,27 @@ func TestCollectionFlowAndPrivacy(t *testing.T) {
 		}
 	}
 }
+
+func TestSessionStartIssuesIngestToken(t *testing.T) {
+	// Regression: the volunteer flow must be able to obtain a token after a
+	// page reload. Plain getSession never carries the token; start does.
+	h := newHarness(t)
+	imp := h.uploadVocabulary("sign_id,label_ne\nS1,घर\n")
+	p := h.participant()
+	body, _ := json.Marshal(map[string]any{"participantId": p.ID, "vocabularyImportId": imp.ID})
+	detail := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions", bytes.NewReader(body), map[string]string{"Content-Type": "application/json"}))
+
+	r := h.do("GET", "/api/v1/sessions/"+detail.ID, nil, nil)
+	get := decode[store.SessionDetail](t, r)
+	if get.IngestToken != "" {
+		t.Fatal("getSession must not expose the ingest token")
+	}
+	started := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil))
+	if len(started.IngestToken) != 64 {
+		t.Fatalf("start must return a 64-hex ingest token, got %d chars", len(started.IngestToken))
+	}
+	again := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil))
+	if again.IngestToken != started.IngestToken {
+		t.Fatal("idempotent re-start must return the same token")
+	}
+}

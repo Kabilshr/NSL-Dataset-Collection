@@ -20,6 +20,8 @@ This is a research recording station, not a commercial SaaS dashboard.
 - No technical terminology in the volunteer experience. Upload queue, chunks, codecs and sessions are administrator concepts; the volunteer sees sign, repetition and time.
 - External consent documentation: the app stores a generated participant ID (NSL01, NSL02, …) that the administrator writes on the external consent form. Never build in-app consent forms; never manufacture consent records from a typed name; record only explicit operator confirmation that external permission exists.
 - Participant privacy: participant ID is pseudonymous and consistent through sessions, samples, clips and exports. Names and any local administrative fields never appear in manifests, filenames, CSV/XLSX/JSON exports or packages. Footage is face-visible and therefore identifiable; describe it as pseudonymous, not anonymous.
+- Quality indicators must be truthful: a green check only after an actual positive measurement; pending (○) while unknown; unavailable (–) when monitoring cannot run. Never show "Quality: OK" from missing data. Lighting is measured from frame luminance, not assumed.
+- Recording diagnostics (queue, chunk sequence, codec, landmark counts, retries, errors) live in a hidden operator panel (key D, closed by default); the volunteer sees only actionable bilingual warnings and critical failures.
 - Reliable recording beats visual effects: bounded queues, durable chunk acknowledgement, explicit failure states, deferred processing. No expensive rendering, animations or continuous timers on the camera screen.
 
 ## Workflow rules
