@@ -1,18 +1,18 @@
 import { useEffect, useState } from "react";
 import { AppProvider, useApp, type View } from "./state/AppProvider";
 import { Banner } from "./components/Banner";
-import { DashboardScreen } from "./screens/DashboardScreen";
+import { CollectScreen } from "./screens/CollectScreen";
 import { ExportsScreen } from "./screens/ExportsScreen";
+import { RecordingsScreen } from "./screens/RecordingsScreen";
 import { ReviewScreen } from "./screens/ReviewScreen";
-import { SessionsScreen } from "./screens/SessionsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { VocabularyScreen } from "./screens/VocabularyScreen";
 import { VolunteerApp } from "./volunteer/VolunteerApp";
 
 const NAV: Array<{ id: View; label: string }> = [
-  { id: "dashboard", label: "Dashboard" },
+  { id: "collect", label: "Collect" },
   { id: "vocabulary", label: "Vocabulary" },
-  { id: "sessions", label: "Sessions" },
+  { id: "recordings", label: "Recordings" },
   { id: "review", label: "Review" },
   { id: "exports", label: "Exports" },
   { id: "settings", label: "Settings" },
@@ -21,9 +21,9 @@ const NAV: Array<{ id: View; label: string }> = [
 function currentHash(): { volunteerSessionId: string | null; view: View } {
   const hash = window.location.hash.replace(/^#\/?/, "");
   const [part, id] = hash.split("/");
-  if (part === "volunteer" && id) return { volunteerSessionId: id, view: "dashboard" };
+  if (part === "volunteer" && id) return { volunteerSessionId: id, view: "collect" };
   const known = NAV.find((item) => item.id === part);
-  return { volunteerSessionId: null, view: known?.id ?? "dashboard" };
+  return { volunteerSessionId: null, view: known?.id ?? "collect" };
 }
 
 function openVolunteer(sessionId: string): void {
@@ -44,7 +44,7 @@ export function Shell() {
       <VolunteerApp
         sessionId={route.volunteerSessionId}
         onExit={() => {
-          window.location.hash = "#/sessions";
+          window.location.hash = "#/collect";
           setRoute(currentHash());
         }}
       />
@@ -54,24 +54,16 @@ export function Shell() {
 }
 
 function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (sessionId: string) => void }) {
-  const { setView, health, healthError, loading, loadError, toasts, dismissToast, refreshHealth, refreshAdmin } = useApp();
+  const { setView, health, healthError, loading, loadError, toasts, dismissToast, refreshHealth, refreshCollect } = useApp();
 
-  const healthTone = healthError
-    ? "bad"
-    : !health
-      ? "neutral"
-      : health.ok && health.storage?.writable && !health.storage.lowSpace
-        ? "good"
-        : "warn";
-  const healthLabel = healthError
-    ? "Service offline"
-    : !health
-      ? "Connecting…"
-      : health.storage?.lowSpace
-        ? "Low storage"
-        : health.ok
-          ? "Ready"
-          : "Unhealthy";
+  const storageProblem =
+    health && health.ok === false
+      ? "Service unhealthy"
+      : health?.storage && (!health.storage.writable || health.storage.lowSpace)
+        ? !health.storage.writable
+          ? "Storage read-only"
+          : "Storage low"
+        : null;
 
   return (
     <div className="app">
@@ -83,20 +75,13 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
           <span className="brand-mark" aria-hidden="true">
             NSL
           </span>
-          <span className="brand-copy">
-            <strong>Dataset Collector</strong>
-            <span className="hint">Administrator · local only</span>
-          </span>
+          <strong>Dataset Collector</strong>
         </div>
-        <div className="row">
-          <button type="button" className="button small" onClick={() => void refreshAdmin()}>
-            Refresh
-          </button>
-          <span className={`health-pill health-${healthTone}`} title={healthError ?? undefined}>
-            <span className="health-dot" aria-hidden="true" />
-            {healthLabel}
+        {storageProblem ? (
+          <span className="hint" role="status">
+            {storageProblem}
           </span>
-        </div>
+        ) : null}
       </header>
 
       <nav className="app-nav" aria-label="Primary">
@@ -133,9 +118,9 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
         {loadError && !healthError && !loading ? <Banner tone="warn" title="Some data failed to load">{loadError}</Banner> : null}
         {loading && !health ? <p className="hint">Loading…</p> : null}
 
-        {view === "dashboard" ? <DashboardScreen onOpenVolunteer={onOpenVolunteer} /> : null}
+        {view === "collect" ? <CollectScreen onOpenVolunteer={onOpenVolunteer} /> : null}
         {view === "vocabulary" ? <VocabularyScreen /> : null}
-        {view === "sessions" ? <SessionsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
+        {view === "recordings" ? <RecordingsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
         {view === "review" ? <ReviewScreen /> : null}
         {view === "exports" ? <ExportsScreen /> : null}
         {view === "settings" ? <SettingsScreen /> : null}

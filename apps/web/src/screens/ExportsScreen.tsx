@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import type { ExportJob, Manifest } from "@nsl/contracts";
-import { errorMessage } from "../api/client";
+import { errorMessage, subscribeEvents } from "../api/client";
 import { formatDateTime } from "../lib/format";
 import { useApp } from "../state/AppProvider";
 
@@ -22,8 +22,9 @@ export function ExportsScreen() {
 
   useEffect(() => {
     void load();
-    const timer = window.setInterval(() => void load(), 3000);
-    return () => window.clearInterval(timer);
+    return subscribeEvents((type) => {
+      if (type === "export") void load();
+    });
   }, [load]);
 
   async function create() {

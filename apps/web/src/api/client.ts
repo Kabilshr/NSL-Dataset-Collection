@@ -1,5 +1,6 @@
 import { API_PREFIX } from "@nsl/contracts";
 import type {
+  CollectionConfig,
   ApiErrorCode,
   ChunkAck,
   Consent,
@@ -332,7 +333,38 @@ export function createApiClient(options: ApiClientOptions = {}) {
       `${baseUrl}/exports/${encodeURIComponent(exportId)}/manifest${queryString({ format })}`,
 
     getStats: () => request<Stats>("/stats"),
+
+    getCollectionConfig: () =>
+      request<{ configured: boolean; config?: CollectionConfig }>("/collection/config"),
+    putCollectionConfig: (config: CollectionConfig) =>
+      request<{ configured: boolean; config: CollectionConfig }>("/collection/config", jsonInit("PUT", config)),
+    reserveParticipant: (clientRequestId: string) =>
+      request<Participant>("/collection/reserve", jsonInit("POST", { clientRequestId })),
+    startCollection: (input: {
+      clientRequestId: string;
+      participantId?: string;
+      participantName?: string;
+      permissions: { version: string; scopeTraining: boolean; scopeRetention?: boolean; scopeSharing?: boolean };
+    }) => request<{ session: SessionDetail; participant: Participant }>("/collection/start", jsonInit("POST", input)),
   };
+}
+
+/** Subscribe to the server's SSE stream. Returns a disposer; the browser
+ * reconnects automatically after a dropped connection. */
+export function subscribeEvents(
+  handler: (type: string, payload: unknown) => void,
+  options: { baseUrl?: string } = {},
+): () => void {
+  const source = new EventSource(`${(options.baseUrl ?? API_PREFIX).replace(/\/+$/, "")}/stream`);
+  source.addEventListener("update", (event) => {
+    try {
+      const data = JSON.parse((event as MessageEvent).data) as { type?: string; payload?: unknown };
+      if (data.type) handler(data.type, data.payload);
+    } catch {
+      /* ignore malformed frames */
+    }
+  });
+  return () => source.close();
 }
 
 /** Shared client instance for non-hook code (the volunteer flow and workers). */

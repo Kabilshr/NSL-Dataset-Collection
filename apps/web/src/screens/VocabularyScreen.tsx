@@ -7,7 +7,8 @@ import { formatDateTime } from "../lib/format";
 type RowDraft = { row: VocabularyRow; include: boolean; repetitions: string };
 
 export function VocabularyScreen() {
-  const { api, imports, refreshImports, notify, selectedImportId, setSelectedImportId } = useApp();
+  const { api, imports, refreshImports, notify, config, refreshConfig } = useApp();
+  const selectedImportId = config.config?.importId ?? "";
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<VocabularyPreview | null>(null);
   const [busy, setBusy] = useState(false);
@@ -42,6 +43,22 @@ export function VocabularyScreen() {
     }
   };
 
+  const activate = async (importId: string) => {
+    const ordinals = rows.filter((entry) => entry.include).map((entry) => entry.row.ordinal);
+    const perLabelReps: Record<string, number> = {};
+    for (const entry of rows) {
+      const reps = Number.parseInt(entry.repetitions, 10);
+      if (Number.isFinite(reps) && reps >= 1) perLabelReps[String(entry.row.ordinal)] = Math.min(20, reps);
+    }
+    try {
+      await api.putCollectionConfig({ importId, ordinals: ordinals.length > 0 ? ordinals : undefined, perLabelReps });
+      await refreshConfig();
+      notify("Collection configuration updated", "success");
+    } catch (err) {
+      setError(errorMessage(err));
+    }
+  };
+
   const doImport = async () => {
     if (!file) return;
     setBusy(true);
@@ -49,7 +66,8 @@ export function VocabularyScreen() {
     try {
       const created = await api.importVocabulary(file);
       await refreshImports();
-      setSelectedImportId(created.id);
+      await api.putCollectionConfig({ importId: created.id });
+      await refreshConfig();
       await loadImport(created.id);
       setFile(null);
       setPreview(null);
@@ -136,6 +154,20 @@ export function VocabularyScreen() {
                 ))}
               </select>
             </label>
+            <button
+              type="button"
+              className="button primary"
+              disabled={!detail}
+              onClick={() => detail && void activate(detail.id)}
+            >
+              Use for collection
+            </button>
+            {config.configured && config.config ? (
+              <span className="hint">
+                Active: {imports.find((entry) => entry.id === config.config!.importId)?.sourceName ?? config.config.importId}
+                {config.config.ordinals?.length ? ` · ${config.config.ordinals.length} signs` : ""}
+              </span>
+            ) : null}
           </div>
         ) : (
           <p className="empty">No vocabulary imported yet</p>

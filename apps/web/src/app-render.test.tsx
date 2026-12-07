@@ -2,10 +2,10 @@ import { describe, expect, it } from "bun:test";
 import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppProvider } from "./state/AppProvider";
-import { DashboardScreen } from "./screens/DashboardScreen";
+import { CollectScreen } from "./screens/CollectScreen";
 import { ExportsScreen } from "./screens/ExportsScreen";
+import { RecordingsScreen } from "./screens/RecordingsScreen";
 import { ReviewScreen } from "./screens/ReviewScreen";
-import { SessionsScreen } from "./screens/SessionsScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { VocabularyScreen } from "./screens/VocabularyScreen";
 import { VolunteerIntro } from "./volunteer/VolunteerIntro";
@@ -14,13 +14,57 @@ function render(element: ReactElement): string {
   return renderToStaticMarkup(<AppProvider>{element}</AppProvider>);
 }
 
-describe("admin screens initial render", () => {
-  it("renders the dashboard with statistics and a start action", () => {
-    const html = render(<DashboardScreen onOpenVolunteer={() => undefined} />);
-    expect(html).toContain("Vocabulary labels");
-    expect(html).toContain("Awaiting review");
-    expect(html).toContain("Start collection session");
+const noop = () => undefined;
+
+describe("admin screens", () => {
+  it("renders Collect with the new volunteer form and no decorative stats", () => {
+    const html = render(<CollectScreen onOpenVolunteer={noop} />);
+    expect(html).toContain("New volunteer");
+    expect(html).toContain("Volunteer name");
+    expect(html).toContain("Participant ID");
+    expect(html).toContain("Copy");
+    expect(html).toContain("Start session");
+    expect(html).toContain("External consent form signed");
+    expect(html).not.toContain("Approved samples");
   });
+
+  it("renders Collect with a vocabulary link when nothing is configured", () => {
+    const html = render(<CollectScreen onOpenVolunteer={noop} />);
+    expect(html).toContain("Configure vocabulary");
+  });
+
+  it("renders Vocabulary with import and search", () => {
+    const html = render(<VocabularyScreen />);
+    expect(html).toContain("Import vocabulary");
+    expect(html).toContain("No vocabulary imported yet");
+  });
+
+  it("renders Recordings with history and empty state", () => {
+    const html = render(<RecordingsScreen onOpenVolunteer={noop} />);
+    expect(html).toContain("History");
+    expect(html).toContain("No finished recordings yet");
+    expect(html).toContain("No recordings in progress.");
+  });
+
+  it("renders Review with state filter", () => {
+    const html = render(<ReviewScreen />);
+    expect(html).toContain("All states");
+    expect(html).toContain("Loading samples");
+  });
+
+  it("renders Exports with consent-aware note and no polling button", () => {
+    const html = render(<ExportsScreen />);
+    expect(html).toContain("Dataset export");
+    expect(html).toContain("No exports yet");
+  });
+
+  it("renders Settings with repetitions, contact email and volumes", () => {
+    const html = render(<SettingsScreen />);
+    expect(html).toContain("Repetitions per label");
+    expect(html).toContain("Research contact email");
+    expect(html).toContain("Storage volumes");
+  });
+});
 
 describe("volunteer screens", () => {
   it("renders the bilingual intro with counts and contact", () => {
@@ -34,8 +78,13 @@ describe("volunteer screens", () => {
             ],
           } as never
         }
-        settings={{ targetRepetitions: 2, autoProvisional: true, recordingProfile: { width: 1280, height: 720, fps: 30, videoBitsPerSecond: 2500000 }, contactEmail: "research@example.org" }}
-        onStart={() => undefined}
+        settings={{
+          targetRepetitions: 2,
+          autoProvisional: true,
+          recordingProfile: { width: 1280, height: 720, fps: 30, videoBitsPerSecond: 2500000 },
+          contactEmail: "research@example.org",
+        }}
+        onStart={noop}
         error={null}
       />,
     );
@@ -44,42 +93,8 @@ describe("volunteer screens", () => {
     expect(html).toContain("research@example.org");
     expect(html).toContain("सुरु गर्नुहोस्");
   });
-});
 
-  it("renders vocabulary with import and search", () => {
-    const html = render(<VocabularyScreen />);
-    expect(html).toContain("Import vocabulary");
-    expect(html).toContain("No vocabulary imported yet");
-  });
-
-  it("renders sessions with consent requirement", () => {
-    const html = render(<SessionsScreen onOpenVolunteer={() => undefined} />);
-    expect(html).toContain("Participants &amp; consent");
-    expect(html).toContain("No sessions yet");
-  });
-
-  it("renders review with state filter and empty list", () => {
-    const html = render(<ReviewScreen />);
-    expect(html).toContain("All states");
-    expect(html).toContain("Loading samples");
-  });
-
-  it("renders exports with consent-aware note", () => {
-    const html = render(<ExportsScreen />);
-    expect(html).toContain("Dataset export");
-    expect(html).toContain("No exports yet");
-  });
-
-  it("renders settings with repetitions and contact email", () => {
-    const html = render(<SettingsScreen />);
-    expect(html).toContain("Repetitions per label");
-    expect(html).toContain("Research contact email");
-    expect(html).toContain("Storage volumes");
-  });
-});
-
-describe("volunteer presentation", () => {
-  it("keeps the presentation open until Continue and mirrors the preview", async () => {
+  it("renders the sign presentation and mirrored preview markers", () => {
     const html = renderToStaticMarkup(
       <div className="presentation-backdrop">
         <div className="presentation">

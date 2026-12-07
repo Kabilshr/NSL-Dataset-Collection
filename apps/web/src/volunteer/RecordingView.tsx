@@ -108,11 +108,10 @@ export function RecordingView({ controller }: { controller: VolunteerController 
 
         <div className="volunteer-side">
           <QualityPanel snapshot={quality as QualitySnapshot} />
-          {snapshot ? (
+          {snapshot && (snapshot.queueDepth > 0 || degraded) ? (
             <div className="quality-card">
               <span>
-                अपलोड {snapshot.uploadedChunks} · कतार {snapshot.queueDepth}/{snapshot.maxQueueChunks} ·{" "}
-                {formatBytes(snapshot.queueBytes)}
+                अपलोड पछि {snapshot.queueDepth} · {formatBytes(snapshot.queueBytes)}
               </span>
             </div>
           ) : null}
@@ -261,7 +260,7 @@ export function VolunteerSummary({ detail, onDone }: { detail: SessionDetail | n
           it is approved.
         </p>
         <button type="button" className="button primary" onClick={onDone}>
-          बन्द / Close
+          अर्को सहभागी / Next volunteer
         </button>
       </div>
     </div>

@@ -5,7 +5,7 @@ import { formatBytes } from "../lib/format";
 import { useApp } from "../state/AppProvider";
 
 export function SettingsScreen() {
-  const { api, settings, volumes, setSettings, notify, refreshHealth, refreshVolumes } = useApp();
+  const { api, settings, volumes, setSettings, notify, refreshVolumes } = useApp();
   const [reps, setReps] = useState(String(settings.targetRepetitions));
   const [contact, setContact] = useState(settings.contactEmail ?? "");
   const [profile, setProfile] = useState({
@@ -165,15 +165,10 @@ export function SettingsScreen() {
 }
 
 function StorageCard() {
-  const { health, refreshHealth } = useApp();
+  const { health } = useApp();
   return (
     <div className="card">
-      <div className="row space-between">
-        <h2>Service</h2>
-        <button type="button" className="button small" onClick={() => void refreshHealth()}>
-          Refresh
-        </button>
-      </div>
+      <h2>Service</h2>
       <div className="row wrap" style={{ gap: 24, marginTop: 8 }}>
         <span className="hint">FFmpeg: {health?.ffmpeg?.available ? health.ffmpeg.version?.split(" ").slice(0, 2).join(" ") : "missing"}</span>
         <span className="hint">Landmark worker: {health?.worker?.available ? "ready" : (health?.worker?.note ?? "not installed")}</span>
