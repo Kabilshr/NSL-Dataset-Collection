@@ -209,7 +209,7 @@ func (s *Server) handleRecordEvent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch in.Type {
-	case "start", "next", "repeat", "skip", "pause", "resume", "finish", "marker", "error":
+	case "start", "label_shown", "label_dismissed", "repetition_done", "next", "repeat", "skip", "pause", "resume", "finish", "marker", "error":
 	default:
 		writeError(w, http.StatusBadRequest, "bad_request", "unknown event type", nil)
 		return

@@ -41,6 +41,9 @@ export type JobKind =
 
 export type EventType =
   | "start"
+  | "label_shown"
+  | "label_dismissed"
+  | "repetition_done"
   | "next"
   | "repeat"
   | "skip"
@@ -96,6 +99,8 @@ export interface Settings {
   autoProvisional: boolean;
   recordingProfile: RecordingProfile;
   retentionDays?: number;
+  /** Shown to volunteers for data withdrawal requests; must be set by the team. */
+  contactEmail?: string;
 }
 
 export interface Volume {
@@ -218,6 +223,8 @@ export interface SessionCreate {
   vocabularyImportId: string;
   volumeId?: string;
   targetRepetitions?: number;
+  /** Restrict the session to these vocabulary ordinals; defaults to all. */
+  selectedOrdinals?: number[];
   notes?: string;
   profile?: SessionProfile;
 }

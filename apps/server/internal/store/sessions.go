@@ -13,12 +13,13 @@ import (
 )
 
 type SessionCreateInput struct {
-	ParticipantID       string           `json:"participantId"`
-	VocabularyImportID  string           `json:"vocabularyImportId"`
-	VolumeID            string           `json:"volumeId"`
-	TargetRepetitions   int              `json:"targetRepetitions"`
-	Notes               string           `json:"notes"`
-	Profile             SessionProfileIn `json:"profile"`
+	ParticipantID      string           `json:"participantId"`
+	VocabularyImportID string           `json:"vocabularyImportId"`
+	VolumeID           string           `json:"volumeId"`
+	TargetRepetitions  int              `json:"targetRepetitions"`
+	SelectedOrdinals   []int            `json:"selectedOrdinals"`
+	Notes              string           `json:"notes"`
+	Profile            SessionProfileIn `json:"profile"`
 }
 
 type SessionProfileIn struct {
@@ -64,6 +65,25 @@ func (s *Store) CreateSession(ctx context.Context, in SessionCreateInput) (Sessi
 	}
 	if len(rows) == 0 {
 		return SessionDetail{}, "", errors.New("vocabulary import has no rows")
+	}
+	if len(in.SelectedOrdinals) > 0 {
+		want := make(map[int]bool, len(in.SelectedOrdinals))
+		for _, o := range in.SelectedOrdinals {
+			if o < 1 {
+				return SessionDetail{}, "", errors.New("selectedOrdinals must be >= 1")
+			}
+			want[o] = true
+		}
+		filtered := rows[:0]
+		for _, r := range rows {
+			if want[r.Ordinal] {
+				filtered = append(filtered, r)
+			}
+		}
+		rows = filtered
+		if len(rows) == 0 {
+			return SessionDetail{}, "", errors.New("no selected ordinals match the vocabulary import")
+		}
 	}
 	target := in.TargetRepetitions
 	if target <= 0 {

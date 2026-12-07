@@ -48,6 +48,20 @@ func (s *Store) AppendEvent(ctx context.Context, e Event) (Event, bool, error) {
 		if e.Seq != last+1 {
 			return ErrEventConflict
 		}
+		if e.Type == "label_shown" || e.Type == "label_dismissed" {
+			if e.LabelOrdinal == nil {
+				return ErrBadEvent
+			}
+			err := tx.QueryRowContext(ctx,
+				`SELECT 1 FROM session_labels WHERE session_id=? AND ordinal=?`,
+				e.SessionID, *e.LabelOrdinal).Scan(&labelProbe)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrBadEvent
+			}
+		}
 		if e.Type == "next" || e.Type == "repeat" || e.Type == "skip" {
 			if e.LabelOrdinal == nil || e.RepetitionIndex == nil {
 				return ErrBadEvent
@@ -88,6 +102,8 @@ func (s *Store) AppendEvent(ctx context.Context, e Event) (Event, bool, error) {
 	s.Audit(ctx, "event."+e.Type, "session", e.SessionID, map[string]any{"seq": e.Seq})
 	return e, false, nil
 }
+
+var labelProbe int64
 
 func (s *Store) createSampleForEvent(ctx context.Context, tx *sql.Tx, e Event) error {
 	if e.LabelOrdinal == nil {

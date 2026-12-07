@@ -142,3 +142,59 @@ func TestExportExcludesRevokedConsent(t *testing.T) {
 		t.Fatalf("revoked consent must exclude: rows=%d excluded=%d", len(rows), len(excluded))
 	}
 }
+
+func TestPresentationAndRepetitionEventsValidateLabels(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	label := 1
+	shown := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "l1", Type: "label_shown", LabelOrdinal: &label, ClientWallMs: 1}
+	if _, _, err := st.AppendEvent(ctx, shown); err != nil {
+		t.Fatalf("label_shown should be accepted: %v", err)
+	}
+	bad := store.Event{SessionID: sess.ID, Seq: 2, ClientEventID: "l2", Type: "label_dismissed", ClientWallMs: 1}
+	if _, _, err := st.AppendEvent(ctx, bad); err != store.ErrBadEvent {
+		t.Fatalf("label_dismissed without ordinal must be rejected, got %v", err)
+	}
+	repDone := store.Event{SessionID: sess.ID, Seq: 2, ClientEventID: "r1", Type: "repetition_done", LabelOrdinal: &label, ClientWallMs: 1}
+	if _, _, err := st.AppendEvent(ctx, repDone); err != nil {
+		t.Fatalf("repetition_done accepted: %v", err)
+	}
+	samples, total, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
+	if total != 0 {
+		t.Fatalf("presentation events must not create samples: %+v", samples)
+	}
+}
+
+func TestCreateSessionHonorsSelectedOrdinals(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(filepath.Join(dir, "nsl.db"))
+	defer st.Close()
+	ctx := context.Background()
+	st.EnsureDefaultVolume(ctx, dir)
+	p, _ := st.CreateParticipant(ctx, "P-SEL")
+	st.CreateConsent(ctx, p.ID, store.ConsentInput{Version: "v1", ScopeTraining: true, ScopeRetention: true})
+	imp, _ := st.SaveVocabularyImport(ctx, "v.csv", "s", "csv", []store.VocabularyRow{
+		{Ordinal: 1, SignID: "S1", LabelNe: "क"},
+		{Ordinal: 2, SignID: "S2", LabelNe: "ख"},
+	})
+	d, _, err := st.CreateSession(ctx, store.SessionCreateInput{
+		ParticipantID: p.ID, VocabularyImportID: imp.ID, TargetRepetitions: 2, SelectedOrdinals: []int{2},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	labels, _ := st.SessionLabels(ctx, d.ID)
+	if len(labels) != 1 || labels[0].SignID != "S2" {
+		t.Fatalf("subset snapshot wrong: %+v", labels)
+	}
+}
+
+func TestDefaultSettingsUseTwoRepetitions(t *testing.T) {
+	dir := t.TempDir()
+	st, _ := store.Open(filepath.Join(dir, "nsl.db"))
+	defer st.Close()
+	settings, _ := st.GetSettings(context.Background())
+	if settings.TargetRepetitions != 2 {
+		t.Fatalf("default repetitions = %d, want 2", settings.TargetRepetitions)
+	}
+}

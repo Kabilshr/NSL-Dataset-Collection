@@ -868,6 +868,9 @@ components:
             fps: { type: integer, default: 30 }
             videoBitsPerSecond: { type: integer, default: 2500000 }
         retentionDays: { type: integer, description: informational default for new consents }
+        contactEmail:
+          type: string
+          description: research contact shown to volunteers for withdrawal requests; empty hides it
 
     Volume:
       type: object
@@ -1026,6 +1029,10 @@ components:
         vocabularyImportId: { type: string }
         volumeId: { type: string }
         targetRepetitions: { type: integer, minimum: 1, maximum: 20 }
+        selectedOrdinals:
+          type: array
+          items: { type: integer, minimum: 1 }
+          maxItems: 2000
         notes: { type: string }
         profile:
           type: object
@@ -1068,7 +1075,7 @@ components:
 
     EventType:
       type: string
-      enum: [start, next, repeat, skip, pause, resume, finish, marker, error]
+      enum: [start, label_shown, label_dismissed, repetition_done, next, repeat, skip, pause, resume, finish, marker, error]
     EventInput:
       type: object
       required: [seq, clientEventId, type, wallMs]

@@ -21,7 +21,7 @@ type RecordingProfile struct {
 
 func DefaultSettings() Settings {
 	return Settings{
-		TargetRepetitions: 3,
+		TargetRepetitions: 2,
 		AutoProvisional:   true,
 		RecordingProfile: RecordingProfile{
 			Width: 1280, Height: 720, FPS: 30, VideoBitsPerSecond: 2500000,
