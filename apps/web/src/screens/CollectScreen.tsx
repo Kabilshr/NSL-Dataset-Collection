@@ -19,15 +19,16 @@ function configSummary(
   const active = imports.find((entry) => entry.id === config.importId);
   const ordinals = config.ordinals ?? [];
   const perLabel = config.perLabelReps ?? {};
-  const totalReps = ordinals.reduce((sum, ordinal) => {
+  const effective = ordinals.length > 0 ? ordinals : Array.from({ length: active?.rowCount ?? 0 }, (_, i) => i + 1);
+  const totalReps = effective.reduce((sum, ordinal) => {
     const override = perLabel[String(ordinal)];
     return sum + (override && override > 0 ? override : targetRepetitions);
   }, 0);
   return {
     configured: true,
     importName: active?.sourceName ?? config.importId,
-    ordinals,
-    totalReps: totalReps || ordinals.length * targetRepetitions,
+    ordinals: effective,
+    totalReps,
   };
 }
 
@@ -145,6 +146,9 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
   }
 
   function reset() {
+    // Keep the same reservation request id: re-entering a name replays the
+    // backend reservation and shows the same participant ID instead of
+    // allocating a fresh one for every abandoned attempt.
     setName("");
     setExisting(null);
     setSearch("");
@@ -155,10 +159,6 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
     setPublication(false);
     setError(null);
     reservedRef.current = false;
-    requestIdRef.current =
-      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-        ? crypto.randomUUID()
-        : `collect-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
   }
 
   useEffect(() => {
@@ -228,7 +228,7 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
               <span className="field-label">Participant ID</span>
               <div className="row" style={{ gap: 8 }}>
                 <span className="participant-id mono" aria-live="polite">
-                  {participantCode ?? "generating…"}
+                  {participantCode ?? "—"}
                 </span>
                 <button
                   type="button"
@@ -236,16 +236,22 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
                   disabled={!participantCode}
                   onClick={() => {
                     if (!participantCode) return;
-                    void navigator.clipboard?.writeText(participantCode).then(() => {
-                      setCopied(true);
-                      window.setTimeout(() => setCopied(false), 2000);
-                    });
+                    navigator.clipboard
+                      ?.writeText(participantCode)
+                      .then(() => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 2000);
+                      })
+                      .catch(() => {
+                        // Clipboard permission denied: the ID stays visible.
+                        setCopied(false);
+                      });
                   }}
                 >
                   {copied ? "Copied" : "Copy"}
                 </button>
               </div>
-              <p className="hint">Write this ID on the consent form.</p>
+              <p className="hint">Generated after the name is entered. Write this ID on the consent form.</p>
             </div>
           </div>
 

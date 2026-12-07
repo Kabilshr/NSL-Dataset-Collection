@@ -62,3 +62,36 @@ Safari capture support, retention policy wording, target-device 30/60-minute ben
   outputs; they never stop or corrupt recording.
 - The presentation overlay is a sibling of the `<video>` element, so the MediaRecorder
   stream is never remounted during label transitions.
+
+## Workflow simplification (2026-12-07)
+
+- Installed upstream skills at project level with provenance records
+  (`.opencode/skills/*/SOURCES.md`): `frontend-design` (anthropics/skills @ c82f95bc9d46,
+  Apache-2.0) and `web-design-guidelines` v1.1.0 (vercel-labs/agent-skills @
+  5a37a6329fba, MIT; bundled guidelines verified against the pinned SHA-256).
+  Project skills `nsl-collection-ux` and `nsl-ui-review` encode this repository's
+  permanent design rules. All four are discoverable by the installed OpenCode
+  without a restart.
+- Participant IDs are sequential `NSL01`, `NSL02`, … `NSL100`, allocated by the
+  backend with a `GLOB 'NSL[0-9]*'` max query inside an IMMEDIATE transaction.
+  IDs are reserved durably before display and never recycled; numbering gaps from
+  abandoned reservations are accepted by policy. The participant ID doubles as the
+  external consent form reference; no separate external identifier exists.
+- The Collect form reserves the ID idempotently by `clientRequestId`; session
+  creation reuses an existing reservation for the same request id, so retries and
+  double clicks cannot create duplicate participants or sessions.
+- External consent remains out of app: the operator confirms on the Start action
+  that the external form is signed (and optionally publication). The server stores
+  that attestation as a consent record with `revoke_reason='operator attestation at
+  session start'` and document reference = participant code, only when no active
+  consent exists. Existing consent rows are never modified or upgraded silently.
+- Active collection configuration (import, selected ordinals, per-label repetition
+  overrides) persists in settings and is snapshotted into each session; later
+  config changes never mutate existing sessions.
+- Data freshness uses the SSE stream (session/participants/config/job/sample
+  events) plus mount refreshes; routine Refresh buttons were removed, keeping
+  retry/check actions that correspond to real failures.
+- Privacy: participant names exist only in the local database and are excluded
+  from manifests, CSV/XLSX/JSON exports and file names; a regression test asserts
+  the name never appears in any export artifact. Footage remains identifiable;
+  IDs are pseudonymous, not anonymous.

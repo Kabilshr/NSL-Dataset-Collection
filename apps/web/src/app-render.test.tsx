@@ -9,6 +9,7 @@ import { ReviewScreen } from "./screens/ReviewScreen";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { VocabularyScreen } from "./screens/VocabularyScreen";
 import { VolunteerIntro } from "./volunteer/VolunteerIntro";
+import { VolunteerSummary } from "./volunteer/RecordingView";
 
 function render(element: ReactElement): string {
   return renderToStaticMarkup(<AppProvider>{element}</AppProvider>);
@@ -92,6 +93,14 @@ describe("volunteer screens", () => {
     expect(html).toContain("4"); // total repetitions
     expect(html).toContain("research@example.org");
     expect(html).toContain("सुरु गर्नुहोस्");
+  });
+
+  it("hands off to the next volunteer after completion", () => {
+    const html = renderToStaticMarkup(
+      <VolunteerSummary detail={null} onDone={noop} />,
+    );
+    expect(html).toContain("अर्को सहभागी / Next volunteer");
+    expect(html).toContain("धन्यवाद");
   });
 
   it("renders the sign presentation and mirrored preview markers", () => {

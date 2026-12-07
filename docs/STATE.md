@@ -10,6 +10,18 @@ in the browser across all six admin screens plus intro/camera-check/error paths 
 errors; camera permission denial shows an actionable bilingual error. Actual camera capture remains
 a physical-device check.
 
+## Workflow simplification: COMPLETE (2026-12-07)
+Skills installed with provenance (frontend-design, web-design-guidelines, plus project skills
+nsl-collection-ux / nsl-ui-review; all discoverable). Navigation reduced to Collect / Vocabulary /
+Recordings / Review / Exports / Settings with Collect as landing page. Sequential NSL participant
+IDs, one-call atomic session start with operator-attested external consent, persistent active
+configuration, returning-volunteer search, Next-volunteer handoff, SSE-driven freshness and a
+visual cleanup (no pills, no stat-card dashboards, no routine refresh buttons).
+Evidence: go/bun/contract gates all green; browser walkthrough of collect -> intro -> camera
+(denied-permission path) -> back, recordings, returning search, vocabulary activation, exports,
+settings with zero console errors; privacy regression test asserts participant names never reach
+export artifacts. Actual camera capture still requires a permission-granted device run.
+
 ## Summary
 
 Phases 0–4 are implemented and gated with executed tests; phase 5 is design-only.
