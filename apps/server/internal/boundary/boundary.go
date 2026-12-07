@@ -98,6 +98,21 @@ func ParseFeatures(r io.Reader) ([]Frame, error) {
 		}
 		return pts
 	}
+	meanMove := func(a, b []Landmark) float64 {
+		n := len(a)
+		if len(b) < n {
+			n = len(b)
+		}
+		if n == 0 {
+			return 0
+		}
+		sum := 0.0
+		for k := 0; k < n; k++ {
+			dx, dy := b[k].X-a[k].X, b[k].Y-a[k].Y
+			sum += math.Hypot(dx, dy)
+		}
+		return sum / float64(n)
+	}
 	out := make([]Frame, 0, len(raws))
 	for i, rf := range raws {
 		cov := (rf.Coverage.Hands + rf.Coverage.Pose + rf.Coverage.Face) / 3.0
@@ -106,19 +121,15 @@ func ParseFeatures(r io.Reader) ([]Frame, error) {
 			prev := raws[i-1]
 			dt := float64(rf.TMs-prev.TMs) / 1000.0
 			if dt > 0 {
-				a, b := points(prev), points(rf)
-				n := len(a)
-				if len(b) < n {
-					n = len(b)
+				body := meanMove(points(prev), points(rf)) / dt
+				// Facial continuation: a held sign with an active expression is
+				// still signing, so face motion can keep the window alive at a
+				// reduced weight. Hands and arms always dominate.
+				face := 0.0
+				if rf.Coverage.Face > 0 && prev.Coverage.Face > 0 {
+					face = meanMove(prev.Face, rf.Face) / dt
 				}
-				if n > 0 {
-					sum := 0.0
-					for k := 0; k < n; k++ {
-						dx, dy := b[k].X-a[k].X, b[k].Y-a[k].Y
-						sum += math.Hypot(dx, dy)
-					}
-					act = (sum / float64(n)) / dt
-				}
+				act = math.Max(body, face*0.4)
 			}
 		}
 		out = append(out, Frame{TMs: rf.TMs, Activity: act, Coverage: cov})

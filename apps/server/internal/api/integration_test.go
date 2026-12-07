@@ -900,3 +900,145 @@ func TestSessionStartIssuesIngestToken(t *testing.T) {
 		t.Fatal("idempotent re-start must return the same token")
 	}
 }
+
+func TestFullFiveLabelSyntheticSession(t *testing.T) {
+	// Complete pilot workflow: 5 labels x 2 repetitions through the real API,
+	// producing exactly 10 distinct proposed samples with full traceability.
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne,label_en\n" +
+		"SIGN001,नमस्ते,Hello\nSIGN002,घर,House\nSIGN003,पानी,Water\nSIGN004,खाना,Food\nSIGN005,धन्यवाद,Thank you\n")
+	p := h.participant()
+	_ = p
+	cfgBody, _ := json.Marshal(map[string]any{"importId": imp.ID})
+	h.do("PUT", "/api/v1/collection/config", bytes.NewReader(cfgBody), map[string]string{"Content-Type": "application/json"}).Body.Close()
+	reserve, _ := json.Marshal(map[string]any{"clientRequestId": "reserve-five-01"})
+	r := h.do("POST", "/api/v1/collection/reserve", bytes.NewReader(reserve), map[string]string{"Content-Type": "application/json"})
+	participant := decode[store.Participant](t, r)
+	startBody, _ := json.Marshal(map[string]any{
+		"clientRequestId": "start-five-01", "participantId": participant.ID,
+		"permissions": map[string]any{"version": "external-v1", "scopeTraining": true, "scopeRetention": true},
+	})
+	r = h.do("POST", "/api/v1/collection/start", bytes.NewReader(startBody), map[string]string{"Content-Type": "application/json"})
+	started := decode[struct {
+		Session     store.SessionDetail `json:"session"`
+		Participant store.Participant   `json:"participant"`
+	}](t, r)
+	if len(started.Session.Labels) != 5 || started.Participant.Code != participant.Code {
+		t.Fatalf("session snapshot wrong: %d labels", len(started.Session.Labels))
+	}
+	token := started.Session.IngestToken
+	h.do("POST", "/api/v1/sessions/"+started.Session.ID+"/start", nil, nil).Body.Close()
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", started.Session.ID, sum(video))
+	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/octet-stream"}).Body.Close()
+
+	// Exactly the volunteer event sequence: presentation, dismissal, 2 reps each.
+	seq := 0
+	send := func(typ string, label, rep int, media int64) {
+		seq++
+		ev := map[string]any{"seq": seq, "clientEventId": fmt.Sprintf("ev-%d", seq), "type": typ, "wallMs": 1}
+		if label > 0 {
+			ev["labelOrdinal"] = label
+			ev["mediaMs"] = media
+		}
+		if rep > 0 {
+			ev["repetitionIndex"] = rep
+		}
+		b, _ := json.Marshal(ev)
+		rr := h.do("POST", "/api/v1/sessions/"+started.Session.ID+"/events", bytes.NewReader(b), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/json"})
+		if rr.StatusCode != 201 {
+			bb, _ := io.ReadAll(rr.Body)
+			t.Fatalf("event %s(%d): %d %s", typ, seq, rr.StatusCode, bb)
+		}
+		rr.Body.Close()
+	}
+	media := int64(1000)
+	for label := 1; label <= 5; label++ {
+		send("label_shown", label, 0, media)
+		send("label_dismissed", label, 0, media)
+		for rep := 1; rep <= 2; rep++ {
+			send("next", label, rep, media)
+			send("repetition_done", label, rep, media)
+			media += 2200
+		}
+	}
+	r = h.do("GET", "/api/v1/sessions/"+started.Session.ID+"/timeline", nil, nil)
+	timeline := decode[store.Timeline](t, r)
+	if len(timeline.Events) != 30 || len(timeline.Chunks) != 1 {
+		t.Fatalf("timeline integrity: %d events, %d chunks", len(timeline.Events), len(timeline.Chunks))
+	}
+	r.Body.Close()
+
+	h.do("POST", "/api/v1/sessions/"+started.Session.ID+"/finish", nil, nil).Body.Close()
+	deadline := time.Now().Add(30 * time.Second)
+	var samples struct {
+		Samples []store.Sample `json:"samples"`
+		Total   int            `json:"total"`
+	}
+	for time.Now().Before(deadline) {
+		rr := h.do("GET", "/api/v1/samples?sessionId="+started.Session.ID+"&limit=100", nil, nil)
+		samples = decode[struct {
+			Samples []store.Sample `json:"samples"`
+			Total   int            `json:"total"`
+		}](t, rr)
+		all := samples.Total == 10
+		if all {
+			for _, s := range samples.Samples {
+				if s.State != "proposed" {
+					all = false
+				}
+			}
+		}
+		if all {
+			break
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	if samples.Total != 10 || len(samples.Samples) != 10 {
+		t.Fatalf("expected 10 samples, got total=%d len=%d", samples.Total, len(samples.Samples))
+	}
+	seen := map[string]bool{}
+	for _, s := range samples.Samples {
+		key := fmt.Sprintf("%d:%d", s.LabelOrdinal, s.RepetitionIndex)
+		if seen[key] {
+			t.Fatalf("duplicate sample for %s", key)
+		}
+		seen[key] = true
+		if s.State != "proposed" || s.StartMs == nil || s.EndMs == nil {
+			t.Fatalf("sample %s not properly proposed: %+v", s.ID, s)
+		}
+	}
+	// Participant association is traceable from sample to session to participant.
+	r = h.do("GET", "/api/v1/sessions/"+started.Session.ID, nil, nil)
+	final := decode[store.SessionDetail](t, r)
+	if final.State != "completed" || final.ParticipantID != participant.ID || final.ParticipantCode != participant.Code {
+		t.Fatalf("session associations broken: %+v", final.Session)
+	}
+}
+
+func TestStorageFailureSurfacesClearly(t *testing.T) {
+	// A session whose volume row is gone must fail chunk ingest with a clear
+	// storage error instead of a generic 500 or silent data loss.
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne\nS1,घर\n")
+	p := h.participant()
+	body, _ := json.Marshal(map[string]any{"participantId": p.ID, "vocabularyImportId": imp.ID})
+	detail := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions", bytes.NewReader(body), map[string]string{"Content-Type": "application/json"}))
+	started := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil))
+	// Simulate drive removal: create a transient volume row, move the session to
+	// it, then remove it so the session points at a volume that no longer
+	// resolves (as if the registered drive vanished).
+	db := h.st.DB()
+	_, _ = db.ExecContext(context.Background(),
+		`INSERT INTO volumes(id, label, root_path, mode, created_at_ms) VALUES('vol_missing','gone','/nowhere','external',0)`)
+	_, _ = db.ExecContext(context.Background(), `UPDATE sessions SET volume_id='vol_missing' WHERE id=?`, detail.ID)
+	_, _ = db.ExecContext(context.Background(), `DELETE FROM volumes WHERE id='vol_missing'`)
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	r := h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"})
+	if r.StatusCode != 503 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("missing volume must be 503 storage_unavailable, got %d %s", r.StatusCode, b)
+	}
+	r.Body.Close()
+}

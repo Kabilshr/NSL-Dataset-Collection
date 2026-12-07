@@ -98,6 +98,9 @@ func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
+// DB exposes the underlying handle for tests and maintenance tooling.
+func (s *Store) DB() *sql.DB { return s.db }
+
 // Ping is used by health checks.
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 

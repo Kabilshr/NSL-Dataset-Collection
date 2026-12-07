@@ -40,6 +40,9 @@ export function ReviewScreen() {
     void loadList();
   }, [loadList]);
 
+
+
+
   useEffect(() => {
     setSessionId(reviewSessionId);
   }, [reviewSessionId]);
@@ -53,10 +56,42 @@ export function ReviewScreen() {
     }
   }, [api]);
 
+  const selectNeighbor = useCallback(
+    (delta: 1 | -1) => {
+      const list = page.samples;
+      if (list.length === 0) return;
+      const current = list.findIndex((sample) => sample.id === selected?.id);
+      const nextIndex = current < 0 ? 0 : Math.min(list.length - 1, Math.max(0, current + delta));
+      const next = list[nextIndex];
+      if (next && next.id !== selected?.id) void loadSample(next.id);
+    },
+    [page.samples, selected, loadSample],
+  );
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+      const target = event.target as HTMLElement | null;
+      if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
+      if (event.key === "j") {
+        event.preventDefault();
+        selectNeighbor(1);
+      } else if (event.key === "k") {
+        event.preventDefault();
+        selectNeighbor(-1);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [selectNeighbor]);
+
   return (
     <div className="stack">
       <div className="row space-between wrap">
         <h1>Review</h1>
+        <span className="hint">J / K move between samples</span>
+      </div>
+      <div className="row space-between wrap">
         <div className="row wrap">
           <select value={sessionId} onChange={(event) => setSessionId(event.target.value)} aria-label="Session">
             <option value="">All sessions</option>

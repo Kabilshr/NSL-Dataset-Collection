@@ -140,6 +140,13 @@ func (s *Store) CheckVolumeByID(ctx context.Context, id string) (Volume, error) 
 }
 
 // VolumeRoot returns the validated absolute root for a volume id.
+// DeleteVolumeRow removes a volume registration (used by failure-path tests to
+// simulate a detached drive). Sessions referencing it surface the loss.
+func (s *Store) DeleteVolumeRow(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM volumes WHERE id=?`, id)
+	return err
+}
+
 func (s *Store) VolumeRoot(ctx context.Context, id string) (string, error) {
 	v, err := s.GetVolume(ctx, id)
 	if err != nil {

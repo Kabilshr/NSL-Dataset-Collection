@@ -19,7 +19,16 @@ const MaxChunkBytes int64 = 8 << 20 // 8 MiB
 var (
 	ErrTooLarge     = errors.New("chunk exceeds 8 MiB limit")
 	ErrHashMismatch = errors.New("chunk sha256 does not match body")
+
+	// ErrStorageUnavailable covers missing volumes, unwritable roots and I/O
+	// failures during durable writes. Retrying cannot fix it; the UI must show
+	// a clear storage failure instead of a generic 500.
+	ErrStorageUnavailable = errors.New("storage unavailable")
 )
+
+func storageFailure(cause error) error {
+	return fmt.Errorf("%w: %v", ErrStorageUnavailable, cause)
+}
 
 // ChunkPath returns the relative path for a chunk sequence.
 func ChunkPath(sessionID string, seq int, container string) string {
@@ -53,12 +62,12 @@ func WriteChunk(ctx context.Context, st *store.Store, sessionID string, seq int,
 		return store.ChunkAck{}, err
 	}
 	if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-		return store.ChunkAck{}, fmt.Errorf("storage unavailable: %w", err)
+		return store.ChunkAck{}, storageFailure(err)
 	}
 
 	tmp, err := os.CreateTemp(filepath.Dir(full), fmt.Sprintf(".%06d-*.part", seq))
 	if err != nil {
-		return store.ChunkAck{}, fmt.Errorf("storage unavailable: %w", err)
+		return store.ChunkAck{}, storageFailure(err)
 	}
 	tmpName := tmp.Name()
 	cleanup := func() { os.Remove(tmpName) }

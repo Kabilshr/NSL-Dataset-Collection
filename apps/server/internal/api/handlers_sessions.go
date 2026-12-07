@@ -1,6 +1,8 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -179,6 +181,10 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, ingest.MaxChunkBytes+1024)
 	ack, err := ingest.WriteChunk(ctx, s.App.Store, id, seq, sha, container, mediaMs, wallMs, r.Body)
 	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) || errors.Is(err, ingest.ErrStorageUnavailable) {
+			writeError(w, http.StatusServiceUnavailable, "storage_unavailable", "storage volume is not available; recording is paused to avoid data loss", nil)
+			return
+		}
 		switch {
 		case err == ingest.ErrTooLarge:
 			writeError(w, http.StatusRequestEntityTooLarge, "too_large", err.Error(), nil)
