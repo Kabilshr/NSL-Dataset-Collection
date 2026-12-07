@@ -1,0 +1,35 @@
+---
+name: nsl-collection-ux
+description: NSL collector design principles. Use when building or changing any UI in this repository — administrator screens, the volunteer recording flow, or shared components.
+---
+
+# NSL collection UX
+
+This is a research recording station, not a commercial SaaS dashboard.
+
+## Permanent principles
+
+- Configure once, collect repeatedly, process afterward.
+- Minimal interface, maximum functionality. Every visible control must be purposeful and functional; if a control cannot be wired to real behaviour, remove it.
+- Linear volunteer onboarding: introduction → camera check → sign presentation → recording → completion → next volunteer.
+- Collection configuration (vocabulary, repetitions, camera, storage, contact) is set once in Settings/Vocabulary and inherited by every new volunteer. Session snapshots freeze the configuration a session actually used.
+- Nepali-first bilingual volunteer experience: large Nepali text, smaller English secondary, `lang="ne"` on Devanagari content.
+- Camera-first recording interface: near-fullscreen mirrored preview, unmirrored recorded footage, stable framing, no automatic zoom or cropping, no remounting of the stream during transitions.
+- No redundant badges, status pills, decorative cards, gradients, hero sections or explanatory paragraphs. Surface state only when it requires action or is genuinely operational.
+- No fake functionality and no routine manual refresh buttons. Use the SSE stream and refetch affected queries; keep retry controls only for real failures.
+- No technical terminology in the volunteer experience. Upload queue, chunks, codecs and sessions are administrator concepts; the volunteer sees sign, repetition and time.
+- External consent documentation: the app stores a generated participant ID (NSL01, NSL02, …) that the administrator writes on the external consent form. Never build in-app consent forms; never manufacture consent records from a typed name; record only explicit operator confirmation that external permission exists.
+- Participant privacy: participant ID is pseudonymous and consistent through sessions, samples, clips and exports. Names and any local administrative fields never appear in manifests, filenames, CSV/XLSX/JSON exports or packages. Footage is face-visible and therefore identifiable; describe it as pseudonymous, not anonymous.
+- Reliable recording beats visual effects: bounded queues, durable chunk acknowledgement, explicit failure states, deferred processing. No expensive rendering, animations or continuous timers on the camera screen.
+
+## Workflow rules
+
+- The Collect page is the landing page: New Volunteer form (name, generated ID with copy button, active configuration summary, Start Session) plus resume options for interrupted sessions.
+- The generated participant ID is reserved by the backend before it is shown; it is never editable and never recycled, numbering gaps are acceptable.
+- Returning volunteers reuse their original ID through the existing-participant search; names never auto-merge participants.
+- Session completion ends with a "Next volunteer" action that clears the previous participant's name, reference and temporary state while retaining configuration.
+- Review and exports remain administrator tools: proposed boundaries always require human approval; exports exclude material without the needed external permission and record exclusions.
+
+## Reference skills
+
+Load `frontend-design` for visual direction and `web-design-guidelines` for review checklists when they add value beyond these rules; this skill wins on conflict.
