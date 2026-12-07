@@ -78,6 +78,10 @@ export interface RecordingTransport {
 
 export interface RecordingEngineOptions {
   sessionId: string;
+  /** Continue numbering after a crash/reload: last durable chunk seq (default 0). */
+  initialChunkSeq?: number;
+  /** Continue numbering after a crash/reload: last durable event seq (default 0). */
+  initialEventSeq?: number;
   mimeType: string;
   container: "webm" | "mp4";
   recorderFactory: RecorderFactory;

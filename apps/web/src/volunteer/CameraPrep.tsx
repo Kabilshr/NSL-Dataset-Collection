@@ -1,0 +1,119 @@
+import { useEffect, useRef, useState } from "react";
+import type { Settings } from "@nsl/contracts";
+import { cameraErrorMessage, listVideoDevices, openCamera, stopStream, type VideoDevice } from "../recording/browser";
+import { QualityPanel, useQualityMonitor } from "./QualityPanel";
+
+export function CameraPrep({
+  settings,
+  onCancel,
+  onReady,
+}: {
+  settings: Settings;
+  onCancel: () => void;
+  onReady: (stream: MediaStream) => void;
+}) {
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const streamRef = useRef<MediaStream | null>(null);
+  const [devices, setDevices] = useState<VideoDevice[]>([]);
+  const [deviceId, setDeviceId] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+  const [opening, setOpening] = useState(false);
+  const [camerasChecked, setCamerasChecked] = useState(false);
+
+  async function attach(device?: string) {
+    setError(null);
+    setOpening(true);
+    try {
+      const stream = await openCamera(settings.recordingProfile, device || undefined);
+      if (streamRef.current) stopStream(streamRef.current);
+      streamRef.current = stream;
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
+        await videoRef.current.play().catch(() => undefined);
+      }
+      setDevices(await listVideoDevices());
+      setDeviceId(device ?? stream.getVideoTracks()[0]?.getSettings().deviceId ?? "");
+      setCamerasChecked(true);
+    } catch (err) {
+      setError(cameraErrorMessage(err));
+      setCamerasChecked(true);
+    } finally {
+      setOpening(false);
+    }
+  }
+
+  useEffect(() => {
+    void attach();
+    return () => {
+      stopStream(streamRef.current);
+      streamRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const stream = streamRef.current;
+  const quality = useQualityMonitor(videoRef, Boolean(stream));
+
+  return (
+    <div className="volunteer">
+      <div className="volunteer-stage">
+        <video ref={videoRef} className="mirrored" muted playsInline autoPlay aria-label="Camera check" />
+        <div className="volunteer-topbar">
+          <div className="overlay-card overlay-label">
+            <span className="overlay-ne" lang="ne">
+              क्यामेरा जाँच
+            </span>
+            <span className="overlay-en">Camera check — you are not being recorded yet</span>
+          </div>
+        </div>
+      </div>
+      <div className="volunteer-side">
+        <QualityPanel snapshot={quality} />
+      </div>
+      <div className="volunteer-controls">
+        {devices.length > 1 ? (
+          <select
+            aria-label="Camera"
+            value={deviceId}
+            onChange={(event) => void attach(event.target.value)}
+            disabled={opening}
+          >
+            {devices.map((device) => (
+              <option key={device.deviceId} value={device.deviceId}>
+                {device.label || "Camera"}
+              </option>
+            ))}
+          </select>
+        ) : null}
+        <button type="button" className="button" onClick={onCancel} disabled={opening}>
+          पछाडि / Back
+        </button>
+        <button
+          type="button"
+          className="button primary large"
+          onClick={() => streamRef.current && onReady(streamRef.current)}
+          disabled={!streamRef.current || opening || quality.warning === "framing"}
+        >
+          सुरु / Start
+        </button>
+      </div>
+      {error ? (
+        <div className="center-screen" style={{ position: "absolute", inset: 0, zIndex: 20 }}>
+          <div className="center-card card stack" role="alert">
+            <h2 lang="en">Camera problem</h2>
+            <p>{error}</p>
+            <div className="row">
+              <button type="button" className="button primary" onClick={() => void attach(deviceId)}>
+                पुनः प्रयास / Retry
+              </button>
+              <button type="button" className="button" onClick={onCancel}>
+                पछाडि / Back
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+      {camerasChecked && !error && !streamRef.current ? null : null}
+    </div>
+  );
+}

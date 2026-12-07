@@ -1,9 +1,9 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import type { Health, Participant, Settings, Stats, VocabularyImport, Volume } from "@nsl/contracts";
+import type { Health, Participant, Settings, Session, Stats, VocabularyImport, Volume } from "@nsl/contracts";
 import { createApiClient, errorMessage, type ApiClient } from "../api/client";
 
-export type View = "setup" | "session" | "review" | "exports" | "dashboard";
+export type View = "dashboard" | "vocabulary" | "sessions" | "review" | "exports" | "settings";
 
 export interface ToastMessage {
   id: number;
@@ -12,7 +12,7 @@ export interface ToastMessage {
 }
 
 export const DEFAULT_SETTINGS: Settings = {
-  targetRepetitions: 3,
+  targetRepetitions: 2,
   autoProvisional: true,
   recordingProfile: {
     width: 1280,
@@ -40,6 +40,7 @@ export function normalizeSettings(input: Settings | null | undefined): Settings 
   };
   if (input?.defaultVolumeId) normalized.defaultVolumeId = input.defaultVolumeId;
   if (typeof input?.retentionDays === "number") normalized.retentionDays = input.retentionDays;
+  if (typeof input?.contactEmail === "string") normalized.contactEmail = input.contactEmail;
   return normalized;
 }
 
@@ -50,10 +51,10 @@ export interface AppContextValue {
   health: Health | null;
   healthError: string | null;
   settings: Settings;
-  settingsLoaded: boolean;
   volumes: Volume[];
   participants: Participant[];
   imports: VocabularyImport[];
+  sessions: Session[];
   stats: Stats | null;
   loading: boolean;
   loadError: string | null;
@@ -63,21 +64,16 @@ export interface AppContextValue {
   setSelectedImportId(id: string): void;
   selectedVolumeId: string;
   setSelectedVolumeId(id: string): void;
-  deviceId: string;
-  setDeviceId(id: string): void;
   reviewSessionId: string;
   setReviewSessionId(id: string): void;
-  recordingActive: boolean;
-  setRecordingActive(active: boolean): void;
   toasts: ToastMessage[];
   notify(message: string, tone?: ToastMessage["tone"]): void;
   dismissToast(id: number): void;
   refreshHealth(): Promise<void>;
-  refreshSetup(): Promise<void>;
-  refreshParticipants(): Promise<void>;
+  refreshAdmin(): Promise<void>;
+  refreshStats(): Promise<void>;
   refreshImports(): Promise<void>;
   refreshVolumes(): Promise<void>;
-  refreshStats(): Promise<void>;
   setSettings(next: Settings): void;
 }
 
@@ -85,46 +81,40 @@ const AppContext = createContext<AppContextValue | null>(null);
 
 export function AppProvider({ children }: { children: ReactNode }) {
   const api = useMemo(() => createApiClient(), []);
-  const [view, setView] = useState<View>("setup");
+  const [view, setView] = useState<View>("dashboard");
   const [health, setHealth] = useState<Health | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
-  const [settingsLoaded, setSettingsLoaded] = useState(false);
   const [volumes, setVolumes] = useState<Volume[]>([]);
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [imports, setImports] = useState<VocabularyImport[]>([]);
+  const [sessions, setSessions] = useState<Session[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedParticipantId, setSelectedParticipantId] = useState("");
   const [selectedImportId, setSelectedImportId] = useState("");
   const [selectedVolumeId, setSelectedVolumeId] = useState("");
-  const [deviceId, setDeviceId] = useState("");
   const [reviewSessionId, setReviewSessionId] = useState("");
-  const [recordingActive, setRecordingActive] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
   const toastId = useRef(0);
+
+  const notify = useCallback((message: string, tone: ToastMessage["tone"] = "info") => {
+    toastId.current += 1;
+    const id = toastId.current;
+    setToasts((current) => [...current.slice(-3), { id, tone, message }]);
+    window.setTimeout(() => {
+      setToasts((current) => current.filter((toast) => toast.id !== id));
+    }, 5000);
+  }, []);
 
   const dismissToast = useCallback((id: number) => {
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
 
-  const notify = useCallback(
-    (message: string, tone: ToastMessage["tone"] = "info") => {
-      toastId.current += 1;
-      const id = toastId.current;
-      setToasts((current) => [...current.slice(-4), { id, tone, message }]);
-      window.setTimeout(() => {
-        setToasts((current) => current.filter((toast) => toast.id !== id));
-      }, 6000);
-    },
-    [],
-  );
-
   const refreshHealth = useCallback(async () => {
     try {
-      const next = await api.getHealth();
-      setHealth(next);
+      setHealth(await api.getHealth());
       setHealthError(null);
     } catch (error) {
       setHealthError(errorMessage(error));
@@ -136,7 +126,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const response = await api.listParticipants();
       setParticipants(response.participants);
     } catch (error) {
-      notify(`Could not load participants: ${errorMessage(error)}`, "error");
+      notify(errorMessage(error), "error");
     }
   }, [api, notify]);
 
@@ -145,67 +135,61 @@ export function AppProvider({ children }: { children: ReactNode }) {
       const response = await api.listVocabularyImports();
       setImports([...response.imports].sort((a, b) => b.createdAtMs - a.createdAtMs));
     } catch (error) {
-      notify(`Could not load vocabulary imports: ${errorMessage(error)}`, "error");
+      notify(errorMessage(error), "error");
     }
   }, [api, notify]);
 
   const refreshVolumes = useCallback(async () => {
     try {
-      const response = await api.listVolumes();
-      setVolumes(response.volumes);
+      setVolumes((await api.listVolumes()).volumes);
     } catch (error) {
-      notify(`Could not load storage volumes: ${errorMessage(error)}`, "error");
+      notify(errorMessage(error), "error");
     }
   }, [api, notify]);
 
   const refreshStats = useCallback(async () => {
     try {
-      const next = await api.getStats();
-      setStats(next);
+      setStats(await api.getStats());
+    } catch {
+      /* the dashboard shows its own error state */
+    }
+  }, [api]);
+
+  const refreshSessions = useCallback(async () => {
+    try {
+      setSessions((await api.listSessions({ limit: 20 })).sessions);
     } catch (error) {
-      notify(`Could not load statistics: ${errorMessage(error)}`, "error");
+      notify(errorMessage(error), "error");
     }
   }, [api, notify]);
 
   const loadAll = useCallback(async () => {
     setLoading(true);
-    const failures: string[] = [];
-    const settle = async <T,>(promise: Promise<T>, label: string): Promise<T | undefined> => {
-      try {
-        return await promise;
-      } catch (error) {
-        failures.push(`${label}: ${errorMessage(error)}`);
-        return undefined;
-      }
-    };
-
-    const [healthResult, settingsResult, volumesResult, participantsResult, importsResult, statsResult] =
-      await Promise.all([
-        settle(api.getHealth(), "service health"),
-        settle(api.getSettings(), "settings"),
-        settle(api.listVolumes(), "volumes"),
-        settle(api.listParticipants(), "participants"),
-        settle(api.listVocabularyImports(), "vocabulary imports"),
-        settle(api.getStats(), "statistics"),
-      ]);
-
-    if (healthResult) {
-      setHealth(healthResult);
+    const results = await Promise.allSettled([
+      api.getHealth(),
+      api.getSettings(),
+      api.listVolumes(),
+      api.listParticipants(),
+      api.listVocabularyImports(),
+      api.getStats(),
+      api.listSessions({ limit: 20 }),
+    ]);
+    const [healthR, settingsR, volumesR, participantsR, importsR, statsR, sessionsR] = results;
+    if (healthR.status === "fulfilled") {
+      setHealth(healthR.value);
       setHealthError(null);
     } else {
-      const healthFailure = failures.find((failure) => failure.startsWith("service health:"));
-      setHealthError(healthFailure ? healthFailure.replace(/^service health: /, "") : "Collector service is unreachable.");
+      setHealthError(errorMessage(healthR.reason));
     }
-    if (settingsResult) {
-      setSettings(normalizeSettings(settingsResult));
-      setSettingsLoaded(true);
+    if (settingsR.status === "fulfilled") setSettings(normalizeSettings(settingsR.value));
+    if (volumesR.status === "fulfilled") setVolumes(volumesR.value.volumes);
+    if (participantsR.status === "fulfilled") setParticipants(participantsR.value.participants);
+    if (importsR.status === "fulfilled") {
+      setImports([...importsR.value.imports].sort((a, b) => b.createdAtMs - a.createdAtMs));
     }
-    if (volumesResult) setVolumes(volumesResult.volumes);
-    if (participantsResult) setParticipants(participantsResult.participants);
-    if (importsResult) {
-      setImports([...importsResult.imports].sort((a, b) => b.createdAtMs - a.createdAtMs));
-    }
-    if (statsResult) setStats(statsResult);
+    if (statsR.status === "fulfilled") setStats(statsR.value);
+    if (sessionsR.status === "fulfilled") setSessions(sessionsR.value.sessions);
+    const failures = results.filter((r) => r.status === "rejected").map((r) => errorMessage(r.reason));
     setLoadError(failures.length > 0 ? failures.join(" · ") : null);
     setLoading(false);
   }, [api]);
@@ -221,15 +205,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(timer);
   }, [refreshHealth]);
 
+  // Prefer a participant with active training consent for the next session.
   useEffect(() => {
     if (selectedParticipantId || participants.length === 0) return;
     const preferred =
-      participants.find(
-        (participant) =>
-          participant.activeConsent &&
-          !participant.activeConsent.revokedAtMs &&
-          participant.activeConsent.scopeTraining,
-      ) ?? participants[0];
+      participants.find((p) => p.activeConsent && !p.activeConsent.revokedAtMs && p.activeConsent.scopeTraining) ??
+      participants[0];
     if (preferred) setSelectedParticipantId(preferred.id);
   }, [participants, selectedParticipantId]);
 
@@ -245,17 +226,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       return;
     }
     if (volumes.length === 0) return;
-    const preferred = settings.defaultVolumeId
-      ? volumes.find((volume) => volume.id === settings.defaultVolumeId)
-      : undefined;
-    const writable = volumes.find((volume) => volume.writable);
-    const chosen = preferred ?? writable ?? volumes[0];
+    const chosen =
+      (settings.defaultVolumeId ? volumes.find((v) => v.id === settings.defaultVolumeId) : undefined) ??
+      volumes.find((v) => v.writable) ??
+      volumes[0];
     if (chosen) setSelectedVolumeId(chosen.id);
   }, [volumes, settings.defaultVolumeId, selectedVolumeId]);
 
-  const refreshSetup = useCallback(async () => {
-    await Promise.all([refreshParticipants(), refreshImports(), refreshVolumes(), refreshStats(), refreshHealth()]);
-  }, [refreshParticipants, refreshImports, refreshVolumes, refreshStats, refreshHealth]);
+  const refreshAdmin = useCallback(async () => {
+    await Promise.all([refreshParticipants(), refreshImports(), refreshVolumes(), refreshStats(), refreshSessions(), refreshHealth()]);
+  }, [refreshParticipants, refreshImports, refreshVolumes, refreshStats, refreshSessions, refreshHealth]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -265,10 +245,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       health,
       healthError,
       settings,
-      settingsLoaded,
       volumes,
       participants,
       imports,
+      sessions,
       stats,
       loading,
       loadError,
@@ -278,51 +258,23 @@ export function AppProvider({ children }: { children: ReactNode }) {
       setSelectedImportId,
       selectedVolumeId,
       setSelectedVolumeId,
-      deviceId,
-      setDeviceId,
       reviewSessionId,
       setReviewSessionId,
-      recordingActive,
-      setRecordingActive,
       toasts,
       notify,
       dismissToast,
       refreshHealth,
-      refreshSetup,
-      refreshParticipants,
+      refreshAdmin,
+      refreshStats,
       refreshImports,
       refreshVolumes,
-      refreshStats,
       setSettings,
     }),
     [
-      api,
-      view,
-      health,
-      healthError,
-      settings,
-      settingsLoaded,
-      volumes,
-      participants,
-      imports,
-      stats,
-      loading,
-      loadError,
-      selectedParticipantId,
-      selectedImportId,
-      selectedVolumeId,
-      deviceId,
-      reviewSessionId,
-      recordingActive,
-      toasts,
-      notify,
-      dismissToast,
-      refreshHealth,
-      refreshSetup,
-      refreshParticipants,
-      refreshImports,
-      refreshVolumes,
-      refreshStats,
+      api, view, health, healthError, settings, volumes, participants, imports, sessions, stats,
+      loading, loadError, selectedParticipantId, selectedImportId, selectedVolumeId,
+      reviewSessionId, toasts, notify, dismissToast, refreshHealth, refreshAdmin, refreshStats,
+      refreshImports, refreshVolumes,
     ],
   );
 

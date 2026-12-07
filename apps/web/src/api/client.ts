@@ -334,3 +334,6 @@ export function createApiClient(options: ApiClientOptions = {}) {
     getStats: () => request<Stats>("/stats"),
   };
 }
+
+/** Shared client instance for non-hook code (the volunteer flow and workers). */
+export const api = createApiClient();

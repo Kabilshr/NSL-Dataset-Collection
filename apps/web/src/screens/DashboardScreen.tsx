@@ -1,205 +1,161 @@
-import { Banner } from "../components/Banner";
-import { StatusBadge } from "../components/StatusBadge";
-import { formatBytes, percent } from "../lib/format";
-import { SAMPLE_STATE_LABELS, SAMPLE_STATE_ORDER, SESSION_STATE_LABELS, stateTone } from "../lib/labels";
+import { useState } from "react";
+import type { Session, SessionState } from "@nsl/contracts";
 import { useApp } from "../state/AppProvider";
+import { formatDateTime, formatDuration } from "../lib/format";
+import { errorMessage } from "../api/client";
 
-function sum(values: Record<string, number> | undefined): number {
-  if (!values) return 0;
-  return Object.values(values).reduce((total, value) => total + (Number.isFinite(value) ? value : 0), 0);
-}
+const STATE_TONE: Record<string, string> = {
+  draft: "badge",
+  recording: "badge badge-warn",
+  paused: "badge badge-warn",
+  finalizing: "badge",
+  completed: "badge badge-good",
+  interrupted: "badge badge-bad",
+  failed: "badge badge-bad",
+};
 
-export function DashboardScreen() {
-  const { stats, health, healthError, loading, refreshStats, refreshHealth, setView } = useApp();
+export function DashboardScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId: string) => void }) {
+  const { stats, participants, sessions, api, notify, setReviewSessionId, setView, refreshStats } = useApp();
+  const [starting, setStarting] = useState(false);
+  const [startError, setStartError] = useState<string | null>(null);
 
-  const totalSessions = sum(stats?.sessions);
-  const totalSamples = sum(stats?.samples);
-  const reviewed = stats?.samples?.["reviewed"] ?? 0;
-  const excluded = (stats?.samples?.["invalid"] ?? 0) + (stats?.samples?.["skipped"] ?? 0);
-  const labelTotal = stats?.labels?.total ?? 0;
-  const labelCoverage = stats?.labels?.withReviewedRepetitions ?? 0;
-  const storageUsed = stats?.storage?.usedBytes ?? 0;
-  const storageFree = stats?.storage?.freeBytes ?? health?.storage?.freeBytes ?? 0;
-  const storageTotal = storageUsed + storageFree;
+  async function startSession() {
+    if (starting) return;
+    setStarting(true);
+    setStartError(null);
+    try {
+      const [health, settings, imports] = await Promise.all([api.getHealth(), api.getSettings(), api.listVocabularyImports()]);
+      const participant = participants.find(
+        (candidate) => candidate.activeConsent && !candidate.activeConsent.revokedAtMs && candidate.activeConsent.scopeTraining,
+      );
+      if (!participant) throw new Error("No participant with active training consent. Open Sessions to add one.");
+      const latestImport = [...imports.imports].sort((a, b) => b.createdAtMs - a.createdAtMs)[0];
+      if (!latestImport) throw new Error("No vocabulary import yet. Open Vocabulary to import a CSV/XLSX.");
+      if (!health.storage?.writable || health.storage.lowSpace) {
+        throw new Error("Storage is not ready. Check Settings → volumes.");
+      }
+      const session = await api.createSession({
+        participantId: participant.id,
+        vocabularyImportId: latestImport.id,
+        targetRepetitions: settings.targetRepetitions,
+        volumeId: settings.defaultVolumeId,
+      });
+      await refreshStats();
+      onOpenVolunteer(session.id);
+    } catch (error) {
+      setStartError(errorMessage(error));
+      notify(errorMessage(error), "error");
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  const samples = stats?.samples ?? {};
+  const awaiting = (samples.pending ?? 0) + (samples.provisional ?? 0) + (samples.proposed ?? 0);
+  const approved = samples.reviewed ?? 0;
+  const totalLabels = stats?.labels?.total ?? 0;
+  const withReviewed = stats?.labels?.withReviewedRepetitions ?? 0;
+  const labelProgress = totalLabels > 0 ? Math.min(100, Math.round((withReviewed / totalLabels) * 100)) : 0;
+  const recent: Session[] = sessions.filter((session) => session.state !== "draft").slice(0, 6);
 
   return (
     <div className="stack">
-      <header className="page-header">
-        <div>
-          <h1>Dashboard</h1>
-          <p className="hint">Collection progress, label coverage and local resource health.</p>
-        </div>
-        <div className="row gap">
-          <button
-            type="button"
-            className="button"
-            onClick={() => {
-              void refreshStats();
-              void refreshHealth();
-            }}
-            disabled={loading}
-          >
-            Refresh
-          </button>
-          <button type="button" className="button primary" onClick={() => setView("setup")}>
-            New session setup
-          </button>
-        </div>
-      </header>
-
-      {healthError ? (
-        <Banner
-          tone="error"
-          title="Collector service unavailable"
-          action={
-            <button type="button" className="button small" onClick={() => void refreshHealth()}>
-              Retry
-            </button>
-          }
-        >
-          {healthError}
-        </Banner>
-      ) : null}
-
-      {!stats ? (
-        <Banner tone="info" title="No statistics yet">
-          Start the local service and record a session to populate the dashboard.
-        </Banner>
-      ) : null}
-
-      <div className="stat-grid">
-        <StatCard label="Participants" value={stats?.participants ?? 0} hint="Pseudonymous signer IDs" />
-        <StatCard label="Sessions" value={totalSessions} hint="All states" />
-        <StatCard label="Samples" value={totalSamples} hint={`${reviewed} reviewed · ${excluded} skipped/invalid`} />
-        <StatCard
-          label="Label coverage"
-          value={`${labelCoverage}/${labelTotal}`}
-          hint={`${percent(labelCoverage, labelTotal)} of labels have reviewed repetitions`}
-        />
+      <div className="row space-between">
+        <h1>Collection</h1>
+        <button type="button" className="button primary" onClick={() => void startSession()} disabled={starting}>
+          {starting ? "Creating session…" : "Start collection session"}
+        </button>
       </div>
-
-      <div className="grid two">
-        <section className="card">
-          <header className="card-header">
-            <h2>Sessions by state</h2>
-          </header>
-          <ul className="distribution">
-            {Object.keys(SESSION_STATE_LABELS).map((state) => {
-              const count = stats?.sessions?.[state] ?? 0;
-              return (
-                <li key={state}>
-                  <StatusBadge label={SESSION_STATE_LABELS[state as keyof typeof SESSION_STATE_LABELS]} tone={stateTone(state)} />
-                  <span className="distribution-value">{count}</span>
-                  <div className="progress slim" aria-hidden="true">
-                    <span style={{ width: `${totalSessions ? (count / totalSessions) * 100 : 0}%` }} />
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-
-        <section className="card">
-          <header className="card-header">
-            <h2>Samples by state</h2>
-          </header>
-          <ul className="distribution">
-            {SAMPLE_STATE_ORDER.map((state) => {
-              const count = stats?.samples?.[state] ?? 0;
-              return (
-                <li key={state}>
-                  <StatusBadge label={SAMPLE_STATE_LABELS[state]} tone={stateTone(state)} />
-                  <span className="distribution-value">{count}</span>
-                  <div className="progress slim" aria-hidden="true">
-                    <span style={{ width: `${totalSamples ? (count / totalSamples) * 100 : 0}%` }} />
-                  </div>
-                </li>
-              );
-            })}
-          </ul>
-        </section>
-      </div>
-
-      <div className="grid two">
-        <section className="card">
-          <header className="card-header">
-            <h2>Storage</h2>
-            <p className="hint">Recording is blocked below the free-space threshold.</p>
-          </header>
-          <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={storageTotal || 1} aria-valuenow={storageUsed}>
-            <span style={{ width: `${storageTotal ? (storageUsed / storageTotal) * 100 : 0}%` }} />
+      {startError ? (
+        <div className="banner banner-error" role="alert">
+          <span>{startError}</span>
+        </div>
+      ) : null}
+      <>
+          <div className="stats">
+            <div className="stat">
+              <div className="stat-value">{totalLabels}</div>
+              <div className="stat-label">Vocabulary labels</div>
+            </div>
+            <div className="stat">
+              <div className="stat-value">{sessions.filter((s) => s.state === "completed").length}</div>
+              <div className="stat-label">Completed recordings</div>
+            </div>
+            <div className="stat">
+              <div className="stat-value">{awaiting}</div>
+              <div className="stat-label">Awaiting review</div>
+            </div>
+            <div className="stat">
+              <div className="stat-value">{approved}</div>
+              <div className="stat-label">Approved samples</div>
+            </div>
           </div>
-          <dl className="facts">
-            <div>
-              <dt>Used</dt>
-              <dd>{formatBytes(storageUsed)}</dd>
-            </div>
-            <div>
-              <dt>Free</dt>
-              <dd>{formatBytes(storageFree)}</dd>
-            </div>
-            <div>
-              <dt>Writable</dt>
-              <dd>{health?.storage ? (health.storage.writable ? "Yes" : "No") : "Unknown"}</dd>
-            </div>
-            <div>
-              <dt>Low space</dt>
-              <dd>{health?.storage ? (health.storage.lowSpace ? "Yes" : "No") : "Unknown"}</dd>
-            </div>
-            <div>
-              <dt>Data directory</dt>
-              <dd className="mono ellipsis">{health?.dataDir ?? "—"}</dd>
-            </div>
-          </dl>
-        </section>
 
-        <section className="card">
-          <header className="card-header">
-            <h2>Processing readiness</h2>
-            <p className="hint">Heavy processing is deferred; the UI remains usable without it.</p>
-          </header>
-          <ul className="check-list">
-            <li>
-              <span>Collector service</span>
-              <StatusBadge label={health?.ok ? "Online" : health ? "Unhealthy" : "Unknown"} tone={health?.ok ? "good" : "bad"} />
-            </li>
-            <li>
-              <span>FFmpeg</span>
-              <StatusBadge
-                label={health?.ffmpeg ? (health.ffmpeg.available ? health.ffmpeg.version ?? "Available" : "Unavailable") : "Unknown"}
-                tone={health?.ffmpeg?.available ? "good" : health ? "warn" : "neutral"}
-              />
-            </li>
-            <li>
-              <span>MediaPipe worker</span>
-              <StatusBadge
-                label={health?.worker ? (health.worker.available ? health.worker.pythonVersion ?? "Available" : "Unavailable") : "Unknown"}
-                tone={health?.worker?.available ? "good" : health ? "warn" : "neutral"}
-              />
-            </li>
-            <li>
-              <span>Worker note</span>
-              <span className="hint">{health?.worker?.note ?? "—"}</span>
-            </li>
-          </ul>
-          {health?.worker && !health.worker.available ? (
-            <Banner tone="warn" title="Worker unavailable">
-              Boundary proposals and feature extraction are deferred until the on-demand worker is available.
-              Review can still correct timestamps manually.
-            </Banner>
-          ) : null}
-        </section>
-      </div>
-    </div>
-  );
-}
+          <div className="card">
+            <div className="row space-between">
+              <h2>Label coverage</h2>
+              <span className="hint">{withReviewed}/{totalLabels} labels approved</span>
+            </div>
+            <div className="progress" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={labelProgress} aria-label="Label coverage">
+              <span style={{ width: `${labelProgress}%` }} />
+            </div>
+          </div>
 
-function StatCard({ label, value, hint }: { label: string; value: string | number; hint: string }) {
-  return (
-    <div className="stat-card">
-      <span className="stat-label">{label}</span>
-      <span className="stat-value">{value}</span>
-      <span className="hint">{hint}</span>
+          <div className="card">
+            <h2 style={{ marginBottom: 12 }}>Recent sessions</h2>
+            {recent.length === 0 ? (
+              <p className="empty">No sessions yet</p>
+            ) : (
+              <table>
+                <thead>
+                  <tr>
+                    <th>Participant</th>
+                    <th>State</th>
+                    <th>Started</th>
+                    <th>Duration</th>
+                    <th aria-label="Actions" />
+                  </tr>
+                </thead>
+                <tbody>
+                  {recent.map((session) => (
+                    <tr key={session.id}>
+                      <td>{session.participantCode ?? session.participantId.slice(0, 8)}</td>
+                      <td>
+                        <span className={STATE_TONE[session.state] ?? "badge"}>{session.state}</span>
+                      </td>
+                      <td>{session.startedAtMs ? formatDateTime(session.startedAtMs) : "—"}</td>
+                      <td>{session.startedAtMs && session.endedAtMs ? formatDuration(session.endedAtMs - session.startedAtMs) : "—"}</td>
+                      <td className="row space-between">
+                        {session.state === "recording" || session.state === "paused" || session.state === "interrupted" ? (
+                          <button type="button" className="button small" onClick={() => onOpenVolunteer(session.id)}>
+                            Resume
+                          </button>
+                        ) : null}
+                        {session.state === "draft" ? (
+                          <button type="button" className="button small primary" onClick={() => onOpenVolunteer(session.id)}>
+                            Open
+                          </button>
+                        ) : null}
+                        {session.state === "completed" || session.state === "finalizing" || session.state === "failed" ? (
+                          <button
+                            type="button"
+                            className="button small"
+                            onClick={() => {
+                              setReviewSessionId(session.id);
+                              setView("review");
+                            }}
+                          >
+                            Review
+                          </button>
+                        ) : null}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+          </div>
+      </>
     </div>
   );
 }

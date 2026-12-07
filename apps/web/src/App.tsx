@@ -1,39 +1,66 @@
+import { useEffect, useState } from "react";
 import { AppProvider, useApp, type View } from "./state/AppProvider";
 import { Banner } from "./components/Banner";
-import { SetupScreen } from "./screens/SetupScreen";
-import { SessionScreen } from "./screens/SessionScreen";
-import { ReviewScreen } from "./screens/ReviewScreen";
-import { ExportsScreen } from "./screens/ExportsScreen";
 import { DashboardScreen } from "./screens/DashboardScreen";
+import { ExportsScreen } from "./screens/ExportsScreen";
+import { ReviewScreen } from "./screens/ReviewScreen";
+import { SessionsScreen } from "./screens/SessionsScreen";
+import { SettingsScreen } from "./screens/SettingsScreen";
+import { VocabularyScreen } from "./screens/VocabularyScreen";
+import { VolunteerApp } from "./volunteer/VolunteerApp";
 
 const NAV: Array<{ id: View; label: string }> = [
-  { id: "setup", label: "Setup" },
-  { id: "session", label: "Session" },
+  { id: "dashboard", label: "Dashboard" },
+  { id: "vocabulary", label: "Vocabulary" },
+  { id: "sessions", label: "Sessions" },
   { id: "review", label: "Review" },
   { id: "exports", label: "Exports" },
-  { id: "dashboard", label: "Dashboard" },
+  { id: "settings", label: "Settings" },
 ];
 
-function Shell() {
-  const {
-    view,
-    setView,
-    health,
-    healthError,
-    loading,
-    loadError,
-    toasts,
-    dismissToast,
-    recordingActive,
-    notify,
-    refreshHealth,
-  } = useApp();
+function currentHash(): { volunteerSessionId: string | null; view: View } {
+  const hash = window.location.hash.replace(/^#\/?/, "");
+  const [part, id] = hash.split("/");
+  if (part === "volunteer" && id) return { volunteerSessionId: id, view: "dashboard" };
+  const known = NAV.find((item) => item.id === part);
+  return { volunteerSessionId: null, view: known?.id ?? "dashboard" };
+}
+
+function openVolunteer(sessionId: string): void {
+  window.location.hash = `#/volunteer/${sessionId}`;
+}
+
+export function Shell() {
+  const [route, setRoute] = useState(currentHash);
+
+  useEffect(() => {
+    const onHashChange = () => setRoute(currentHash());
+    window.addEventListener("hashchange", onHashChange);
+    return () => window.removeEventListener("hashchange", onHashChange);
+  }, []);
+
+  if (route.volunteerSessionId) {
+    return (
+      <VolunteerApp
+        sessionId={route.volunteerSessionId}
+        onExit={() => {
+          window.location.hash = "#/sessions";
+          setRoute(currentHash());
+        }}
+      />
+    );
+  }
+  return <AdminShell view={route.view} onOpenVolunteer={openVolunteer} />;
+}
+
+function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (sessionId: string) => void }) {
+  const { setView, health, healthError, loading, loadError, toasts, dismissToast, refreshHealth, refreshAdmin } = useApp();
 
   const healthTone = healthError
     ? "bad"
     : !health
       ? "neutral"
-      : Boolean(health.storage && health.storage.writable && !health.storage.lowSpace && health.ok)
+      : health.ok && health.storage?.writable && !health.storage.lowSpace
         ? "good"
         : "warn";
   const healthLabel = healthError
@@ -43,16 +70,8 @@ function Shell() {
       : health.storage?.lowSpace
         ? "Low storage"
         : health.ok
-          ? "Service online"
+          ? "Ready"
           : "Unhealthy";
-
-  function navigate(next: View) {
-    if (recordingActive && next !== "session") {
-      notify("Finish the current recording before leaving the session screen.", "error");
-      return;
-    }
-    setView(next);
-  }
 
   return (
     <div className="app">
@@ -65,66 +84,64 @@ function Shell() {
             NSL
           </span>
           <span className="brand-copy">
-            <strong>Dataset Collection</strong>
-            <span className="hint">Local capture · no audio · consent required</span>
+            <strong>Dataset Collector</strong>
+            <span className="hint">Administrator · local only</span>
           </span>
         </div>
-        <div className="header-right">
+        <div className="row">
+          <button type="button" className="button small" onClick={() => void refreshAdmin()}>
+            Refresh
+          </button>
           <span className={`health-pill health-${healthTone}`} title={healthError ?? undefined}>
             <span className="health-dot" aria-hidden="true" />
             {healthLabel}
           </span>
-          <span className="hint">{loading && !health ? "Connecting to 127.0.0.1:8787…" : "Loopback only"}</span>
         </div>
       </header>
 
       <nav className="app-nav" aria-label="Primary">
-        {NAV.map((item) => {
-          const blocked = recordingActive && item.id !== "session";
-          return (
-            <button
-              key={item.id}
-              type="button"
-              className={`nav-button${view === item.id ? " active" : ""}`}
-              aria-current={view === item.id ? "page" : undefined}
-              aria-disabled={blocked || undefined}
-              onClick={() => navigate(item.id)}
-            >
-              {item.label}
-            </button>
-          );
-        })}
-        {recordingActive ? <span className="recording-flag">Recording in progress</span> : null}
+        {NAV.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className={`nav-button${view === item.id ? " active" : ""}`}
+            aria-current={view === item.id ? "page" : undefined}
+            onClick={() => {
+              setView(item.id);
+              window.location.hash = `#/${item.id}`;
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
       </nav>
 
       <main id="main" className="app-main">
         {healthError ? (
           <Banner
             tone="error"
-            title="Collector service unreachable"
+            title="Service unreachable"
             action={
               <button type="button" className="button small" onClick={() => void refreshHealth()}>
                 Retry
               </button>
             }
           >
-            {healthError}. The UI cannot start or save sessions until http://127.0.0.1:8787 responds.
+            {healthError}
           </Banner>
         ) : null}
-        {loadError && !healthError ? (
-          <Banner tone="warn" title="Some data failed to load">
-            {loadError}
-          </Banner>
-        ) : null}
+        {loadError && !healthError && !loading ? <Banner tone="warn" title="Some data failed to load">{loadError}</Banner> : null}
+        {loading && !health ? <p className="hint">Loading…</p> : null}
 
-        {view === "setup" ? <SetupScreen /> : null}
-        {view === "session" ? <SessionScreen /> : null}
+        {view === "dashboard" ? <DashboardScreen onOpenVolunteer={onOpenVolunteer} /> : null}
+        {view === "vocabulary" ? <VocabularyScreen /> : null}
+        {view === "sessions" ? <SessionsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
         {view === "review" ? <ReviewScreen /> : null}
         {view === "exports" ? <ExportsScreen /> : null}
-        {view === "dashboard" ? <DashboardScreen /> : null}
+        {view === "settings" ? <SettingsScreen /> : null}
       </main>
 
-      <div className="toasts" aria-live="polite" aria-atomic="false">
+      <div className="toasts" aria-live="polite">
         {toasts.map((toast) => (
           <div key={toast.id} className={`toast toast-${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"}>
             <span>{toast.message}</span>

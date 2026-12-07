@@ -99,6 +99,9 @@ export class RecordingEngine {
     this.container = options.container;
     this.clock = options.clock ?? defaultClock;
     this.timesliceMs = clampTimeslice(options.timesliceMs ?? DEFAULT_TIMESLICE_MS);
+    // Numbering continues after a reload so a recovered session has no gaps.
+    this.seq = Math.max(0, Math.floor(options.initialChunkSeq ?? 0));
+    this.eventSeq = Math.max(0, Math.floor(options.initialEventSeq ?? 0));
     this.maxQueueChunks = Math.max(1, options.maxQueueChunks ?? DEFAULT_MAX_QUEUE_CHUNKS);
     this.maxQueueBytes = Math.max(1, options.maxQueueBytes ?? DEFAULT_MAX_QUEUE_BYTES);
     this.queue = new BoundedChunkQueue(this.maxQueueChunks, this.maxQueueBytes);
