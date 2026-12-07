@@ -1,7 +1,7 @@
 // OpenCode V2; unrestricted tool permissions. Direct DeepSeek API.
 {
   "$schema": "https://opencode.ai/config.json",
-  "model": "deepseek/deepseek-flash",
+  "model": "opencode-go/deepseek-v4.1-flash",
   "default_agent": "build",
   "permissions": [
     {
@@ -12,7 +12,7 @@
   ],
   "agents": {
     "build": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -22,7 +22,7 @@
       ]
     },
     "plan": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -32,7 +32,7 @@
       ]
     },
     "general": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -42,7 +42,7 @@
       ]
     },
     "explore": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -52,7 +52,7 @@
       ]
     },
     "compaction": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -62,7 +62,7 @@
       ]
     },
     "title": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -72,7 +72,7 @@
       ]
     },
     "summary": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -82,7 +82,7 @@
       ]
     },
     "architect": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -92,7 +92,7 @@
       ]
     },
     "backend": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -102,7 +102,7 @@
       ]
     },
     "frontend": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -112,7 +112,7 @@
       ]
     },
     "vision": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
@@ -122,7 +122,7 @@
       ]
     },
     "reviewer": {
-      "model": "deepseek/deepseek-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "permissions": [
         {
           "action": "*",
