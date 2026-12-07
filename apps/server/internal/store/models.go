@@ -8,6 +8,8 @@ type Settings struct {
 	AutoProvisional   bool             `json:"autoProvisional"`
 	RecordingProfile  RecordingProfile `json:"recordingProfile"`
 	RetentionDays     int              `json:"retentionDays,omitempty"`
+	ContactEmail      string           `json:"contactEmail,omitempty"`
+	ActiveConfig      *CollectionConfig `json:"activeConfig,omitempty"`
 }
 
 type RecordingProfile struct {
@@ -77,8 +79,16 @@ type VocabularyImport struct {
 type Participant struct {
 	ID            string   `json:"id"`
 	Code          string   `json:"code"`
+	Name          string   `json:"name,omitempty"`
 	CreatedAtMs   int64    `json:"createdAtMs"`
 	ActiveConsent *Consent `json:"activeConsent,omitempty"`
+}
+
+// CollectionConfig is the persisted "configure once" state.
+type CollectionConfig struct {
+	ImportID    string         `json:"importId"`
+	Ordinals    []int          `json:"ordinals"`
+	PerLabelReps map[string]int `json:"perLabelReps,omitempty"`
 }
 
 type Consent struct {

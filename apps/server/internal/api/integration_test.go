@@ -708,3 +708,171 @@ func TestVolunteerEventSequence(t *testing.T) {
 		}
 	}
 }
+
+func TestCollectionFlowAndPrivacy(t *testing.T) {
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne,label_en\nS1,घर,House\nS2,खाना,Food\nS3,पानी,Water\n")
+
+	// Configure once.
+	cfgBody, _ := json.Marshal(map[string]any{"importId": imp.ID, "ordinals": []int{1, 2}})
+	if r := h.do("PUT", "/api/v1/collection/config", bytes.NewReader(cfgBody), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("config %d: %s", r.StatusCode, b)
+	}
+	r := h.do("GET", "/api/v1/collection/config", nil, nil)
+	cfgState := decode[struct {
+		Configured bool             `json:"configured"`
+		Config     store.CollectionConfig `json:"config"`
+	}](t, r)
+	if !cfgState.Configured || cfgState.Config.ImportID != imp.ID || len(cfgState.Config.Ordinals) != 2 {
+		t.Fatalf("config not persisted: %+v", cfgState)
+	}
+
+	// Reserve the participant ID twice; must be idempotent.
+	reserveBody := []byte(`{"clientRequestId":"reserve-abc-123"}`)
+	r = h.do("POST", "/api/v1/collection/reserve", bytes.NewReader(reserveBody), map[string]string{"Content-Type": "application/json"})
+	if r.StatusCode != 201 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("reserve %d: %s", r.StatusCode, b)
+	}
+	reserved := decode[store.Participant](t, r)
+	if reserved.Code != "NSL01" {
+		t.Fatalf("first reserved code %s", reserved.Code)
+	}
+	r = h.do("POST", "/api/v1/collection/reserve", bytes.NewReader(reserveBody), map[string]string{"Content-Type": "application/json"})
+	if r.StatusCode != 200 {
+		t.Fatalf("reserve replay must be 200, got %d", r.StatusCode)
+	}
+	reserved2 := decode[store.Participant](t, r)
+	if reserved2.ID != reserved.ID || reserved2.Code != reserved.Code {
+		t.Fatalf("reservation replay changed: %+v vs %+v", reserved2, reserved)
+	}
+
+	// Atomic start with operator-attested external consent.
+	startBody, _ := json.Marshal(map[string]any{
+		"clientRequestId": "start-abc-123",
+		"participantId":   reserved.ID,
+		"participantName": "राम बहादुर",
+		"permissions":     map[string]any{"version": "external-v1", "scopeTraining": true, "scopeRetention": true},
+	})
+	r = h.do("POST", "/api/v1/collection/start", bytes.NewReader(startBody), map[string]string{"Content-Type": "application/json"})
+	if r.StatusCode != 201 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("start %d: %s", r.StatusCode, b)
+	}
+	started := decode[struct {
+		Session     store.SessionDetail `json:"session"`
+		Participant store.Participant   `json:"participant"`
+	}](t, r)
+	if started.Participant.Code != "NSL01" || started.Participant.Name != "राम बहादुर" {
+		t.Fatalf("participant wrong: %+v", started.Participant)
+	}
+	if len(started.Session.Labels) != 2 {
+		t.Fatalf("session snapshot wrong: %+v", started.Session.Labels)
+	}
+	// Replay returns the same session, no duplicates.
+	r = h.do("POST", "/api/v1/collection/start", bytes.NewReader(startBody), map[string]string{"Content-Type": "application/json"})
+	replayed := decode[struct {
+		Session store.SessionDetail `json:"session"`
+	}](t, r)
+	if replayed.Session.ID != started.Session.ID {
+		t.Fatalf("start replay created a new session %s vs %s", replayed.Session.ID, started.Session.ID)
+	}
+	r = h.do("GET", "/api/v1/sessions?limit=50", nil, nil)
+	list := decode[struct {
+		Sessions []store.Session `json:"sessions"`
+	}](t, r)
+	if len(list.Sessions) != 1 {
+		t.Fatalf("expected exactly one session after replay, got %d", len(list.Sessions))
+	}
+
+	// Record one repetition so the sample can be reviewed and exported.
+	token := started.Session.IngestToken
+	if r := h.do("POST", "/api/v1/sessions/"+started.Session.ID+"/start", nil, nil); r.StatusCode != 200 {
+		bb, _ := io.ReadAll(r.Body)
+		t.Fatalf("session start %d: %s", r.StatusCode, bb)
+	}
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", started.Session.ID, sum(video))
+	if r := h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/octet-stream"}); r.StatusCode != 201 {
+		bb, _ := io.ReadAll(r.Body)
+		t.Fatalf("chunk %d: %s", r.StatusCode, bb)
+	}
+	ev := map[string]any{"seq": 1, "clientEventId": "e1", "type": "next", "labelOrdinal": 1, "repetitionIndex": 1, "mediaMs": 1500, "wallMs": 1}
+	b, _ := json.Marshal(ev)
+	if r := h.do("POST", "/api/v1/sessions/"+started.Session.ID+"/events", bytes.NewReader(b), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/json"}); r.StatusCode != 201 {
+		bb, _ := io.ReadAll(r.Body)
+		t.Fatalf("event %d: %s", r.StatusCode, bb)
+	}
+	if r := h.do("POST", "/api/v1/sessions/"+started.Session.ID+"/finish", nil, nil); r.StatusCode != 202 {
+		bb, _ := io.ReadAll(r.Body)
+		t.Fatalf("finish %d: %s", r.StatusCode, bb)
+	}
+
+	deadline := time.Now().Add(25 * time.Second)
+	var samples struct {
+		Samples []store.Sample `json:"samples"`
+	}
+	for time.Now().Before(deadline) {
+		rr := h.do("GET", "/api/v1/samples?sessionId="+started.Session.ID, nil, nil)
+		samples = decode[struct {
+			Samples []store.Sample `json:"samples"`
+		}](t, rr)
+		if len(samples.Samples) > 0 && samples.Samples[0].State == "proposed" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if len(samples.Samples) == 0 || samples.Samples[0].State != "proposed" {
+		t.Fatalf("no proposal: %+v", samples)
+	}
+	sampleID := samples.Samples[0].ID
+	start, end, state := int64(500), int64(1500), "reviewed"
+	patch, _ := json.Marshal(map[string]any{"expectedVersion": samples.Samples[0].Version, "startMs": start, "endMs": end, "state": state})
+	if r := h.do("PATCH", "/api/v1/samples/"+sampleID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("review %d: %s", r.StatusCode, b)
+	}
+	r.Body.Close()
+
+	expBody, _ := json.Marshal(map[string]any{"name": "privacy-export"})
+	r = h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
+	exp := decode[store.Export](t, r)
+	var done store.Export
+	for time.Now().Before(deadline) {
+		rr := h.do("GET", "/api/v1/exports/"+exp.ID, nil, nil)
+		done = decode[store.Export](t, rr)
+		if done.State == "succeeded" || done.State == "failed" {
+			if done.State != "succeeded" {
+				t.Fatalf("export failed: %+v", done)
+			}
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	r = h.do("GET", "/api/v1/exports/"+exp.ID+"/manifest", nil, nil)
+	raw, _ := io.ReadAll(r.Body)
+	r.Body.Close()
+	if !bytes.Contains(raw, []byte("NSL01")) {
+		t.Fatalf("manifest must use the participant code: %s", raw)
+	}
+	if bytes.Contains(raw, []byte("राम बहादुर")) || bytes.Contains(raw, []byte("participantName")) {
+		t.Fatalf("participant name leaked into the manifest")
+	}
+	// The export directory must not contain the name either.
+	root, _ := h.st.VolumeRoot(context.Background(), done.VolumeID)
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(done.RelPath)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = entries
+	for _, name := range []string{"manifest.csv", "manifest.xlsx", "manifest.json", "README.txt", "checksums.sha256"} {
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(done.RelPath), name))
+		if err != nil {
+			t.Fatalf("missing %s: %v (dir=%s rel=%s)", name, err, root, exp.RelPath)
+		}
+		if bytes.Contains(data, []byte("राम बहादुर")) {
+			t.Fatalf("participant name leaked into %s", name)
+		}
+	}
+}

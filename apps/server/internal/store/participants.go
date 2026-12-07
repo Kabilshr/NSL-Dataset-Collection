@@ -9,20 +9,84 @@ import (
 	"nslcollector/internal/ids"
 )
 
-func (s *Store) CreateParticipant(ctx context.Context, code string) (Participant, error) {
-	if code == "" {
-		code = "P-" + ids.New("x")[2:8]
-	}
-	p := Participant{ID: ids.New("par"), Code: code, CreatedAtMs: NowMs()}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO participants(id, code, created_at_ms) VALUES(?,?,?)`, p.ID, p.Code, p.CreatedAtMs)
+// GenerateParticipantCode returns the next sequential NSL code (NSL01, NSL02,
+// ..., NSL100). Previously assigned codes are never recycled, so gaps are
+// possible after abandoned reservations; that is accepted by policy.
+func GenerateParticipantCode(maxExisting int) string {
+	return fmt.Sprintf("NSL%02d", maxExisting+1)
+}
+
+func (s *Store) nextParticipantCode(ctx context.Context, tx *sql.Tx) (string, error) {
+	var maxExisting sql.NullInt64
+	err := tx.QueryRowContext(ctx,
+		`SELECT MAX(CAST(SUBSTR(code, 4) AS INTEGER)) FROM participants WHERE code GLOB 'NSL[0-9]*'`).Scan(&maxExisting)
 	if err != nil {
-		return p, fmt.Errorf("participant code %q already exists", code)
+		return "", err
+	}
+	return GenerateParticipantCode(int(maxExisting.Int64)), nil
+}
+
+// CreateParticipant generates a sequential NSL code (or uses an explicit code in
+// tests/tools), stores the optional local name, and reserves the ID durably.
+func (s *Store) CreateParticipant(ctx context.Context, code, name string) (Participant, error) {
+	p := Participant{ID: ids.New("par"), Code: code, Name: name, CreatedAtMs: NowMs()}
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		if code == "" {
+			generated, err := s.nextParticipantCode(ctx, tx)
+			if err != nil {
+				return err
+			}
+			p.Code = generated
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO participants(id, code, name, created_at_ms) VALUES(?,?,?,?)`,
+			p.ID, p.Code, p.Name, p.CreatedAtMs)
+		return err
+	})
+	if err != nil {
+		return p, fmt.Errorf("could not allocate participant: %w", err)
 	}
 	return p, nil
 }
 
+// ReserveParticipant creates (or replays) a participant reservation so the ID
+// shown to the administrator is stable across retries and restarts.
+func (s *Store) ReserveParticipant(ctx context.Context, clientRequestID string) (Participant, bool, error) {
+	var existing Participant
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, code, COALESCE(name,''), created_at_ms FROM participants WHERE client_request_id=?`,
+		clientRequestID).Scan(&existing.ID, &existing.Code, &existing.Name, &existing.CreatedAtMs)
+	if err == nil {
+		return existing, true, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return existing, false, err
+	}
+	p := Participant{ID: ids.New("par"), CreatedAtMs: NowMs()}
+	err = s.tx(ctx, func(tx *sql.Tx) error {
+		generated, err := s.nextParticipantCode(ctx, tx)
+		if err != nil {
+			return err
+		}
+		p.Code = generated
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO participants(id, code, name, created_at_ms, client_request_id) VALUES(?,?,?,?,?)`,
+			p.ID, p.Code, "", p.CreatedAtMs, clientRequestID)
+		return err
+	})
+	if err != nil {
+		return p, false, err
+	}
+	return p, false, nil
+}
+
+// SetParticipantName names a reserved participant without touching the code.
+func (s *Store) SetParticipantName(ctx context.Context, id, name string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE participants SET name=? WHERE id=?`, name, id)
+	return err
+}
+
 func (s *Store) ListParticipants(ctx context.Context) ([]Participant, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id, code, created_at_ms FROM participants ORDER BY created_at_ms`)
+	rows, err := s.db.QueryContext(ctx, `SELECT id, code, COALESCE(name,''), created_at_ms FROM participants ORDER BY created_at_ms`)
 	if err != nil {
 		return nil, err
 	}
@@ -30,7 +94,7 @@ func (s *Store) ListParticipants(ctx context.Context) ([]Participant, error) {
 	out := []Participant{}
 	for rows.Next() {
 		var p Participant
-		if err := rows.Scan(&p.ID, &p.Code, &p.CreatedAtMs); err != nil {
+		if err := rows.Scan(&p.ID, &p.Code, &p.Name, &p.CreatedAtMs); err != nil {
 			return nil, err
 		}
 		c, err := s.ActiveConsent(ctx, p.ID)
@@ -44,8 +108,8 @@ func (s *Store) ListParticipants(ctx context.Context) ([]Participant, error) {
 
 func (s *Store) GetParticipant(ctx context.Context, id string) (Participant, error) {
 	var p Participant
-	err := s.db.QueryRowContext(ctx, `SELECT id, code, created_at_ms FROM participants WHERE id=?`, id).
-		Scan(&p.ID, &p.Code, &p.CreatedAtMs)
+	err := s.db.QueryRowContext(ctx, `SELECT id, code, COALESCE(name,''), created_at_ms FROM participants WHERE id=?`, id).
+		Scan(&p.ID, &p.Code, &p.Name, &p.CreatedAtMs)
 	if err != nil {
 		return p, err
 	}

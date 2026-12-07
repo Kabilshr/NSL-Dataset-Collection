@@ -30,7 +30,7 @@ func newFixture(t *testing.T) fixture {
 	if _, err := st.EnsureDefaultVolume(ctx, dir); err != nil {
 		t.Fatal(err)
 	}
-	p, err := st.CreateParticipant(ctx, "P-UNIT")
+	p, err := st.CreateParticipant(ctx, "P-UNIT", "")
 	if err != nil {
 		t.Fatal(err)
 	}

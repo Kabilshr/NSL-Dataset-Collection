@@ -26,7 +26,7 @@ func Open(path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)"
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_pragma=synchronous(FULL)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -49,12 +49,41 @@ func Open(path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
+// migrations are additive and ordered; never rewrite or drop existing columns.
+var migrations = []struct {
+	version int
+	sql     string
+}{
+	{1, schemaSQL},
+	{2, `
+		ALTER TABLE participants ADD COLUMN name TEXT NOT NULL DEFAULT '';
+		ALTER TABLE participants ADD COLUMN client_request_id TEXT NOT NULL DEFAULT '';
+		ALTER TABLE sessions ADD COLUMN client_request_id TEXT NOT NULL DEFAULT '';
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_client_request ON participants(client_request_id) WHERE client_request_id <> '';
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_request ON sessions(client_request_id) WHERE client_request_id <> '';
+	`},
+}
+
 func (s *Store) migrate() error {
-	if _, err := s.db.Exec(schemaSQL); err != nil {
-		return fmt.Errorf("schema: %w", err)
+	if _, err := s.db.Exec(`CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at_ms INTEGER NOT NULL)`); err != nil {
+		return err
 	}
-	_, err := s.db.Exec(`INSERT OR IGNORE INTO schema_migrations(version, applied_at_ms) VALUES(1, ?)`, NowMs())
-	return err
+	var current int
+	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version),0) FROM schema_migrations`).Scan(&current); err != nil {
+		return err
+	}
+	for _, m := range migrations {
+		if m.version <= current {
+			continue
+		}
+		if _, err := s.db.Exec(m.sql); err != nil {
+			return fmt.Errorf("migration %d: %w", m.version, err)
+		}
+		if _, err := s.db.Exec(`INSERT INTO schema_migrations(version, applied_at_ms) VALUES(?, ?)`, m.version, NowMs()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {

@@ -20,7 +20,7 @@ func fixture(t *testing.T) (*store.Store, store.Session) {
 	if _, err := st.EnsureDefaultVolume(ctx, dir); err != nil {
 		t.Fatal(err)
 	}
-	p, err := st.CreateParticipant(ctx, "")
+	p, err := st.CreateParticipant(ctx, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +49,7 @@ func TestConsentRequiredForSession(t *testing.T) {
 	defer st.Close()
 	ctx := context.Background()
 	st.EnsureDefaultVolume(ctx, dir)
-	p, _ := st.CreateParticipant(ctx, "P-1")
+	p, _ := st.CreateParticipant(ctx, "P-1", "")
 	imp, _ := st.SaveVocabularyImport(ctx, "v.csv", "s", "csv", []store.VocabularyRow{{Ordinal: 1, SignID: "S1", LabelNe: "क"}})
 	if _, _, err := st.CreateSession(ctx, store.SessionCreateInput{ParticipantID: p.ID, VocabularyImportID: imp.ID}); err != store.ErrConsentRequired {
 		t.Fatalf("want consent required, got %v", err)
@@ -171,7 +171,7 @@ func TestCreateSessionHonorsSelectedOrdinals(t *testing.T) {
 	defer st.Close()
 	ctx := context.Background()
 	st.EnsureDefaultVolume(ctx, dir)
-	p, _ := st.CreateParticipant(ctx, "P-SEL")
+	p, _ := st.CreateParticipant(ctx, "P-SEL", "")
 	st.CreateConsent(ctx, p.ID, store.ConsentInput{Version: "v1", ScopeTraining: true, ScopeRetention: true})
 	imp, _ := st.SaveVocabularyImport(ctx, "v.csv", "s", "csv", []store.VocabularyRow{
 		{Ordinal: 1, SignID: "S1", LabelNe: "क"},

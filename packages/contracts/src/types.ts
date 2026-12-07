@@ -101,6 +101,7 @@ export interface Settings {
   retentionDays?: number;
   /** Shown to volunteers for data withdrawal requests; must be set by the team. */
   contactEmail?: string;
+  activeConfig?: CollectionConfig;
 }
 
 export interface Volume {
@@ -177,8 +178,15 @@ export interface ConsentInput {
 export interface Participant {
   id: string;
   code: string;
+  name?: string;
   createdAtMs: number;
   activeConsent?: Consent | null;
+}
+
+export interface CollectionConfig {
+  importId: string;
+  ordinals?: number[];
+  perLabelReps?: Record<string, number>;
 }
 
 export interface SessionProfile extends Partial<RecordingProfile> {}

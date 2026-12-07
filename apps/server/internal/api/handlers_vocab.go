@@ -104,15 +104,17 @@ func (s *Server) handleListParticipants(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleCreateParticipant(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Code string `json:"code"`
+		Name string `json:"name"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	p, err := s.App.Store.CreateParticipant(r.Context(), strings.TrimSpace(in.Code))
+	p, err := s.App.Store.CreateParticipant(r.Context(), strings.TrimSpace(in.Code), strings.TrimSpace(in.Name))
 	if err != nil {
 		writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
 		return
 	}
+	s.App.Bus.Publish("participants", map[string]any{"action": "created", "id": p.ID})
 	writeJSON(w, http.StatusCreated, p)
 }
 

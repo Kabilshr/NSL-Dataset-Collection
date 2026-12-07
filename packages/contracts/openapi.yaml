@@ -763,6 +763,104 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
 
+  /api/v1/collection/config:
+    get:
+      tags: [settings]
+      operationId: getCollectionConfig
+      responses:
+        "200":
+          description: active collection configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  configured: { type: boolean }
+                  config: { $ref: "#/components/schemas/CollectionConfig" }
+    put:
+      tags: [settings]
+      operationId: putCollectionConfig
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/CollectionConfig" }
+      responses:
+        "200":
+          description: saved configuration
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  configured: { type: boolean }
+                  config: { $ref: "#/components/schemas/CollectionConfig" }
+  /api/v1/collection/reserve:
+    post:
+      tags: [sessions]
+      operationId: reserveParticipant
+      description: Allocates the next sequential NSL participant ID idempotently.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientRequestId]
+              properties:
+                clientRequestId: { type: string, minLength: 8 }
+      responses:
+        "201":
+          description: reserved participant
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Participant" }
+        "200":
+          description: replay of the same reservation
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Participant" }
+  /api/v1/collection/start:
+    post:
+      tags: [sessions]
+      operationId: startCollection
+      description: |
+        One-call session start: resolve or create the participant, record the
+        operator-attested external consent when none exists, snapshot the active
+        configuration, and create a draft session. Idempotent on clientRequestId.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [clientRequestId, permissions]
+              properties:
+                clientRequestId: { type: string, minLength: 8 }
+                participantId: { type: string, description: existing participant (returning volunteer) }
+                participantName: { type: string, maxLength: 120 }
+                permissions:
+                  type: object
+                  required: [version, scopeTraining]
+                  properties:
+                    version: { type: string }
+                    scopeTraining: { type: boolean }
+                    scopeRetention: { type: boolean }
+                    scopeSharing: { type: boolean }
+      responses:
+        "201":
+          description: draft session ready for the volunteer flow
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  session: { $ref: "#/components/schemas/SessionDetail" }
+                  participant: { $ref: "#/components/schemas/Participant" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
   /api/v1/stats:
     get:
       tags: [system]
@@ -944,8 +1042,20 @@ components:
       required: [id, code, createdAtMs]
       properties:
         id: { type: string }
-        code: { type: string }
+        code: { type: string, description: sequential NSL identifier written on the external consent form }
+        name: { type: string, description: local administrative name only; never exported }
         createdAtMs: { type: integer, format: int64 }
+    CollectionConfig:
+      type: object
+      required: [importId]
+      properties:
+        importId: { type: string }
+        ordinals:
+          type: array
+          items: { type: integer, minimum: 1 }
+        perLabelReps:
+          type: object
+          additionalProperties: { type: integer, minimum: 1, maximum: 20 }
         activeConsent:
           oneOf:
             - $ref: "#/components/schemas/Consent"

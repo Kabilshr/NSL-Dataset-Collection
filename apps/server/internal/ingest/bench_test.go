@@ -22,7 +22,7 @@ func BenchmarkWriteChunk(b *testing.B) {
 	defer st.Close()
 	ctx := context.Background()
 	st.EnsureDefaultVolume(ctx, dir)
-	p, _ := st.CreateParticipant(ctx, "P-BENCH")
+	p, _ := st.CreateParticipant(ctx, "P-BENCH", "")
 	st.CreateConsent(ctx, p.ID, store.ConsentInput{Version: "v1", ScopeTraining: true, ScopeRetention: true})
 	imp, _ := st.SaveVocabularyImport(ctx, "v.csv", "s", "csv", []store.VocabularyRow{{Ordinal: 1, SignID: "S1", LabelNe: "क"}})
 	d, _, _ := st.CreateSession(ctx, store.SessionCreateInput{ParticipantID: p.ID, VocabularyImportID: imp.ID})
