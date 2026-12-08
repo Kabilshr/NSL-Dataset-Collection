@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { NegativeClass, Sample, SampleDetail, SampleState, Session } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { useApp } from "../state/AppProvider";
@@ -21,13 +21,18 @@ export function ReviewScreen() {
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
 
+  const loadSampleRef = useRef<((id: string) => Promise<void>) | null>(null);
   const loadList = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       const response = await api.listSamples({ ...(sessionId ? { sessionId } : {}), ...(state ? { state } : {}), limit: 100 });
       setPage(response);
-      if (!selected || !response.samples.some((sample) => sample.id === selected.id)) setSelected(null);
+      if (!selected || !response.samples.some((sample) => sample.id === selected.id)) {
+      setSelected(null);
+      const first = response.samples[0];
+      if (first) void loadSampleRef.current?.(first.id);
+    }
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -44,7 +49,8 @@ export function ReviewScreen() {
 
 
   useEffect(() => {
-    setSessionId(reviewSessionId);
+    const hashSession = window.location.hash.match(/^#\/review\/(.+)$/)?.[1];
+    setSessionId(reviewSessionId || hashSession || "");
   }, [reviewSessionId]);
 
   const loadSample = useCallback(async (id: string) => {
@@ -84,6 +90,8 @@ export function ReviewScreen() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selectNeighbor]);
+
+  loadSampleRef.current = loadSample;
 
   return (
     <div className="stack">
@@ -184,7 +192,10 @@ function SampleEditor({ sample, onSaved }: { sample: SampleDetail; onSaved: (nex
   const [error, setError] = useState<string | null>(null);
 
   const sessionId = sample.sessionId;
-  const clipUrl = sample.clipPath ? api.sampleClipUrl(sample.id) : null;
+  const [showSource, setShowSource] = useState(false);
+  const [loop, setLoop] = useState(true);
+  const [clipReady, setClipReady] = useState(Boolean(sample.clipPath));
+  const [clipTick, setClipTick] = useState(0);
   const lowConfidence = sample.confidence !== undefined && sample.confidence < 0.4;
   const featuresMissing = !sample.featuresPath && sample.state === "proposed" && (sample.provenance?.algorithmVersion ?? "").length > 0;
 
@@ -218,11 +229,35 @@ function SampleEditor({ sample, onSaved }: { sample: SampleDetail; onSaved: (nex
           v{sample.version} · rep {sample.repetitionIndex} · {sample.signId}
         </span>
       </div>
-      {clipUrl ? (
-        <video className="video" controls preload="metadata" src={clipUrl} aria-label="Sample clip" />
-      ) : (
-        <video className="video" controls preload="metadata" src={api.sourceUrl(sessionId)} aria-label="Session source" />
-      )}
+      <div className="row space-between wrap">
+        <strong>
+          {showSource ? "Original recording" : `Trimmed clip · ${Math.round(((sample.endMs ?? 0) - (sample.startMs ?? 0)) / 1000)}s`}
+        </strong>
+        <div className="row">
+          <label className="row" style={{ gap: 6 }}>
+            <input type="checkbox" checked={loop} onChange={(event) => setLoop(event.target.checked)} /> Loop
+          </label>
+          <button type="button" className="button small" onClick={() => setShowSource((value) => !value)}>
+            {showSource ? "View trimmed clip" : "View original recording"}
+          </button>
+        </div>
+      </div>
+      <video
+        key={`${sample.id}:${sample.version}:${showSource ? "src" : "clip"}:${clipTick}`}
+        className="video"
+        controls
+        loop={!showSource && loop}
+        preload="metadata"
+        src={showSource ? api.sourceUrl(sessionId) : api.sampleClipUrl(sample.id)}
+        aria-label={showSource ? "Source recording" : "Trimmed sample clip"}
+        onCanPlay={() => setClipReady(true)}
+        onError={() => {
+          if (showSource) return;
+          // The server regenerates clips on demand; retry until it is ready.
+          setClipReady(false);
+          window.setTimeout(() => setClipTick((tick) => tick + 1), 1500);
+        }}
+      />
       <div className="row wrap">
         <label className="field" style={{ marginBottom: 0 }}>
           <span className="field-label">Start (ms)</span>

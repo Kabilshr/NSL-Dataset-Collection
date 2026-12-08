@@ -198,3 +198,35 @@ func TestDefaultSettingsUseTwoRepetitions(t *testing.T) {
 		t.Fatalf("default repetitions = %d, want 2", settings.TargetRepetitions)
 	}
 }
+
+func TestListSessionsCarriesMediaDuration(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{SessionID: sess.ID, Kind: "source", RelPath: "sessions/x/source/source.webm", Format: "webm", DurationMs: ptrInt64(66023)}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.ListSessions(ctx, "", 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 || list[0].DurationMs == nil || *list[0].DurationMs != 66023 {
+		t.Fatalf("list must expose media duration, got %+v", list)
+	}
+}
+
+func TestErrorEventsDoNotCreateSamples(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	label, rep := 1, 1
+	// Volunteer rejection marker: must not create a positive sample.
+	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "r1", Type: "error", LabelOrdinal: &label, RepetitionIndex: &rep, ClientWallMs: 1}
+	if _, _, err := st.AppendEvent(ctx, ev); err != nil {
+		t.Fatal(err)
+	}
+	_, total, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
+	if total != 0 {
+		t.Fatalf("rejected attempt created %d samples", total)
+	}
+}
+
+func ptrInt64(v int64) *int64 { return &v }

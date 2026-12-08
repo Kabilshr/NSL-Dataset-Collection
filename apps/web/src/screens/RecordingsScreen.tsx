@@ -55,7 +55,7 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
                   <td>
                     <span className="mono">{session.participantCode ?? session.participantId.slice(0, 8)}</span>
                   </td>
-                  <td>{session.state}</td>
+                  <td>{session.state === "completed" ? "Completed" : session.state === "failed" ? "Capture failed" : session.state}</td>
                   <td>{session.startedAtMs ? formatDateTime(session.startedAtMs) : "—"}</td>
                   <td className="row space-between">
                     <button type="button" className="button small primary" onClick={() => onOpenVolunteer(session.id)}>
@@ -95,7 +95,7 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
                   <td>
                     <span className="mono">{session.participantCode ?? session.participantId.slice(0, 8)}</span>
                   </td>
-                  <td>{session.state}</td>
+                  <td>{session.state === "completed" ? "Completed" : session.state === "failed" ? "Capture failed" : session.state}</td>
                   <td>{session.startedAtMs ? formatDateTime(session.startedAtMs) : "—"}</td>
                   <td>{session.durationMs ? formatDuration(session.durationMs) : "—"}</td>
                   <td className="row space-between">
@@ -119,6 +119,7 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
                         className="button small"
                         onClick={() => {
                           setReviewSessionId(session.id);
+                          window.location.hash = `#/review/${session.id}`;
                           setView("review");
                         }}
                       >

@@ -139,21 +139,29 @@ var (
 func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	var v Session
 	var profileJSON string
-	var started, ended sql.NullInt64
+	var started, ended, mediaDur sql.NullInt64
 	err := sc.Scan(&v.ID, &v.ParticipantID, &v.ParticipantCode, &v.VocabularyImportID, &v.VolumeID,
-		&v.State, &v.TargetRepetitions, &v.CreatedAtMs, &started, &ended, &v.LastSeq, &v.LastEventSeq, &profileJSON, &v.Notes, &v.FailureReason, &v.IngestTokenHash)
+		&v.State, &v.TargetRepetitions, &v.CreatedAtMs, &started, &ended, &v.LastSeq, &v.LastEventSeq, &profileJSON, &v.Notes, &v.FailureReason, &v.IngestTokenHash, &mediaDur)
 	if err != nil {
 		return v, err
 	}
 	v.StartedAtMs = toNullInt64(started)
 	v.EndedAtMs = toNullInt64(ended)
+	if mediaDur.Valid {
+		// Verified/estimated media duration; wall-clock spans are only a fallback.
+		v.DurationMs = toNullInt64(mediaDur)
+	} else if started.Valid && ended.Valid && ended.Int64 >= started.Int64 {
+		ms := ended.Int64 - started.Int64
+		v.DurationMs = &ms
+	}
 	_ = json.Unmarshal([]byte(profileJSON), &v.Profile)
 	return v, nil
 }
 
 const sessionSelect = `SELECT s.id, s.participant_id, p.code, s.vocabulary_import_id, s.volume_id,
 	s.state, s.target_repetitions, s.created_at_ms, s.started_at_ms, s.ended_at_ms,
-	s.last_seq, s.last_event_seq, s.profile_json, s.notes, s.failure_reason, s.ingest_token_hash
+	s.last_seq, s.last_event_seq, s.profile_json, s.notes, s.failure_reason, s.ingest_token_hash,
+	(SELECT ma.duration_ms FROM media_assets ma WHERE ma.session_id=s.id AND ma.kind='source' ORDER BY ma.created_at_ms DESC LIMIT 1)
 	FROM sessions s JOIN participants p ON p.id = s.participant_id`
 
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {

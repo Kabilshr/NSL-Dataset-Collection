@@ -51,16 +51,19 @@ export function RecordingView({ controller }: { controller: VolunteerController 
       if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
       const key = event.key.toLowerCase();
       if (presentationLabel) {
-        if (key === "enter" || key === "n") {
+        if (key === " " || key === "enter") {
           event.preventDefault();
           controller.dismissPresentation();
         }
         return;
       }
-      if (key === "n") {
+      if (key === " ") {
         event.preventDefault();
         controller.completeRepetition();
-      } else if (key === "p" || key === " ") {
+      } else if (key === "b") {
+        event.preventDefault();
+        controller.tryAgain();
+      } else if (key === "v" || key === "p") {
         event.preventDefault();
         void controller.togglePause();
       } else if (key === "e") {
@@ -82,6 +85,26 @@ export function RecordingView({ controller }: { controller: VolunteerController 
       <div className="volunteer-stage">
         <video ref={videoRef} className="mirrored" muted playsInline autoPlay aria-label="Recording camera" />
 
+        {currentLabel && !presentationLabel ? (
+          <div className="rep-banner" role="status">
+            <span className="rep-instruction" lang="ne">
+              {controller.lastAttemptRejected
+                ? "अघिल्लो प्रयास अस्वीकृत — फेरि उही संकेत गर्नुहोस्"
+                : position.repetitionIndex === 0
+                  ? "पहिलो पटक संकेत गर्नुहोस्"
+                  : "फेरि उही संकेत गर्नुहोस्"}
+            </span>
+            <span className="rep-word" lang="ne">{currentLabel.labelNe}</span>
+            <span className="quality-en">{currentLabel.labelEn || currentLabel.signId}</span>
+            <span className="rep-count">
+              {position.repetitionIndex + 1} / {target}
+            </span>
+            {controller.lastAttemptRejected ? (
+              <span className="rep-rejected" lang="ne">अघिल्लो प्रयास सुरक्षित राखियो, तालिममा प्रयोग हुँदैन</span>
+            ) : null}
+          </div>
+        ) : null}
+
         <div className="volunteer-topbar">
           <div className="overlay-card overlay-label" aria-live="polite">
             {currentLabel ? (
@@ -98,11 +121,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
                 सम्पन्न — समाप्त गर्नुहोस्
               </span>
             )}
-            {currentLabel && position.repetitionIndex === 0 ? (
-              <span className="overlay-en" lang="ne">पहिलो पटक संकेत गर्नुहोस्</span>
-            ) : currentLabel ? (
-              <span className="overlay-en" lang="ne">फेरि उही संकेत गर्नुहोस्</span>
-            ) : null}
+
           </div>
           <div className="overlay-card overlay-meta">
             <span className="rec-dot">{paused ? "रोकिएको · Paused" : "रेकर्डिङ · Recording"}</span>
@@ -229,7 +248,16 @@ export function RecordingView({ controller }: { controller: VolunteerController 
           onClick={controller.completeRepetition}
           disabled={!currentLabel || !recording || Boolean(presentationLabel) || controller.finishing}
         >
-          अर्को / Next <kbd>N</kbd>
+          अर्को / Next <kbd>Space</kbd>
+        </button>
+        <button
+          type="button"
+          className="button"
+          onClick={controller.tryAgain}
+          disabled={!currentLabel || !recording || Boolean(presentationLabel) || controller.finishing}
+          title="B"
+        >
+          फेरि प्रयास / Try Again <kbd>B</kbd>
         </button>
         <button
           type="button"
@@ -237,7 +265,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
           onClick={() => void controller.togglePause()}
           disabled={controller.finishing || (!recording && !paused)}
         >
-          {pauseLabel} <kbd>P</kbd>
+          {pauseLabel} <kbd>V</kbd>
         </button>
         <button
           type="button"

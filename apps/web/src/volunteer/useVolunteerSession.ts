@@ -37,6 +37,10 @@ export interface VolunteerController {
   dismissPresentation(): void;
   /** Advance to the next repetition (Next button). */
   completeRepetition(): void;
+  /** Reject the current attempt and retry the same sign/repetition. */
+  tryAgain(): void;
+  attemptNumber: number;
+  lastAttemptRejected: boolean;
   togglePause(): Promise<void>;
   requestFinish(): void;
   confirmFinish(): Promise<void>;
@@ -56,6 +60,8 @@ export function useVolunteerSession(sessionId: string, onSummary: () => void): V
   const [restCue, setRestCue] = useState(false);
   const [recordedMs, setRecordedMs] = useState(0);
   const [samplesRecorded, setSamplesRecorded] = useState(0);
+  const [attemptNumber, setAttemptNumber] = useState(1);
+  const [lastAttemptRejected, setLastAttemptRejected] = useState(false);
   const [snapshot, setSnapshot] = useState<RecordingSnapshot | null>(null);
   const [finishRequested, setFinishRequested] = useState(false);
   const [finishing, setFinishing] = useState(false);
@@ -189,6 +195,27 @@ export function useVolunteerSession(sessionId: string, onSummary: () => void): V
     if (label) engineRef.current?.recordEvent("label_dismissed", { labelOrdinal: label.ordinal });
   }, [presentationLabel]);
 
+  const tryAgain = useCallback(() => {
+    const engine = engineRef.current;
+    if (!engine || nextLockRef.current) return;
+    if (engine.snapshot().state !== "recording") return;
+    const label = labels[position.labelIndex];
+    if (!label) return;
+    // Durable rejection marker: no sample is created, the counter does not
+    // advance, and post-processing is told this interval is not training data.
+    engine.recordEvent("error", {
+      labelOrdinal: label.ordinal,
+      repetitionIndex: position.repetitionIndex + 1,
+      payload: {
+        reason: "volunteer_retry",
+        attempt: attemptNumber,
+        targetRepetitions: Math.max(1, label.repetitions),
+      },
+    });
+    setAttemptNumber((n) => n + 1);
+    setLastAttemptRejected(true);
+  }, [attemptNumber, labels, position.labelIndex, position.repetitionIndex]);
+
   const completeRepetition = useCallback(() => {
     const engine = engineRef.current;
     if (!engine || nextLockRef.current) return;
@@ -204,9 +231,11 @@ export function useVolunteerSession(sessionId: string, onSummary: () => void): V
     engine.recordEvent("repetition_done", {
       labelOrdinal: label.ordinal,
       repetitionIndex: position.repetitionIndex + 1,
-      payload: { repetitions: target },
+      payload: { repetitions: target, attempt: attemptNumber }, 
     });
     setSamplesRecorded((count) => count + 1);
+    setLastAttemptRejected(false);
+    setAttemptNumber(1);
     const nextRep = position.repetitionIndex + 1;
     const advance = nextRep >= target;
     restTimerRef.current = window.setTimeout(() => {
@@ -289,6 +318,9 @@ export function useVolunteerSession(sessionId: string, onSummary: () => void): V
       position,
       currentLabel,
       presentationLabel,
+      tryAgain,
+      attemptNumber,
+      lastAttemptRejected,
       showPresentation: presentationLabel !== null,
       restCue,
       recordedMs,
@@ -312,7 +344,7 @@ export function useVolunteerSession(sessionId: string, onSummary: () => void): V
     phase, error, detail, position, currentLabel, presentationLabel, restCue, recordedMs,
     samplesRecorded, snapshot, beginRecording, dismissPresentation, completeRepetition,
     togglePause, requestFinish, confirmFinish, abortFinishConfirm, finishRequested, finishing,
-    retryUploads, resetToCamera,
+    retryUploads, resetToCamera, tryAgain, attemptNumber, lastAttemptRejected,
   ]);
 
   return controller;

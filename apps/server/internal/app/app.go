@@ -244,6 +244,11 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 		if err := a.Store.ApplyProposal(ctx, anchorSample[i], prop.StartMs, prop.EndMs, prop.Confidence, prop.UncertaintyMs, "", boundary.AlgorithmVer); err != nil {
 			return err
 		}
+		// Review must open trimmed clips, not the whole source. Queue clip cuts
+		// once per proposal; the review UI polls until the asset exists.
+		if _, err := a.Store.EnqueueJob(ctx, "export_sample_clip", "clip:"+anchorSample[i], map[string]any{"sampleId": anchorSample[i]}); err != nil {
+			return err
+		}
 	}
 	if len(frames) > 0 && len(negs) > 0 {
 		var existing int
