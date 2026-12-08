@@ -194,8 +194,50 @@ function SampleEditor({ sample, onSaved }: { sample: SampleDetail; onSaved: (nex
   const sessionId = sample.sessionId;
   const [showSource, setShowSource] = useState(false);
   const [loop, setLoop] = useState(true);
-  const [clipReady, setClipReady] = useState(Boolean(sample.clipPath));
-  const [clipTick, setClipTick] = useState(0);
+  const [clipState, setClipState] = useState<"preparing"|"ready"|"failed">("preparing");
+  const [clipObjectUrl, setClipObjectUrl] = useState<string | null>(null);
+  const [, setSourceUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (showSource) return () => undefined;
+    const controller = new AbortController();
+    let timer = 0;
+    let tries = 0;
+    let objectUrl: string | null = null;
+    setClipState("preparing");
+    setClipObjectUrl((old) => {
+      if (old) URL.revokeObjectURL(old);
+      return null;
+    });
+    const load = async () => {
+      try {
+        const response = await fetch(api.sampleClipUrl(sample.id), { signal: controller.signal });
+        if (response.status === 200) {
+          const blob = await response.blob();
+          objectUrl = URL.createObjectURL(blob);
+          setClipObjectUrl(objectUrl);
+          setClipState("ready");
+          return;
+        }
+        if (response.status === 202) {
+          tries += 1;
+          if (tries > 30) return setClipState("failed");
+          timer = window.setTimeout(load, Math.min(4000, 800 + tries * 300));
+          return;
+        }
+        setClipState("failed");
+      } catch {
+        if (!controller.signal.aborted) setClipState("failed");
+      }
+    };
+    void load();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
+    };
+  }, [sample.id, sample.version, showSource, api]);
+
   const lowConfidence = sample.confidence !== undefined && sample.confidence < 0.4;
   const featuresMissing = !sample.featuresPath && sample.state === "proposed" && (sample.provenance?.algorithmVersion ?? "").length > 0;
 
@@ -242,22 +284,20 @@ function SampleEditor({ sample, onSaved }: { sample: SampleDetail; onSaved: (nex
           </button>
         </div>
       </div>
-      <video
-        key={`${sample.id}:${sample.version}:${showSource ? "src" : "clip"}:${clipTick}`}
-        className="video"
-        controls
-        loop={!showSource && loop}
-        preload="metadata"
-        src={showSource ? api.sourceUrl(sessionId) : api.sampleClipUrl(sample.id)}
-        aria-label={showSource ? "Source recording" : "Trimmed sample clip"}
-        onCanPlay={() => setClipReady(true)}
-        onError={() => {
-          if (showSource) return;
-          // The server regenerates clips on demand; retry until it is ready.
-          setClipReady(false);
-          window.setTimeout(() => setClipTick((tick) => tick + 1), 1500);
-        }}
-      />
+      {showSource ? (
+        <video className="video" controls preload="metadata" src={api.sourceUrl(sessionId)} aria-label="Source recording" />
+      ) : clipState === "ready" && clipObjectUrl ? (
+        <video className="video" controls loop={loop} preload="metadata" src={clipObjectUrl} aria-label="Trimmed sample clip" />
+      ) : clipState === "failed" ? (
+        <div className="banner banner-error" role="alert">
+          <span>Clip generation failed for this version.</span>
+          <button type="button" className="button small" onClick={() => setClipState("preparing")}>
+            Retry
+          </button>
+        </div>
+      ) : (
+        <p className="empty">Preparing clip…</p>
+      )}
       <div className="row wrap">
         <label className="field" style={{ marginBottom: 0 }}>
           <span className="field-label">Start (ms)</span>
