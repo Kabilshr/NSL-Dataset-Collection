@@ -391,6 +391,11 @@ func placeholders(n int) string {
 // repetition ends at its Next anchor and starts at the previous event boundary.
 // It is idempotent and never touches the source recording.
 func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, error) {
+	// Legacy negative candidates without a positive label are review-only and
+	// must not silently become training data.
+	_, _ = s.db.ExecContext(ctx,
+		`UPDATE samples SET state='invalid', note='legacy negative candidate without timeline anchor'
+		 WHERE session_id=? AND label_ordinal=0 AND anchor_event_id='' AND state NOT IN ('invalid','skipped')`, sessionID)
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, anchor_event_id FROM samples WHERE session_id=? AND label_ordinal>0 AND anchor_event_id<>''`, sessionID)
 	if err != nil {
@@ -412,10 +417,18 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
 		sessionID).Scan(&sourceMs)
 	repaired := 0
+	exclude := func(sampleID, reason string) {
+		_, _ = s.db.ExecContext(ctx,
+			`UPDATE samples SET state='invalid', note=?, version=version+1, updated_at_ms=? WHERE id=?`,
+			reason, NowMs(), sampleID)
+		_, _ = s.db.ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, sampleID)
+		repaired++
+	}
 	for _, p := range pairs {
 		var anchorMs, prevMs int64
 		if err := s.db.QueryRowContext(ctx,
 			`SELECT COALESCE(client_media_ms,0) FROM events WHERE id=?`, p.anchor).Scan(&anchorMs); err != nil || anchorMs <= 0 {
+			exclude(p.id, "legacy record without a trustworthy timeline anchor")
 			continue
 		}
 		_ = s.db.QueryRowContext(ctx,
@@ -423,10 +436,15 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 			 WHERE session_id=? AND client_media_ms IS NOT NULL AND client_media_ms < ?
 			   AND type IN ('next','repetition_done','error','label_dismissed')`,
 			sessionID, anchorMs).Scan(&prevMs)
+		if sourceMs > 0 && prevMs > sourceMs {
+			exclude(p.id, "timeline continues past the captured media; footage does not exist for this repetition")
+			continue
+		}
 		if sourceMs > 0 && anchorMs > sourceMs {
 			anchorMs = sourceMs
 		}
 		if prevMs >= anchorMs || anchorMs-prevMs < 200 {
+			exclude(p.id, "timeline interval is empty or inverted")
 			continue
 		}
 		res, err := s.db.ExecContext(ctx,

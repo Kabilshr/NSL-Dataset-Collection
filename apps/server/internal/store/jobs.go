@@ -23,7 +23,10 @@ func (s *Store) EnqueueJob(ctx context.Context, kind, uniqueKey string, payload 
 	j := Job{ID: ids.New("job"), Kind: kind, PayloadJSON: raw, UniqueKey: uniqueKey, State: "queued", MaxAttempts: 3, RunAfterMs: now, CreatedAtMs: now, UpdatedAtMs: now}
 	_, err := s.db.ExecContext(ctx,
 		`INSERT INTO jobs(id, kind, payload_json, unique_key, state, attempts, max_attempts, run_after_ms, created_at_ms, updated_at_ms)
-		 VALUES(?,?,?,?,'queued',0,3,?,?,?) ON CONFLICT(unique_key) DO NOTHING`,
+		 VALUES(?,?,?,?,'queued',0,3,?,?,?)
+		 ON CONFLICT(unique_key) DO UPDATE SET state='queued', attempts=0, run_after_ms=excluded.run_after_ms,
+		   last_error='', lease_owner='', lease_expires_at_ms=0, updated_at_ms=excluded.updated_at_ms
+		 WHERE jobs.state IN ('failed','cancelled')`,
 		j.ID, j.Kind, j.PayloadJSON, j.UniqueKey, j.RunAfterMs, j.CreatedAtMs, j.UpdatedAtMs)
 	if err != nil {
 		return j, err

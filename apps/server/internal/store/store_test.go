@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"testing"
 
@@ -230,3 +231,34 @@ func TestErrorEventsDoNotCreateSamples(t *testing.T) {
 }
 
 func ptrInt64(v int64) *int64 { return &v }
+
+func TestRepairUsesRejectedAttemptAsBoundary(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	mk := func(seq int, typ string, label, rep int, media int64) {
+		l, r, m := label, rep, media
+		ev := store.Event{SessionID: sess.ID, Seq: seq, ClientEventID: fmt.Sprintf("e%d", seq), Type: typ, ClientWallMs: 1}
+		if label > 0 {
+			ev.LabelOrdinal = &l
+			ev.ClientMediaMs = &m
+		}
+		if rep > 0 {
+			ev.RepetitionIndex = &r
+		}
+		if _, _, err := st.AppendEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mk(1, "label_dismissed", 1, 0, 2000)
+	mk(2, "error", 1, 1, 6000) // volunteer rejected an attempt; no sample yet
+	mk(3, "next", 1, 1, 9000)
+	if _, err := st.RepairBoundaries(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
+	for _, s := range samples {
+		if s.RepetitionIndex == 1 && s.StartMs != nil && *s.StartMs < 6000 {
+			t.Fatalf("accepted interval must start at the rejection boundary, got %d", *s.StartMs)
+		}
+	}
+}

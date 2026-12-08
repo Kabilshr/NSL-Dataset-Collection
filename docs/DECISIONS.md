@@ -120,3 +120,15 @@ ID. Starting a session records the operator attestation for training+retention w
 `scopeSharing=false`; publication eligibility is never inferred in the app and must
 be established separately before any public dataset export. Historical consent rows
 are untouched. This keeps the flow name → ID → Start with no in-app consent form.
+
+## Dataset reconciliation (2026-12-08, P0 closure)
+
+- EnqueueJob now requeues failed/cancelled jobs on conflict; version-aware clip keys
+  no longer prevent retrying a failed generation for the same annotation version.
+- RepairBoundaries reconciles every sample against authoritative timeline events:
+  it excludes (state invalid + documented note) records without anchors, legacy
+  negative candidates without anchors, intervals past the captured media, and
+  empty/inverted intervals. It never deletes original footage and leaves manual
+  annotations untouched.
+- NSL02's later timeline (up to 57.0 s) exceeds its 25.76 s capture; those 8 records
+  are excluded as unrecoverable, not fabricated. Valid samples: 23/23 verified.
