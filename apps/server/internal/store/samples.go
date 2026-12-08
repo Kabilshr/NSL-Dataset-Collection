@@ -386,3 +386,55 @@ func placeholders(n int) string {
 	}
 	return strings.Join(parts, ",")
 }
+
+// RepairBoundaries recomputes intervals from the timeline: each accepted
+// repetition ends at its Next anchor and starts at the previous event boundary.
+// It is idempotent and never touches the source recording.
+func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, anchor_event_id FROM samples WHERE session_id=? AND label_ordinal>0 AND anchor_event_id<>''`, sessionID)
+	if err != nil {
+		return 0, err
+	}
+	type pair struct{ id, anchor string }
+	var pairs []pair
+	for rows.Next() {
+		var p pair
+		if err := rows.Scan(&p.id, &p.anchor); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		pairs = append(pairs, p)
+	}
+	rows.Close()
+	repaired := 0
+	for _, p := range pairs {
+		var anchorMs, prevMs int64
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT COALESCE(client_media_ms,0) FROM events WHERE id=?`, p.anchor).Scan(&anchorMs); err != nil || anchorMs <= 0 {
+			continue
+		}
+		_ = s.db.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(client_media_ms),0) FROM events
+			 WHERE session_id=? AND client_media_ms IS NOT NULL AND client_media_ms < ?
+			   AND type IN ('next','repetition_done','error','label_dismissed')`,
+			sessionID, anchorMs).Scan(&prevMs)
+		if prevMs <= 0 || anchorMs-prevMs < 200 {
+			continue
+		}
+		res, err := s.db.ExecContext(ctx,
+			`UPDATE samples SET start_ms=?, end_ms=?, start_source='event_anchor', end_source='event_anchor',
+			 state=CASE WHEN state='pending' THEN 'proposed' ELSE 'proposed' END, version=version+1, updated_at_ms=?
+			 WHERE id=?`,
+			prevMs, anchorMs, NowMs(), p.id)
+		if err != nil {
+			return repaired, err
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			repaired++
+			_, _ = s.db.ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, p.id)
+		}
+	}
+	s.Audit(ctx, "samples.repair_boundaries", "session", sessionID, map[string]any{"repaired": repaired})
+	return repaired, nil
+}

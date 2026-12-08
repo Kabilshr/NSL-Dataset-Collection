@@ -40,6 +40,10 @@ type rawFrame struct {
 type Anchor struct {
 	TMs  int64
 	Type string
+	// StartMs bounds the search: the previous timeline event (previous Next,
+	// rejection or dismissal). Without it, continuous activity makes the
+	// motion-onset scan run back to the start of the recording.
+	StartMs int64
 }
 
 type Proposal struct {
@@ -255,6 +259,9 @@ func Propose(frames []Frame, anchors []Anchor, durationMs int64) ([]Proposal, []
 					break
 				}
 			}
+		}
+		if a.StartMs > 0 && (start < a.StartMs || start < 0) {
+			start = a.StartMs
 		}
 		if start < 0 || start > end-MinSignMs+stepMs {
 			start = end - 2500

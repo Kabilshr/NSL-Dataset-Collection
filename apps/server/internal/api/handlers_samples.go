@@ -196,3 +196,25 @@ func (s *Server) handleExportManifest(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, m)
 }
+
+func (s *Server) handleRepairBoundaries(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id := pathID(r, "sessionId")
+	n, err := s.App.Store.RepairBoundaries(ctx, id)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	list, _, err := s.App.Store.ListSamples(ctx, id, "proposed", "", 500, 0)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	for _, sample := range list {
+		if _, err := s.App.Store.EnqueueJob(ctx, "export_sample_clip", "clip:"+sample.ID, map[string]any{"sampleId": sample.ID}); err != nil {
+			mapStoreError(w, err)
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repaired": n, "queuedClips": len(list)})
+}

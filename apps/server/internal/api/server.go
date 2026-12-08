@@ -106,6 +106,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/finish", s.handleFinishSession)
 	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/recover", s.handleRecoverSession)
 	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/reprocess", s.handleReprocessSession)
+	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/repair-boundaries", s.handleRepairBoundaries)
 	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/chunks", s.handleUploadChunk)
 	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/events", s.handleRecordEvent)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/timeline", s.handleTimeline)

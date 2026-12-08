@@ -155,3 +155,23 @@ func TestTwoSignsProduceDistinctWindows(t *testing.T) {
 		t.Fatalf("second window did not follow its own motion onset: %+v", props[1])
 	}
 }
+
+func TestAnchorStartHintPreventsCumulativeWindows(t *testing.T) {
+	// Continuous activity across the whole session must not make the start
+	// collapse to zero for later repetitions.
+	frames := mkFrames(300, 0, 30000, 100)
+	for i := range frames {
+		frames[i].Activity = 0.08
+	}
+	props, _ := Propose(frames, []Anchor{
+		{TMs: 8000, StartMs: 5000},
+		{TMs: 16000, StartMs: 8200},
+		{TMs: 24000, StartMs: 16200},
+	}, 30000)
+	if len(props) != 3 {
+		t.Fatalf("want 3")
+	}
+	if props[0].StartMs != 5000 || props[1].StartMs != 8200 || props[2].StartMs != 16200 {
+		t.Fatalf("later windows must start at their own hint: %+v", props)
+	}
+}

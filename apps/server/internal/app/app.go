@@ -208,12 +208,19 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 	}
 	anchors := []boundary.Anchor{}
 	anchorSample := []string{}
+	prevMs := int64(0)
 	for _, e := range events {
+		if e.Type == "error" && e.LabelOrdinal != nil && e.ClientMediaMs != nil {
+			// A rejected attempt is its own interval; the next accepted anchor
+			// must start after it, never at the beginning of the session.
+			prevMs = *e.ClientMediaMs
+		}
 		if (e.Type == "next" || e.Type == "repeat") && e.LabelOrdinal != nil && e.RepetitionIndex != nil && e.ClientMediaMs != nil {
 			key := fmt.Sprintf("%d:%d", *e.LabelOrdinal, *e.RepetitionIndex)
 			if s, ok := byKey[key]; ok {
-				anchors = append(anchors, boundary.Anchor{TMs: *e.ClientMediaMs, Type: e.Type})
+				anchors = append(anchors, boundary.Anchor{TMs: *e.ClientMediaMs, Type: e.Type, StartMs: prevMs})
 				anchorSample = append(anchorSample, s.ID)
+				prevMs = *e.ClientMediaMs
 			}
 		}
 	}
