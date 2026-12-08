@@ -1,5 +1,10 @@
 # Project state
 
+## Recording reliability (2026-12-08)
+NSL01 recovered from a false "failed": WebM duration probe fallback, media-derived durations,
+absolute worker paths, reprocess endpoint (+Retry processing) and truthful recording warnings.
+10/10 samples proposed for NSL01 at confidence 0.8.
+
 ## UI/UX redesign: COMPLETE (2026-12-07)
 Two experiences: a minimal administrator shell and a fullscreen bilingual volunteer camera flow
 (intro → camera check → focused sign presentation → recording → completion). Contract additions:

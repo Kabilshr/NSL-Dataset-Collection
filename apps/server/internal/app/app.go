@@ -133,6 +133,9 @@ func (a *App) concatFinalize(ctx context.Context, j store.Job) error {
 		_ = a.Store.FailSession(ctx, p.SessionID, "finalize failed: "+err.Error())
 		return jobs.Permanent(err)
 	}
+	if chunks[len(chunks)-1].ClientMediaMs > 0 {
+		_ = a.Store.SetAssetDuration(ctx, p.SessionID, "source", chunks[len(chunks)-1].ClientMediaMs+1000)
+	}
 	_ = a.Store.DeleteAssets(ctx, p.SessionID, "source")
 	if err := a.Store.InsertAsset(ctx, store.MediaAsset{
 		SessionID: p.SessionID, Kind: "source", RelPath: outRel, Bytes: bytes, SHA256: sum, Format: "webm",

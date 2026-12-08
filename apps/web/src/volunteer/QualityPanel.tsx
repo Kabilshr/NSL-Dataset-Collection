@@ -209,13 +209,11 @@ export function QualityChecklist({
 
 /** Compact warning-only line used while recording (not the full checklist). */
 export function QualityWarningLine({ snapshot }: { snapshot: QualitySnapshot }) {
+  // During recording, brief hand loss, one-handed signs and reaching for Next
+  // are expected. Only sustained tracking loss is actionable here; framing is
+  // verified once during camera preparation.
   if (snapshot.status === "running" && snapshot.warning === "framing") {
-    return (
-      <div className="quality-card quality-bad" role="alert">
-        <span lang="ne">अनुहार र हात फ्रेमभित्र देखिनुहोस्</span>
-        <span className="quality-en">Keep your face and hands inside the frame</span>
-      </div>
-    );
+    return null;
   }
   if (snapshot.status === "running" && snapshot.warning === "tracking") {
     return (

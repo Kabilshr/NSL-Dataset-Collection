@@ -97,8 +97,22 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
                   </td>
                   <td>{session.state}</td>
                   <td>{session.startedAtMs ? formatDateTime(session.startedAtMs) : "—"}</td>
-                  <td>{session.startedAtMs && session.endedAtMs ? formatDuration(session.endedAtMs - session.startedAtMs) : "—"}</td>
+                  <td>{session.durationMs ? formatDuration(session.durationMs) : "—"}</td>
                   <td className="row space-between">
+                    {session.state === "failed" ? (
+                      <span className="hint" title={session.failureReason ?? ""}>
+                        {session.failureReason ? `${session.failureReason.split(":")[0]}` : "capture failed"}
+                      </span>
+                    ) : null}
+                    {session.state === "failed" ? (
+                      <button
+                        type="button"
+                        className="button small"
+                        onClick={() => void api.reprocessSession(session.id).then(() => refreshSessions()).catch((error) => notify(errorMessage(error), "error"))}
+                      >
+                        Retry processing
+                      </button>
+                    ) : null}
                     {["completed", "failed", "finalizing"].includes(session.state) ? (
                       <button
                         type="button"

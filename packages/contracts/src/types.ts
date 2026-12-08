@@ -217,6 +217,7 @@ export interface Session {
   durationMs?: number;
   profile?: SessionProfile;
   notes?: string;
+  failureReason?: string;
 }
 
 export interface SessionDetail extends Session {

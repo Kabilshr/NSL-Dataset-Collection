@@ -154,7 +154,20 @@ func (t Tool) ProbeDurationMs(ctx context.Context, path string) (int64, error) {
 		}
 	}
 	if duration <= 0 {
-		return 0, fmt.Errorf("ffprobe reported no duration: %s", truncate(string(out), 400))
+		// MediaRecorder WebM fragments often carry no container duration; the
+		// source is still valid. Fall back to the last decoded packet PTS.
+		ctx2, cancel2 := context.WithTimeout(ctx, 120*time.Second)
+		defer cancel2()
+		cmd2 := exec.CommandContext(ctx2, t.FFprobe, "-v", "error", "-select_streams", "v:0",
+			"-show_entries", "packet=pts_time,duration_time", "-of", "csv=p=0", path)
+		pkts, err2 := cmd2.Output()
+		if err2 != nil {
+			return 0, fmt.Errorf("ffprobe reported no duration: %s", truncate(string(out), 300))
+		}
+		if ms := lastPacketEndMs(string(pkts)); ms > 0 {
+			return ms, nil
+		}
+		return 0, fmt.Errorf("ffprobe reported no duration and no packets: %s", truncate(string(out), 300))
 	}
 	return int64(duration * 1000), nil
 }
@@ -188,6 +201,32 @@ func (t Tool) Cut(ctx context.Context, src, out string, startMs, endMs int64) er
 		return err
 	}
 	return nil
+}
+
+// lastPacketEndMs parses "pts_time,duration_time" CSV rows (padded by -of csv
+// with side data columns) and returns the final packet end in milliseconds.
+func lastPacketEndMs(csv string) int64 {
+	var best float64
+	for _, line := range strings.Split(strings.TrimSpace(csv), "\n") {
+		parts := strings.Split(strings.TrimSpace(line), ",")
+		if len(parts) < 1 {
+			continue
+		}
+		pts, err := strconv.ParseFloat(strings.TrimSpace(parts[0]), 64)
+		if err != nil {
+			continue
+		}
+		dur := 0.0
+		if len(parts) > 1 {
+			if d, err := strconv.ParseFloat(strings.TrimSpace(parts[1]), 64); err == nil {
+				dur = d
+			}
+		}
+		if end := pts + dur; end > best {
+			best = end
+		}
+	}
+	return int64(best*1000 + 0.5)
 }
 
 func truncate(s string, n int) string {

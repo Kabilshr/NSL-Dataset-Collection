@@ -268,6 +268,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
       request<Session>(`/sessions/${encodeURIComponent(sessionId)}/resume`, { method: "POST" }),
     finishSession: (sessionId: string) =>
       request<Session>(`/sessions/${encodeURIComponent(sessionId)}/finish`, { method: "POST" }),
+    reprocessSession: (sessionId: string) =>
+      request<SessionDetail>(`/sessions/${encodeURIComponent(sessionId)}/reprocess`, { method: "POST" }),
     recoverSession: (sessionId: string) =>
       request<SessionDetail>(`/sessions/${encodeURIComponent(sessionId)}/recover`, { method: "POST" }),
 

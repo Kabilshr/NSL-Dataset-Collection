@@ -167,7 +167,8 @@ describe("quality checklist", () => {
         snapshot={{ status: "running", metrics: { faceVisible: true, handsVisible: 1, upperBodyVisible: true, trackingLostMs: 0, lastSampleAtMs: 1, samples: 5 }, warning: "framing" }}
       />,
     );
-    expect(html).toContain("अनुहार र हात फ्रेमभित्र देखिनुहोस्");
+    // Brief hand loss / one-handed signs must not produce a recording warning.
+    expect(html).toBe("");
     const quiet = renderToStaticMarkup(
       <QualityWarningLine
         snapshot={{ status: "running", metrics: { faceVisible: true, handsVisible: 2, upperBodyVisible: true, trackingLostMs: 0, lastSampleAtMs: 1, samples: 5 }, warning: "none" }}

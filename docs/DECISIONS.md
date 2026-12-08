@@ -95,3 +95,19 @@ Safari capture support, retention policy wording, target-device 30/60-minute ben
   from manifests, CSV/XLSX/JSON exports and file names; a regression test asserts
   the name never appears in any export artifact. Footage remains identifiable;
   IDs are pseudonymous, not anonymous.
+
+## Physical-test findings (2026-12-08)
+
+- MediaRecorder WebM has no container duration; ffprobe `format.duration` is empty.
+  Probe now falls back to the last packet PTS+duration (66.023 s verified on NSL01).
+  A "failed" state from a missing duration is a false negative: the footage decoded.
+- Displayed duration is media-derived (`media_assets.duration_ms`) and never
+  `ended-start` when media duration exists; that wall-clock span included 13 h of
+  idle time before a delayed finalize (NSL01's "13:02:49").
+- Worker paths must be absolute: the worker runs with cwd = script dir, so relative
+  Python paths fail to fork. NSL01's features were extracted after this fix.
+- Brief hand loss, one-handed signs and control reaching are normal during NSL
+  recording; recording-time quality warnings are limited to sustained tracking loss.
+- Repetition guidance is explicit: "पहिलो पटक संकेत गर्नुहोस्" (first time) then
+  "फेरि उही संकेत गर्नुहोस्" (repeat the same sign), with a prominent n/total counter.
+  The ambiguous "Relax" overlay was removed; rest guidance lives in the intro.

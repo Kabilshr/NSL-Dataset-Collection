@@ -145,6 +145,24 @@ func (s *Server) handleRecoverSession(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, detail)
 }
 
+func (s *Server) handleReprocessSession(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "sessionId")
+	if _, err := s.App.Store.ReprocessSession(r.Context(), id); err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	if _, err := s.App.Store.EnqueueJob(r.Context(), "probe_source", "probe-retry:"+id+":"+strconv.FormatInt(store.NowMs(), 10), map[string]any{"sessionId": id}); err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	detail, err := s.App.Store.SessionDetail(r.Context(), id)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, detail)
+}
+
 func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := pathID(r, "sessionId")

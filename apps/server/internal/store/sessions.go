@@ -224,7 +224,15 @@ func (s *Store) SessionDetail(ctx context.Context, id string) (SessionDetail, er
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM samples WHERE session_id=?`, id).Scan(&d.Counts.Samples)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM samples WHERE session_id=? AND state='reviewed'`, id).Scan(&d.Counts.Reviewed)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE session_id=?`, id).Scan(&d.Counts.Chunks)
-	if sess.EndedAtMs != nil && sess.StartedAtMs != nil {
+	// Duration is media-derived when known. Wall-clock spans include idle time
+	// before a delayed finalize (observed 13 h on a failed session), so they are
+	// only a fallback for sessions with no source asset.
+	var mediaMs sql.NullInt64
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
+		id).Scan(&mediaMs); err == nil && mediaMs.Valid {
+		d.DurationMs = toNullInt64(mediaMs)
+	} else if sess.EndedAtMs != nil && sess.StartedAtMs != nil {
 		ms := *sess.EndedAtMs - *sess.StartedAtMs
 		d.DurationMs = &ms
 	}
@@ -309,6 +317,29 @@ func (s *Store) SetSessionCompleted(ctx context.Context, id string, durationMs *
 	}
 	s.Audit(ctx, "session.completed", "session", id, nil)
 	return nil
+}
+
+// ReprocessSession re-queues probe/finalize for a failed session whose source
+// asset exists. Original media and annotations are untouched.
+func (s *Store) ReprocessSession(ctx context.Context, id string) (Session, error) {
+	var state string
+	if err := s.db.QueryRowContext(ctx, `SELECT state FROM sessions WHERE id=?`, id).Scan(&state); err != nil {
+		return Session{}, err
+	}
+	if state != "failed" {
+		return Session{}, ErrStateInvalid
+	}
+	var asset int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM media_assets WHERE session_id=? AND kind='source'`, id).Scan(&asset); err != nil {
+		return Session{}, err
+	}
+	if asset == 0 {
+		return Session{}, errors.New("no saved source footage to reprocess")
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE sessions SET state='finalizing', failure_reason='' WHERE id=?`, id); err != nil {
+		return Session{}, err
+	}
+	return s.GetSession(ctx, id)
 }
 
 func (s *Store) FailSession(ctx context.Context, id, reason string) error {

@@ -69,9 +69,9 @@ func main() {
 	writeDir := filepath.Dir(*dataDir)
 	_ = writeDir
 	visionClient := vision.Client{
-		Python:    resolveUp(envOr("NSL_WORKER_PYTHON", filepath.Join("workers", "vision", ".venv", "bin", "python"))),
-		Script:    resolveUp(envOr("NSL_WORKER_SCRIPT", filepath.Join("workers", "vision", "worker.py"))),
-		ModelsDir: resolveUp(envOr("NSL_WORKER_MODELS", filepath.Join("workers", "vision", "models"))),
+		Python:    mustAbs(resolveUp(envOr("NSL_WORKER_PYTHON", filepath.Join("workers", "vision", ".venv", "bin", "python")))),
+		Script:    mustAbs(resolveUp(envOr("NSL_WORKER_SCRIPT", filepath.Join("workers", "vision", "worker.py")))),
+		ModelsDir: mustAbs(resolveUp(envOr("NSL_WORKER_MODELS", filepath.Join("workers", "vision", "models")))),
 	}
 	if !visionClient.Available() {
 		log.Warn("vision worker not installed; boundary proposals will be anchor-only until setup")
@@ -165,6 +165,15 @@ func recoverInterrupted(ctx context.Context, st *store.Store, log *slog.Logger) 
 		}
 		log.Info("recovered session", "session", sess.ID, "removedChunks", removed, "gapAt", gapAt, "state", sess.State)
 	}
+}
+
+// mustAbs guarantees absolute worker paths; the worker runs with cmd.Dir set to
+// its script directory, so relative paths would resolve against the wrong base.
+func mustAbs(path string) string {
+	if a, err := filepath.Abs(path); err == nil {
+		return a
+	}
+	return path
 }
 
 // resolveUp makes a relative project path work from apps/server as well as the

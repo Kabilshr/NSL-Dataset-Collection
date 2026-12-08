@@ -90,7 +90,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
                   {currentLabel.labelNe}
                 </span>
                 <span className="overlay-en">
-                  {currentLabel.labelEn || currentLabel.signId} · दोहोरो {position.repetitionIndex + 1}/{target}
+                  {currentLabel.labelEn || currentLabel.signId} · {position.repetitionIndex + 1} / {target}
                 </span>
               </>
             ) : (
@@ -98,6 +98,11 @@ export function RecordingView({ controller }: { controller: VolunteerController 
                 सम्पन्न — समाप्त गर्नुहोस्
               </span>
             )}
+            {currentLabel && position.repetitionIndex === 0 ? (
+              <span className="overlay-en" lang="ne">पहिलो पटक संकेत गर्नुहोस्</span>
+            ) : currentLabel ? (
+              <span className="overlay-en" lang="ne">फेरि उही संकेत गर्नुहोस्</span>
+            ) : null}
           </div>
           <div className="overlay-card overlay-meta">
             <span className="rec-dot">{paused ? "रोकिएको · Paused" : "रेकर्डिङ · Recording"}</span>
@@ -128,11 +133,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
           </div>
         ) : null}
 
-        {restCue && !presentationLabel ? (
-          <div className="rest-cue" role="status" lang="ne">
-            आराम / Relax
-          </div>
-        ) : null}
+
 
         {presentationLabel ? (
           <div className="presentation-backdrop">
