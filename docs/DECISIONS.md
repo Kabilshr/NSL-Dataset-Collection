@@ -111,3 +111,12 @@ Safari capture support, retention policy wording, target-device 30/60-minute ben
 - Repetition guidance is explicit: "पहिलो पटक संकेत गर्नुहोस्" (first time) then
   "फेरि उही संकेत गर्नुहोस्" (repeat the same sign), with a prominent n/total counter.
   The ambiguous "Relax" overlay was removed; rest guidance lives in the intro.
+
+## Collect-page consent simplification (2026-12-08)
+
+The Collect form no longer shows consent/publication checkboxes. Formal consent and
+publication permission live only on the external form linked to the generated NSLxx
+ID. Starting a session records the operator attestation for training+retention with
+`scopeSharing=false`; publication eligibility is never inferred in the app and must
+be established separately before any public dataset export. Historical consent rows
+are untouched. This keeps the flow name → ID → Start with no in-app consent form.

@@ -26,7 +26,9 @@ describe("admin screens", () => {
     expect(html).toContain("Participant ID");
     expect(html).toContain("Copy");
     expect(html).toContain("Start session");
-    expect(html).toContain("External consent form signed");
+    // Consent lives on the external form; the Collect page has no consent checkboxes.
+    expect(html).not.toContain("External consent form signed");
+    expect(html).not.toContain("Publication in the research dataset");
     expect(html).not.toContain("Approved samples");
   });
 

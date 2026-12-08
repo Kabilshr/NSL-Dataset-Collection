@@ -42,8 +42,6 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
   const [participantId, setParticipantId] = useState<string | null>(null);
   const [participantCode, setParticipantCode] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
-  const [confirmConsent, setConfirmConsent] = useState(false);
-  const [publication, setPublication] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -105,10 +103,6 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
       setError("Enter the volunteer's name first.");
       return;
     }
-    if (!confirmConsent) {
-      setError("Confirm that the external consent form is signed before starting.");
-      return;
-    }
     if (typeof MediaRecorder === "undefined") {
       setError("This browser cannot record video. Use Chrome, Edge or Firefox on this computer.");
       return;
@@ -123,11 +117,14 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
         clientRequestId: requestIdRef.current,
         participantId: existing?.id,
         participantName: existing ? undefined : name.trim(),
+        // Consent is managed on the external form linked to this participant ID.
+        // Starting a session records the operator attestation for collection and
+        // retention only; publication is never inferred here.
         permissions: {
           version: "external-v1",
           scopeTraining: true,
           scopeRetention: true,
-          scopeSharing: publication,
+          scopeSharing: false,
         },
       });
       onOpenVolunteer(result.session.id);
@@ -155,8 +152,6 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
     setParticipantId(null);
     setParticipantCode(null);
     setCopied(false);
-    setConfirmConsent(false);
-    setPublication(false);
     setError(null);
     reservedRef.current = false;
   }
@@ -293,15 +288,6 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
               </button>
             </p>
           ) : null}
-
-          <label className="row" style={{ gap: 8 }}>
-            <input type="checkbox" checked={confirmConsent} onChange={(event) => setConfirmConsent(event.target.checked)} />
-            External consent form signed for this participant ID
-          </label>
-          <label className="row" style={{ gap: 8 }}>
-            <input type="checkbox" checked={publication} onChange={(event) => setPublication(event.target.checked)} />
-            Publication in the research dataset is permitted
-          </label>
 
           {error ? (
             <p role="alert" style={{ color: "var(--bad)" }}>

@@ -5,7 +5,7 @@
 1. Vocabulary: import a CSV/XLSX once and press "Use for collection".
 2. Settings: repetitions (default 2), camera profile, storage, contact email.
 3. Collect: type the volunteer's name — the backend reserves the next `NSLxx` ID;
-   write that ID on the external consent form, confirm the checkbox, Start session.
+   write that ID on the external consent form, then press Start session.
 4. The volunteer completes intro -> camera check -> signs; on completion choose
    "Next volunteer" and repeat from step 3.
 
