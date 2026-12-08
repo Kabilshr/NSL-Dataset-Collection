@@ -407,6 +407,10 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 		pairs = append(pairs, p)
 	}
 	rows.Close()
+	var sourceMs int64
+	_ = s.db.QueryRowContext(ctx,
+		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
+		sessionID).Scan(&sourceMs)
 	repaired := 0
 	for _, p := range pairs {
 		var anchorMs, prevMs int64
@@ -419,7 +423,10 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 			 WHERE session_id=? AND client_media_ms IS NOT NULL AND client_media_ms < ?
 			   AND type IN ('next','repetition_done','error','label_dismissed')`,
 			sessionID, anchorMs).Scan(&prevMs)
-		if prevMs <= 0 || anchorMs-prevMs < 200 {
+		if sourceMs > 0 && anchorMs > sourceMs {
+			anchorMs = sourceMs
+		}
+		if prevMs >= anchorMs || anchorMs-prevMs < 200 {
 			continue
 		}
 		res, err := s.db.ExecContext(ctx,

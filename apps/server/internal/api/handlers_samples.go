@@ -1,7 +1,10 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -76,6 +79,46 @@ func (s *Server) handleSampleVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"versions": vs})
 }
 
+// adoptClipIfValid registers an existing clip file when it matches the current
+// annotation version and decodes to the expected duration.
+func (s *Server) adoptClipIfValid(ctx context.Context, sample store.SampleDetail) (bool, error) {
+	if sample.StartMs == nil || sample.EndMs == nil {
+		return false, errors.New("no boundary")
+	}
+	root, err := s.App.Store.SessionVolumeRoot(ctx, sample.SessionID)
+	if err != nil {
+		return false, err
+	}
+	rel := fmt.Sprintf("sessions/%s/clips/%s-v%d.mp4", sample.SessionID, sample.ID, sample.Version)
+	abs, err := filepath.Join(root, filepath.FromSlash(rel)), error(nil)
+	if err != nil {
+		return false, err
+	}
+	info, err := os.Stat(abs)
+	if err != nil || info.Size() == 0 {
+		return false, errors.New("no clip file")
+	}
+	dur, err := s.App.Tools.ProbeDurationMs(ctx, abs)
+	if err != nil {
+		return false, err
+	}
+	want := *sample.EndMs - *sample.StartMs
+	if dur < want-750 || dur > want+750 {
+		return false, errors.New("duration mismatch")
+	}
+	_ = s.App.Store.DeleteAssets(ctx, sample.SessionID, "clip")
+	return true, s.App.Store.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sample.SessionID, SampleID: sample.ID, Kind: "clip", RelPath: rel,
+		Bytes: info.Size(), DurationMs: &dur, Format: "mp4",
+	})
+}
+
+// clipJobKey binds generation to the annotation version so a retry after a
+// trim always produces a fresh job instead of colliding with an older one.
+func clipJobKey(sampleID string, version int) string {
+	return fmt.Sprintf("clip:%s:v%d", sampleID, version)
+}
+
 func (s *Server) handleSampleClip(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sample, err := s.App.Store.GetSample(ctx, pathID(r, "sampleId"))
@@ -83,12 +126,29 @@ func (s *Server) handleSampleClip(w http.ResponseWriter, r *http.Request) {
 		mapStoreError(w, err)
 		return
 	}
+	key := clipJobKey(sample.ID, sample.Version)
+	expectedSuffix := fmt.Sprintf("-v%d.mp4", sample.Version)
 	asset, err := s.App.Store.Asset(ctx, sample.SessionID, "clip", sample.ID)
+	if err == nil && !strings.HasSuffix(asset.RelPath, expectedSuffix) {
+		// Stale asset from an older annotation version: never serve it.
+		err = fmt.Errorf("stale clip")
+	}
 	if err != nil {
-		// Generate on demand; the reviewer can retry the request shortly.
-		_, _ = s.App.Store.EnqueueJob(ctx, "export_sample_clip", "clip:"+sample.ID, map[string]any{"sampleId": sample.ID})
-		writeError(w, http.StatusNotFound, "not_found", "clip is being generated; retry shortly", nil)
+		// Self-healing: if a validated clip for this exact version already
+		// exists on disk (e.g. a job validated it but failed to register), adopt
+		// it instead of keeping the sample stuck in "preparing".
+		if adopted, aerr := s.adoptClipIfValid(ctx, sample); aerr == nil && adopted {
+			asset, err = s.App.Store.Asset(ctx, sample.SessionID, "clip", sample.ID)
+		}
+		if err != nil {
+		if _, qerr := s.App.Store.EnqueueJob(ctx, "export_sample_clip", key, map[string]any{"sampleId": sample.ID}); qerr != nil {
+			mapStoreError(w, qerr)
+			return
+		}
+		w.Header().Set("Retry-After", "2")
+		writeError(w, http.StatusAccepted, "state_invalid", "clip is being prepared for this annotation version", nil)
 		return
+		}
 	}
 	root, err := s.App.Store.SessionVolumeRoot(ctx, sample.SessionID)
 	if err != nil {
@@ -211,7 +271,7 @@ func (s *Server) handleRepairBoundaries(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	for _, sample := range list {
-		if _, err := s.App.Store.EnqueueJob(ctx, "export_sample_clip", "clip:"+sample.ID, map[string]any{"sampleId": sample.ID}); err != nil {
+		if _, err := s.App.Store.EnqueueJob(ctx, "export_sample_clip", clipJobKey(sample.ID, sample.Version), map[string]any{"sampleId": sample.ID}); err != nil {
 			mapStoreError(w, err)
 			return
 		}

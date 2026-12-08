@@ -253,7 +253,7 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 		}
 		// Review must open trimmed clips, not the whole source. Queue clip cuts
 		// once per proposal; the review UI polls until the asset exists.
-		if _, err := a.Store.EnqueueJob(ctx, "export_sample_clip", "clip:"+anchorSample[i], map[string]any{"sampleId": anchorSample[i]}); err != nil {
+		if _, err := a.Store.EnqueueJob(ctx, "export_sample_clip", fmt.Sprintf("clip:v%d", 2)+":"+anchorSample[i], map[string]any{"sampleId": anchorSample[i]}); err != nil {
 			return err
 		}
 	}
@@ -355,13 +355,37 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	}
 	root, _ := a.Store.SessionVolumeRoot(ctx, s.SessionID)
 	srcAbs, _ := a.abs(root, src.RelPath)
-	outRel := filepath.ToSlash(filepath.Join("sessions", s.SessionID, "clips", p.SampleID+".mp4"))
+	outRel := filepath.ToSlash(filepath.Join("sessions", s.SessionID, "clips", fmt.Sprintf("%s-v%d.mp4", p.SampleID, s.Version)))
 	outAbs, _ := a.abs(root, outRel)
 	if err := a.Tools.Cut(ctx, srcAbs, outAbs, *s.StartMs, *s.EndMs); err != nil {
 		return err
 	}
+	// Validate before registering: never expose a partial or wrong clip.
+	info, statErr := os.Stat(outAbs)
+	if statErr != nil || info.Size() == 0 {
+		return jobs.Permanent(errors.New("clip output missing or empty"))
+	}
+	dur, probeErr := a.Tools.ProbeDurationMs(ctx, outAbs)
+	if probeErr != nil {
+		_ = os.Remove(outAbs)
+		return jobs.Permanent(fmt.Errorf("clip is not decodable: %w", probeErr))
+	}
+	want := *s.EndMs - *s.StartMs
+	if dur < want-750 || dur > want+750 {
+		_ = os.Remove(outAbs)
+		return jobs.Permanent(fmt.Errorf("clip duration %dms does not match interval %dms", dur, want))
+	}
+	sum, hashErr := fileSHA256(outAbs)
+	if hashErr != nil {
+		return hashErr
+	}
+	_ = a.Store.DeleteAssets(ctx, s.SessionID, "clip")
+	if _, err := a.Store.DB().ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, p.SampleID); err != nil {
+		return err
+	}
 	return a.Store.InsertAsset(ctx, store.MediaAsset{
-		SessionID: s.SessionID, SampleID: p.SampleID, Kind: "clip", RelPath: outRel, Format: "mp4",
+		SessionID: s.SessionID, SampleID: p.SampleID, Kind: "clip", RelPath: outRel,
+		Bytes: info.Size(), SHA256: sum, DurationMs: &dur, Format: "mp4",
 	})
 }
 
