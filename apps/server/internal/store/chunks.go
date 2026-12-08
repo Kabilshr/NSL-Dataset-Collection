@@ -83,3 +83,10 @@ func (s *Store) RecoverChunks(ctx context.Context, sessionID string, exists func
 	s.Audit(ctx, "chunks.recover", "session", sessionID, map[string]any{"removed": n, "lastSeq": last, "gapAt": gapAt})
 	return int(n), gapAt, err
 }
+
+// MaxChunkMediaMs is the client's monotonic capture clock at the last chunk.
+func (s *Store) MaxChunkMediaMs(ctx context.Context, sessionID string) (int64, error) {
+	var v sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `SELECT MAX(client_media_ms) FROM chunks WHERE session_id=?`, sessionID).Scan(&v)
+	return v.Int64, err
+}

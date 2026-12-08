@@ -132,3 +132,15 @@ are untouched. This keeps the flow name → ID → Start with no in-app consent 
   annotations untouched.
 - NSL02's later timeline (up to 57.0 s) exceeds its 25.76 s capture; those 8 records
   are excluded as unrecoverable, not fabricated. Valid samples: 23/23 verified.
+
+## Pause/resume capture integrity (2026-12-09)
+
+NSL02 explained: 63 chunks with a client capture clock of 61.78 s but a decoded
+container of 25.76 s. Pause/resume restarted MediaRecorder for every segment;
+concatenated WebM fragments reset per-segment timestamps, so the container duration
+collapses to the last segment while events (correctly) follow the active capture
+clock. Fix: the engine now uses MediaRecorder.pause()/resume() when available,
+keeping one container; the segment fallback remains only for recorders without it.
+Safety net: probe compares decoded duration to the last chunk's capture clock and
+fails the session with an explicit "capture mismatch" reason if the media is more
+than 2 s shorter, so incomplete footage can never look like a completed session.

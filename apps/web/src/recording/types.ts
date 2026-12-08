@@ -22,6 +22,9 @@ export interface RecorderHandlers {
 export interface RecorderLike {
   start(timesliceMs: number): void;
   stop(): void;
+  /** Optional: keeps one continuous container across pauses. */
+  pause?(): void;
+  resume?(): void;
   readonly state: "inactive" | "recording" | "paused";
 }
 

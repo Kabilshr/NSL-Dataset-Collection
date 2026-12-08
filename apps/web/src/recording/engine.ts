@@ -183,12 +183,27 @@ export class RecordingEngine {
     this.emit();
   }
 
-  /** Pause stops the current recorder; resume starts a new segment. */
+  /**
+   * Pause keeps the SAME MediaRecorder when it supports pause(): restarting it
+   * would reset container timestamps, and concatenated segments make ffprobe
+   * report only the last segment's duration (observed: 25.8 s reported for
+   * 61.8 s of captured activity).
+   */
   pause(): void {
     if (this.state !== "recording" && this.state !== "backpressured") return;
     const mediaMs = this.mediaElapsedNow();
     this.desired = "paused";
-    if (this.state === "recording") this.stopSegment();
+    if (this.recorder && typeof this.recorder.pause === "function") {
+      try {
+        this.recorder.pause();
+        this.recordedMs += Math.max(0, this.clock.perfNow() - this.segmentEpoch);
+        this.segmentActive = false;
+      } catch {
+        this.stopSegment();
+      }
+    } else if (this.state === "recording") {
+      this.stopSegment();
+    }
     this.state = "paused";
     this.autoEvent("pause", { mediaMs });
     this.emit();
@@ -197,6 +212,19 @@ export class RecordingEngine {
   resume(): void {
     if (this.state !== "paused") return;
     this.desired = "recording";
+    if (this.recorder && typeof this.recorder.resume === "function") {
+      try {
+        this.recorder.resume();
+        this.segmentEpoch = this.clock.perfNow();
+        this.segmentActive = true;
+        this.state = "recording";
+        this.autoEvent("resume");
+        this.emit();
+        return;
+      } catch {
+        /* fall through to a new segment */
+      }
+    }
     this.autoEvent("resume");
     this.tryFlushPending();
     if (

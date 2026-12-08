@@ -176,6 +176,15 @@ func (a *App) probeSource(ctx context.Context, j store.Job) error {
 	if err := a.Store.SetAssetDuration(ctx, p.SessionID, "source", dur); err != nil {
 		return err
 	}
+	// Guard against silent capture loss: the client capture clock must agree with
+	// the decoded media. Pause/resume that restarted MediaRecorder produced a
+	// container much shorter than the counted activity (NSL02: 25.8 s vs 61.8 s).
+	if captureMs, cerr := a.Store.MaxChunkMediaMs(ctx, p.SessionID); cerr == nil && captureMs-dur > 2000 {
+		reason := fmt.Sprintf("captured media (%d ms) is much shorter than the recording clock (%d ms); the source is incomplete and no samples were approved", dur, captureMs)
+		_ = a.Store.FailSession(ctx, p.SessionID, reason)
+		a.Bus.Publish("session", map[string]any{"sessionId": p.SessionID, "stage": "capture_mismatch"})
+		return jobs.Permanent(errors.New(reason))
+	}
 	if err := a.Store.SetSessionCompleted(ctx, p.SessionID, &dur); err != nil {
 		return err
 	}
