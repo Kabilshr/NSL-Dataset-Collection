@@ -62,6 +62,30 @@ var migrations = []struct {
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_client_request ON participants(client_request_id) WHERE client_request_id <> '';
 		CREATE UNIQUE INDEX IF NOT EXISTS idx_sessions_client_request ON sessions(client_request_id) WHERE client_request_id <> '';
 	`},
+	{3, `
+		ALTER TABLE samples ADD COLUMN auto_start_ms INTEGER;
+		ALTER TABLE samples ADD COLUMN auto_end_ms INTEGER;
+		ALTER TABLE samples ADD COLUMN attempt_start_ms INTEGER;
+		ALTER TABLE samples ADD COLUMN attempt_end_ms INTEGER;
+		ALTER TABLE samples ADD COLUMN processing_state TEXT NOT NULL DEFAULT '';
+		ALTER TABLE samples ADD COLUMN corrected_label TEXT NOT NULL DEFAULT '';
+		CREATE TABLE IF NOT EXISTS session_operations (
+			id TEXT PRIMARY KEY,
+			session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+			seq INTEGER NOT NULL,
+			kind TEXT NOT NULL,
+			payload_json TEXT NOT NULL DEFAULT '{}',
+			undo_json TEXT NOT NULL DEFAULT '{}',
+			redo_json TEXT NOT NULL DEFAULT '{}',
+			undone INTEGER NOT NULL DEFAULT 0,
+			created_at_ms INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_session_ops ON session_operations(session_id, seq);
+		CREATE TABLE IF NOT EXISTS session_ops_cursor (
+			session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+			position INTEGER NOT NULL DEFAULT 0
+		);
+	`},
 }
 
 func (s *Store) migrate() error {

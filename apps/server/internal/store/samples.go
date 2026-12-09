@@ -132,74 +132,10 @@ func (s *Store) UpdateSample(ctx context.Context, id string, in SampleUpdate) (S
 	if in.State != nil && !manualStates[*in.State] {
 		return SampleDetail{}, fmt.Errorf("state %q cannot be set manually", *in.State)
 	}
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var cur Sample
-		var start, end, unc sql.NullInt64
-		var conf sql.NullFloat64
-		err := tx.QueryRowContext(ctx,
-			`SELECT id, session_id, label_ordinal, repetition_index, state, start_ms, end_ms, start_source, end_source, confidence, uncertainty_ms, negative_class, version FROM samples WHERE id=?`, id).
-			Scan(&cur.ID, &cur.SessionID, &cur.LabelOrdinal, &cur.RepetitionIndex, &cur.State, &start, &end, &cur.StartSource, &cur.EndSource, &conf, &unc, &cur.NegativeClass, &cur.Version)
-		if err != nil {
-			return err
-		}
-		if in.ExpectedVersion != cur.Version {
-			return ErrVersionConflict
-		}
-		newStart, newEnd := toNullInt64(start), toNullInt64(end)
-		if in.StartMs != nil {
-			newStart = in.StartMs
-		}
-		if in.EndMs != nil {
-			newEnd = in.EndMs
-		}
-		if in.State != nil {
-			cur.State = *in.State
-		}
-		if in.NegativeClass != nil {
-			cur.NegativeClass = *in.NegativeClass
-		}
-		note := ""
-		if in.Note != nil {
-			note = *in.Note
-		}
-		if (newStart == nil) != (newEnd == nil) {
-			return errors.New("startMs and endMs must be set together")
-		}
-		if newStart != nil && *newEnd <= *newStart {
-			return errors.New("endMs must be greater than startMs")
-		}
-		startSource, endSource := cur.StartSource, cur.EndSource
-		if in.StartMs != nil {
-			startSource = "manual"
-		}
-		if in.EndMs != nil {
-			endSource = "manual"
-		}
-		now := NowMs()
-		ver := cur.Version + 1
-		if in.StartMs != nil || in.EndMs != nil {
-			// Boundary changed: the cached review clip is stale.
-			_, _ = tx.ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, id)
-		}
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE samples SET state=?, start_ms=?, end_ms=?, start_source=?, end_source=?, negative_class=?, version=?, updated_at_ms=? WHERE id=?`,
-			cur.State, nullInt64(newStart), nullInt64(newEnd), startSource, endSource, cur.NegativeClass, ver, now, id); err != nil {
-			return err
-		}
-		_, err = tx.ExecContext(ctx,
-			`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, confidence, created_at_ms)
-			 VALUES(?,?,?,?,?,?,?,?,'manual',?,?)`,
-			ids.New("svs"), id, ver, nullInt64(newStart), nullInt64(newEnd), cur.State, cur.NegativeClass, note, nullFloat64(toNullFloat(conf)), now)
-		return err
-	})
-	if err != nil {
-		return SampleDetail{}, err
-	}
-	s.Audit(ctx, "sample.update", "sample", id, map[string]any{"version": in.ExpectedVersion + 1})
-	return s.GetSample(ctx, id)
+	return s.EditAnnotation(ctx, id, in, "manual")
+
 }
 
-// PendingSamples returns samples awaiting boundary proposals for one session.
 func (s *Store) PendingSamples(ctx context.Context, sessionID string) ([]Sample, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT `+s.sampleColumns()+` FROM samples sm
@@ -449,9 +385,19 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 		}
 		res, err := s.db.ExecContext(ctx,
 			`UPDATE samples SET start_ms=?, end_ms=?, start_source='event_anchor', end_source='event_anchor',
+			 auto_start_ms=COALESCE(auto_start_ms,?), auto_end_ms=COALESCE(auto_end_ms,?),
+			 attempt_start_ms=?, attempt_end_ms=?,
 			 state=CASE WHEN state='pending' THEN 'proposed' ELSE 'proposed' END, version=version+1, updated_at_ms=?
 			 WHERE id=?`,
-			prevMs, anchorMs, NowMs(), p.id)
+			prevMs, anchorMs, prevMs, anchorMs, prevMs, anchorMs, NowMs(), p.id)
+		var newVer int
+		_ = s.db.QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, p.id).Scan(&newVer)
+		if _, err := s.db.ExecContext(ctx,
+			`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, note, source, created_at_ms)
+			 VALUES(?,?,?,?,?,?,?,?,?)`,
+			ids.New("svs"), p.id, newVer, prevMs, anchorMs, "proposed", "boundary reconciliation", "reconciliation", NowMs()); err != nil {
+			return 0, err
+		}
 		if err != nil {
 			return repaired, err
 		}

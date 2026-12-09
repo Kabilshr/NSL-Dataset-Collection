@@ -117,6 +117,13 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/samples/{sampleId}", s.handleUpdateSample)
 	mux.HandleFunc("GET /api/v1/samples/{sampleId}/versions", s.handleSampleVersions)
 	mux.HandleFunc("GET /api/v1/samples/{sampleId}/clip", s.handleSampleClip)
+	mux.HandleFunc("POST /api/v1/samples/{sampleId}/shift", s.handleShift)
+	mux.HandleFunc("POST /api/v1/samples/{sampleId}/reset", s.handleReset)
+	mux.HandleFunc("POST /api/v1/samples/{sampleId}/label", s.handleCorrectLabel)
+	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/bulk-trim", s.handleBulkTrim)
+	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/undo", s.handleUndo)
+	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/redo", s.handleRedo)
+	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/operations", s.handleOperations)
 
 	mux.HandleFunc("GET /api/v1/jobs", s.handleListJobs)
 	mux.HandleFunc("POST /api/v1/jobs/{jobId}/retry", s.handleRetryJob)

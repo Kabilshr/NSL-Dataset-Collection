@@ -278,3 +278,96 @@ func (s *Server) handleRepairBoundaries(w http.ResponseWriter, r *http.Request) 
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"repaired": n, "queuedClips": len(list)})
 }
+
+func (s *Server) handleBulkTrim(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		StartOffsetMs  int64    `json:"startOffsetMs"`
+		EndOffsetMs    int64    `json:"endOffsetMs"`
+		SelectedIDs    []string `json:"selectedIds"`
+		IncludeApproved bool    `json:"includeApproved"`
+		Preview        bool     `json:"preview"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	result, err := s.App.Store.BulkTrim(r.Context(), pathID(r, "sessionId"), in.StartOffsetMs, in.EndOffsetMs, in.SelectedIDs, in.IncludeApproved, in.Preview)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleShift(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		DeltaMs         int64 `json:"deltaMs"`
+		ExpectedVersion int   `json:"expectedVersion"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	d, err := s.App.Store.ShiftAnnotation(r.Context(), pathID(r, "sampleId"), in.DeltaMs, in.ExpectedVersion)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) handleReset(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ExpectedVersion int `json:"expectedVersion"`
+	}
+	if r.ContentLength > 0 && !decodeJSON(w, r, &in) {
+		return
+	}
+	d, err := s.App.Store.ResetAnnotation(r.Context(), pathID(r, "sampleId"), in.ExpectedVersion)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) handleCorrectLabel(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		SignID          string `json:"signId"`
+		ExpectedVersion int    `json:"expectedVersion"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	d, err := s.App.Store.CorrectLabel(r.Context(), pathID(r, "sampleId"), in.SignID, in.ExpectedVersion)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, d)
+}
+
+func (s *Server) handleUndo(w http.ResponseWriter, r *http.Request) {
+	result, err := s.App.Store.Undo(r.Context(), pathID(r, "sessionId"))
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleRedo(w http.ResponseWriter, r *http.Request) {
+	result, err := s.App.Store.Redo(r.Context(), pathID(r, "sessionId"))
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, result)
+}
+
+func (s *Server) handleOperations(w http.ResponseWriter, r *http.Request) {
+	ops, err := s.App.Store.SessionOperations(r.Context(), pathID(r, "sessionId"), parseLimit(r, 50, 200))
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"operations": ops})
+}
