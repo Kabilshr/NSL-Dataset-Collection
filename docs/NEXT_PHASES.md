@@ -15,3 +15,23 @@ Automated verification passing does not imply physical-device validation; that d
 | 8 Performance | Passed (automated smoke) | 60-chunk/60-second loopback run: RSS growth 0 KB (baseline 19 072 → peak 19 072 KiB). Leak audit: all timers cleared, quality monitor + engine + stream disposed on unmount, no external URLs. M3 browser-encoder benchmarks remain physical. |
 | 9 Storage/offline | Passed (automated) | Missing-volume ingest now returns 503 `storage_unavailable` with a clear message (`TestStorageFailureSurfacesClearly` + typed `ErrStorageUnavailable`); path traversal and low-space handling covered earlier. Offline: no external URLs in the web app; models served from local /models; processing uses local ffmpeg/uv. Physical external-drive test pending. |
 | 10 Pilot readiness | Passed (automated portion) | Full regression suite green; production build verified; pilot checklist separates completed vs researcher-run items. |
+
+## Review editor redesign (non-destructive annotation workspace)
+
+| Phase | Status | Notes |
+| --- | --- | --- |
+| 0 Audit + contract | Passed | docs/REVIEW-EDITOR-CONTRACT.md locked; invariants chosen to preserve existing recording safeguards. |
+| 1 Versioned annotations | Pending | Existing schema adapts (samples/sample_versions/media_assets with version keys). |
+| 2 Source-based preview | Pending | Stream source with range seeking; no blob loading. |
+| 3 Workspace + timeline | Pending | Thumbnails disk-cached; activity track collapsible. |
+| 4 Individual editing | Pending | No FFmpeg during editing; autosave new revisions. |
+| 5 Bulk trim | Pending | Absolute offsets from proposal boundaries; atomic + reversible. |
+| 6 Autosave + undo/redo | Pending | Operation history as revisions; refresh-safe. |
+| 7 Activity track | Pending | Reuse features-v1 artifact; missing data ≠ inactivity. |
+| 8 Negative annotation | Pending | Suggestions only; explicit approval required. |
+| 9 Keyboard review | Pending | Mappings in contract; approve-advance after save. |
+| 10 Deferred processing | Pending | Explicit Process action; version-snapshot jobs. |
+| 11 Landmarks + export | Pending | Export approved+valid+ready-current-version only. |
+| 12 Perf/accessibility | Pending | One video element; virtualized list; bounded caches. |
+| 13 Regression/E2E | Pending | Decoded-frame + SSIM + browser workflows. |
+| 14 Docs/integration | Pending | Skills + README update at completion. |
