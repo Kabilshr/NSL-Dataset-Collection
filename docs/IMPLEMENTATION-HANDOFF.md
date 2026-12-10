@@ -10,6 +10,13 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Stage 8 — source-based preview: DONE (2026-12-10)
+- Existing source endpoint verified: `video/webm`, `Accept-Ranges: bytes`, HTTP 206 with correct `Content-Range` (tested bytes=1000000-1000999 of 20,646,882).
+- New `components/SourcePreview.tsx`: single <video> streaming the source; three modes (Edited interval default, Original proposal disabled when auto boundaries absent, Full source); play/pause, jump start/end, loop (default on), speeds 0.25–2x, position/duration readouts; rVFC enforcement with timeupdate fallback; generation-counter cancellation; mode/speed/loop preserved across samples; no Blob/ArrayBuffer.
+- Review screen now uses SourcePreview; old clip-fetch/poll code removed. Draft start/end inputs drive the preview interval before saving.
+- GET /samples/{id}/clip is READ-ONLY: serves only a validated asset for the exact current version, otherwise 409 with no job enqueue. Verified job count unchanged (107 → 107) across open/switch/edit/approve flows.
+- Browser: exactly 1 video element, src = source endpoint, sample switch 3.511s → 19.873s, zero console errors.
+
 ## Stage 7 — annotation backend acceptance: PASSED (2026-12-10)
 - Persistence: TestStage7PersistenceAcrossReopen (edit×2 → bulk → undo → close/reopen → redo → undo → new edit truncates redo; version invariant). Uses a real temp SQLite file.
 - Transactions: stale expectedVersion leaves no mutation/revision/operation; no clip jobs during mutations (TestStage7TransactionSafety).

@@ -119,6 +119,9 @@ func clipJobKey(sampleID string, version int) string {
 	return fmt.Sprintf("clip:%s:v%d", sampleID, version)
 }
 
+// handleSampleClip is a read-only retrieval of a validated clip asset for the
+// CURRENT annotation version. It never enqueues FFmpeg work; the editor
+// previews the source recording and explicit processing is a separate action.
 func (s *Server) handleSampleClip(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sample, err := s.App.Store.GetSample(ctx, pathID(r, "sampleId"))
@@ -126,29 +129,11 @@ func (s *Server) handleSampleClip(w http.ResponseWriter, r *http.Request) {
 		mapStoreError(w, err)
 		return
 	}
-	key := clipJobKey(sample.ID, sample.Version)
 	expectedSuffix := fmt.Sprintf("-v%d.mp4", sample.Version)
 	asset, err := s.App.Store.Asset(ctx, sample.SessionID, "clip", sample.ID)
-	if err == nil && !strings.HasSuffix(asset.RelPath, expectedSuffix) {
-		// Stale asset from an older annotation version: never serve it.
-		err = fmt.Errorf("stale clip")
-	}
-	if err != nil {
-		// Self-healing: if a validated clip for this exact version already
-		// exists on disk (e.g. a job validated it but failed to register), adopt
-		// it instead of keeping the sample stuck in "preparing".
-		if adopted, aerr := s.adoptClipIfValid(ctx, sample); aerr == nil && adopted {
-			asset, err = s.App.Store.Asset(ctx, sample.SessionID, "clip", sample.ID)
-		}
-		if err != nil {
-			if _, qerr := s.App.Store.EnqueueJob(ctx, "export_sample_clip", key, map[string]any{"sampleId": sample.ID}); qerr != nil {
-				mapStoreError(w, qerr)
-				return
-			}
-			w.Header().Set("Retry-After", "2")
-			writeError(w, http.StatusAccepted, "state_invalid", "clip is being prepared for this annotation version", nil)
-			return
-		}
+	if err != nil || !strings.HasSuffix(asset.RelPath, expectedSuffix) {
+		writeError(w, http.StatusConflict, "state_invalid", "no processed clip for this annotation version; clip generation is an explicit processing action", nil)
+		return
 	}
 	root, err := s.App.Store.SessionVolumeRoot(ctx, sample.SessionID)
 	if err != nil {
@@ -161,7 +146,7 @@ func (s *Server) handleSampleClip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := os.Stat(full); err != nil {
-		writeError(w, http.StatusNotFound, "not_found", "clip file missing", nil)
+		writeError(w, http.StatusConflict, "state_invalid", "processed clip file is missing", nil)
 		return
 	}
 	w.Header().Set("Content-Type", "video/mp4")

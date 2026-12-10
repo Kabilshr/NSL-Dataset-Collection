@@ -396,20 +396,19 @@ func TestExportRoundTripWithExactCutAndPrivacy(t *testing.T) {
 	}
 	r.Body.Close()
 
-	// Review clip is generated on demand by a job and must be independently playable.
-	var clipBytes []byte
-	for i := 0; i < 100; i++ {
-		rr := h.do("GET", "/api/v1/samples/"+sampleID+"/clip", nil, nil)
-		if rr.StatusCode == 200 {
-			clipBytes, _ = io.ReadAll(rr.Body)
-			rr.Body.Close()
-			break
-		}
-		rr.Body.Close()
-		time.Sleep(200 * time.Millisecond)
+	// GET clip is now read-only: without an explicit processing pass it must
+	// report 409 and must not enqueue FFmpeg work.
+	var jobsBefore int
+	h.st.DB().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM jobs WHERE kind='export_sample_clip'`).Scan(&jobsBefore)
+	rr := h.do("GET", "/api/v1/samples/"+sampleID+"/clip", nil, nil)
+	if rr.StatusCode != 409 {
+		t.Fatalf("unprocessed clip must be 409, got %d", rr.StatusCode)
 	}
-	if len(clipBytes) == 0 {
-		t.Fatal("review clip was not generated")
+	rr.Body.Close()
+	var jobsAfter int
+	h.st.DB().QueryRowContext(context.Background(), `SELECT COUNT(*) FROM jobs WHERE kind='export_sample_clip'`).Scan(&jobsAfter)
+	if jobsAfter != jobsBefore {
+		t.Fatalf("GET clip enqueued generation (%d -> %d)", jobsBefore, jobsAfter)
 	}
 
 	expBody, _ := json.Marshal(map[string]any{"name": "smoke export", "filters": map[string]any{}})
