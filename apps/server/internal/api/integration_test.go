@@ -379,8 +379,16 @@ func TestExportRoundTripWithExactCutAndPrivacy(t *testing.T) {
 	}
 	sampleID := samples.Samples[0].ID
 	start, end := int64(500), int64(1500)
+	// Trim first (invalidates approval), then approve as a separate revision.
+	trim, _ := json.Marshal(map[string]any{"expectedVersion": samples.Samples[0].Version, "startMs": start, "endMs": end})
+	if r := h.do("PATCH", "/api/v1/samples/"+samples.Samples[0].ID, bytes.NewReader(trim), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("trim %d: %s", r.StatusCode, b)
+	}
+	r.Body.Close()
+	cur := decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+samples.Samples[0].ID, nil, nil))
 	state := "reviewed"
-	patch, _ := json.Marshal(map[string]any{"expectedVersion": samples.Samples[0].Version, "startMs": start, "endMs": end, "state": state})
+	patch, _ := json.Marshal(map[string]any{"expectedVersion": cur.Version, "state": state})
 	r = h.do("PATCH", "/api/v1/samples/"+sampleID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"})
 	if r.StatusCode != 200 {
 		body, _ := io.ReadAll(r.Body)
@@ -521,9 +529,19 @@ func TestExportExcludesAfterConsentRevocation(t *testing.T) {
 	if sample.ID == "" {
 		t.Fatal("sample not proposed")
 	}
-	start, end, state := int64(100), int64(1000), "reviewed"
-	patch, _ := json.Marshal(map[string]any{"expectedVersion": sample.Version, "startMs": start, "endMs": end, "state": state})
-	h.do("PATCH", "/api/v1/samples/"+sample.ID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"}).Body.Close()
+	start, end := int64(100), int64(1000)
+	trim, _ := json.Marshal(map[string]any{"expectedVersion": sample.Version, "startMs": start, "endMs": end})
+	if r := h.do("PATCH", "/api/v1/samples/"+sample.ID, bytes.NewReader(trim), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("trim %d: %s", r.StatusCode, b)
+	}
+	cur := decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+sample.ID, nil, nil))
+	state := "reviewed"
+	patch, _ := json.Marshal(map[string]any{"expectedVersion": cur.Version, "state": state})
+	if r := h.do("PATCH", "/api/v1/samples/"+sample.ID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("approve %d: %s", r.StatusCode, b)
+	}
 
 	consents, _ := h.st.ListConsents(context.Background(), p.ID)
 	if _, err := h.st.RevokeConsent(context.Background(), consents[0].ID, "test revocation"); err != nil {
@@ -722,7 +740,7 @@ func TestCollectionFlowAndPrivacy(t *testing.T) {
 	}
 	r := h.do("GET", "/api/v1/collection/config", nil, nil)
 	cfgState := decode[struct {
-		Configured bool             `json:"configured"`
+		Configured bool                   `json:"configured"`
 		Config     store.CollectionConfig `json:"config"`
 	}](t, r)
 	if !cfgState.Configured || cfgState.Config.ImportID != imp.ID || len(cfgState.Config.Ordinals) != 2 {
@@ -827,8 +845,16 @@ func TestCollectionFlowAndPrivacy(t *testing.T) {
 		t.Fatalf("no proposal: %+v", samples)
 	}
 	sampleID := samples.Samples[0].ID
-	start, end, state := int64(500), int64(1500), "reviewed"
-	patch, _ := json.Marshal(map[string]any{"expectedVersion": samples.Samples[0].Version, "startMs": start, "endMs": end, "state": state})
+	start, end := int64(500), int64(1500)
+	trim, _ := json.Marshal(map[string]any{"expectedVersion": samples.Samples[0].Version, "startMs": start, "endMs": end})
+	if r := h.do("PATCH", "/api/v1/samples/"+samples.Samples[0].ID, bytes.NewReader(trim), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("trim %d: %s", r.StatusCode, b)
+	}
+	r.Body.Close()
+	cur := decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+samples.Samples[0].ID, nil, nil))
+	state := "reviewed"
+	patch, _ := json.Marshal(map[string]any{"expectedVersion": cur.Version, "state": state})
 	if r := h.do("PATCH", "/api/v1/samples/"+sampleID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
 		b, _ := io.ReadAll(r.Body)
 		t.Fatalf("review %d: %s", r.StatusCode, b)

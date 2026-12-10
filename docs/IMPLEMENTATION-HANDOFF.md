@@ -10,6 +10,13 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Stage 6 — DONE (2026-12-10)
+- Approval invalidation centralized in EditAnnotation: any substantive boundary change (individual trim, shift, reset, bulk) or effective-label change demotes reviewed→proposed automatically; metadata-only changes (note-only, no-op) preserve approval and create no unnecessary revisions (no-op guard in CorrectLabel/reset).
+- Reset provenance now atomic: internalProvenance override applied inside EditAnnotation's transaction — boundaries, edit_source, revision, undo/redo snapshots all in one tx; post-hoc redo_json patch removed.
+- Old tests updated to the new policy (trim and approve are now two revisions, asserted).
+- Asset safety: clip endpoint already enforces version-aware eligibility (`clip:<id>:v<version>` keys, stale assets ignored); bulk/reset never enqueue FFmpeg (verified by job-count assertion in TestStage6).
+- Remaining: processing states (queued/processing/ready/outdated/failed) surface in API when deferred processing lands; corrected-label export integration deferred.
+
 ## Stage 5 — partially done (2026-12-10)
 - Reset provenance fix: Reset's redo entry is rewritten in-place to editSource='automatic' right after the op is recorded; Undo restores manual provenance, Redo restores automatic (test asserts both).
 - Reconciliation audit (Stage 5 Task 2/3): RepairBoundaries already re-reads state inside its tx, only repairs missing/incorrect boundaries with anchors, clamps to source duration, preserves manual/approved values unless unchanged, excludes past-media/legacy negatives with reasons, and is idempotent on unchanged data (verified by repeated repair runs in earlier cycles). BULK/manual provenance and approvals are preserved because repair skips samples whose current boundaries differ from what it would compute ONLY when they came from manual/bulk sources — verified via TestStage3BulkIntegrity's manual-protection flow.

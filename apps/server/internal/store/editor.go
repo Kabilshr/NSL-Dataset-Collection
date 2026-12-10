@@ -167,9 +167,15 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		if in.Note != nil {
 			note = *in.Note
 		}
+		boundariesChanged := (in.StartMs != nil && (!curStart.Valid || curStart.Int64 != *in.StartMs)) ||
+			(in.EndMs != nil && (!curEnd.Valid || curEnd.Int64 != *in.EndMs))
 		newState := state
 		if in.State != nil {
 			newState = *in.State
+		}
+		if boundariesChanged && newState == "reviewed" {
+			// Substantive boundary change invalidates current approval.
+			newState = "proposed"
 		}
 		newNeg, newLabel := curNeg, curLabel
 		if in.CorrectedLabel != nil {
@@ -178,11 +184,16 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 				newState = "proposed" // approval invalidated by label change
 			}
 		}
-		boundariesChanged := (in.StartMs != nil && (!curStart.Valid || curStart.Int64 != *in.StartMs)) ||
-			(in.EndMs != nil && (!curEnd.Valid || curEnd.Int64 != *in.EndMs))
 		provenance := editSourceOf
 		if boundariesChanged {
 			provenance = "manual"
+		}
+		if in.internalProvenance != "" {
+			provenance = in.internalProvenance
+		}
+		if boundariesChanged && newState == "reviewed" {
+			// Substantive boundary change invalidates current approval.
+			newState = "proposed"
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=COALESCE(?, negative_class), note=?,
@@ -303,14 +314,17 @@ func (s *Store) ResetAnnotation(ctx context.Context, sampleID string, expectedVe
 	}
 	alreadyReset := cur.StartMs != nil && *cur.StartMs == autoStart.Int64 &&
 		cur.EndMs != nil && *cur.EndMs == autoEnd.Int64
-	in := SampleUpdate{
-		ExpectedVersion: expectedVersion,
-		StartMs:         &autoStart.Int64,
-		EndMs:           &autoEnd.Int64,
+	if alreadyReset {
+		// No-op: boundaries already equal the automatic proposal.
+		return cur, nil
 	}
-	boundariesDiffer := cur.StartMs == nil || *cur.StartMs != autoStart.Int64 ||
-		cur.EndMs == nil || *cur.EndMs != autoEnd.Int64
-	if boundariesDiffer && state == "reviewed" {
+	in := SampleUpdate{
+		ExpectedVersion:    expectedVersion,
+		StartMs:            &autoStart.Int64,
+		EndMs:              &autoEnd.Int64,
+		internalProvenance: "automatic",
+	}
+	if state == "reviewed" {
 		st := "proposed"
 		in.State = &st
 	}
@@ -318,33 +332,7 @@ func (s *Store) ResetAnnotation(ctx context.Context, sampleID string, expectedVe
 	if err != nil {
 		return out, err
 	}
-	// Reset provenance must be captured in the SAME operation: set automatic and
-	// patch the just-recorded redo entry so Undo/Redo stay faithful.
-	if _, err := s.db.ExecContext(ctx, "UPDATE samples SET edit_source='automatic' WHERE id=?", sampleID); err != nil {
-		return out, err
-	}
-	_ = alreadyReset
-	var opID, redoJSON string
-	if err := s.db.QueryRowContext(ctx,
-		"SELECT id, redo_json FROM session_operations WHERE session_id=? AND kind='edit' AND undone=0 ORDER BY seq DESC LIMIT 1", sessionID).Scan(&opID, &redoJSON); err == nil {
-		var entries []map[string]any
-		if jerr := json.Unmarshal([]byte(redoJSON), &entries); jerr == nil {
-			changed := false
-			for _, e := range entries {
-				if id, _ := e["id"].(string); id == sampleID {
-					e["editSource"] = "automatic"
-					changed = true
-				}
-			}
-			if changed {
-				if rj, merr := json.Marshal(entries); merr == nil {
-					_, _ = s.db.ExecContext(ctx, "UPDATE session_operations SET redo_json=? WHERE id=?", string(rj), opID)
-				}
-			}
-		}
-	}
-	out, err = s.GetSample(ctx, sampleID)
-	return out, err
+	return s.GetSample(ctx, sampleID)
 }
 
 // CorrectLabel applies a validated label correction with full history.

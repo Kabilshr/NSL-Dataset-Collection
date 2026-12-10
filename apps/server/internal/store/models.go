@@ -266,6 +266,10 @@ type SampleUpdate struct {
 	NegativeClass   *string `json:"negativeClass"`
 	Note            *string `json:"note"`
 	CorrectedLabel  *string `json:"correctedLabel"`
+
+	// internalProvenance overrides automatic provenance decisions (used by
+	// Reset to record 'automatic'). Not exposed via JSON.
+	internalProvenance string `json:"-"`
 }
 
 type Job struct {

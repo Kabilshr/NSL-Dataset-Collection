@@ -103,20 +103,28 @@ func TestSampleVersionOptimisticConcurrency(t *testing.T) {
 	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
 	id := samples[0].ID
 	start, end := int64(100), int64(900)
-	state := "reviewed"
-	d, err := st.UpdateSample(ctx, id, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end, State: &state})
+	d, err := st.UpdateSample(ctx, id, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if d.Version != 2 || d.State != "reviewed" {
+	if d.Version != 2 {
 		t.Fatalf("bad update: %+v", d)
+	}
+	// Trim invalidates approval; approve as a separate step.
+	state := "reviewed"
+	d, err = st.UpdateSample(ctx, id, store.SampleUpdate{ExpectedVersion: d.Version, State: &state})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if d.State != "reviewed" {
+		t.Fatalf("approve: %+v", d)
 	}
 	if _, err := st.UpdateSample(ctx, id, store.SampleUpdate{ExpectedVersion: 1}); err != store.ErrVersionConflict {
 		t.Fatalf("want version conflict, got %v", err)
 	}
 	versions, _ := st.SampleVersions(ctx, id)
-	if len(versions) != 2 {
-		t.Fatalf("expected 2 versions, got %d", len(versions))
+	if len(versions) != 3 {
+		t.Fatalf("expected 3 versions (edit+approve), got %d", len(versions))
 	}
 }
 
@@ -128,8 +136,14 @@ func TestExportExcludesRevokedConsent(t *testing.T) {
 	st.AppendEvent(ctx, ev)
 	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
 	start, end := int64(0), int64(1000)
+	d, err := st.UpdateSample(ctx, samples[0].ID, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end})
+	if err != nil {
+		t.Fatal(err)
+	}
 	state := "reviewed"
-	st.UpdateSample(ctx, samples[0].ID, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end, State: &state})
+	if _, err := st.UpdateSample(ctx, samples[0].ID, store.SampleUpdate{ExpectedVersion: d.Version, State: &state}); err != nil {
+		t.Fatal(err)
+	}
 	rows, excluded, err := st.ExportCandidates(ctx, store.ExportFilters{})
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("expected eligible row, rows=%d err=%v", len(rows), err)
