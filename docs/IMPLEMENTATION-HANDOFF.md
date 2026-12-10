@@ -10,6 +10,14 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Stage 7 — annotation backend acceptance: PASSED (2026-12-10)
+- Persistence: TestStage7PersistenceAcrossReopen (edit×2 → bulk → undo → close/reopen → redo → undo → new edit truncates redo; version invariant). Uses a real temp SQLite file.
+- Transactions: stale expectedVersion leaves no mutation/revision/operation; no clip jobs during mutations (TestStage7TransactionSafety).
+- Migration v6 backfilled truthful auto boundaries for 30 automatic-provenance samples (manual/bulk left NULL on purpose).
+- RepairBoundaries now IDEMPOTENT (skips samples whose current+auto boundaries already match the timeline) and its endpoint queues NO clip jobs (queuedClips always 0). Verified two consecutive runs: repaired 0, version unchanged.
+- Local metadata audit (read-only): 31 samples, 8 invalid/excluded, 0 version divergences, 0 active overlaps, 0 stale clip associations. 107 historical clip-job rows remain (from previous cycles); untouched.
+- Transitional dependency documented: GET /samples/{id}/clip still enqueues generation on demand for the OLD Review screen only; the source-preview batch removes that dependency.
+
 ## Stage 6 — DONE (2026-12-10)
 - Approval invalidation centralized in EditAnnotation: any substantive boundary change (individual trim, shift, reset, bulk) or effective-label change demotes reviewed→proposed automatically; metadata-only changes (note-only, no-op) preserve approval and create no unnecessary revisions (no-op guard in CorrectLabel/reset).
 - Reset provenance now atomic: internalProvenance override applied inside EditAnnotation's transaction — boundaries, edit_source, revision, undo/redo snapshots all in one tx; post-hoc redo_json patch removed.

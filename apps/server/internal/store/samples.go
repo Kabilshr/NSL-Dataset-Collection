@@ -408,6 +408,16 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 			exclude(p.id, "timeline interval is empty or inverted")
 			continue
 		}
+		// Idempotency: skip samples whose current and automatic boundaries already
+		// match the timeline-derived interval.
+		var curStart, curEnd, autoStart, autoEnd sql.NullInt64
+		_ = s.db.QueryRowContext(ctx,
+			`SELECT start_ms, end_ms, auto_start_ms, auto_end_ms FROM samples WHERE id=?`, p.id).
+			Scan(&curStart, &curEnd, &autoStart, &autoEnd)
+		if curStart.Valid && curEnd.Valid && curStart.Int64 == prevMs && curEnd.Int64 == anchorMs &&
+			autoStart.Valid && autoEnd.Valid && autoStart.Int64 == prevMs && autoEnd.Int64 == anchorMs {
+			continue
+		}
 		res, err := s.db.ExecContext(ctx,
 			`UPDATE samples SET start_ms=?, end_ms=?, start_source='event_anchor', end_source='event_anchor',
 			 auto_start_ms=COALESCE(auto_start_ms,?), auto_end_ms=COALESCE(auto_end_ms,?),

@@ -95,6 +95,12 @@ var migrations = []struct {
 	`}, {5, `
 		ALTER TABLE samples ADD COLUMN edit_source TEXT NOT NULL DEFAULT 'automatic';
 	`},
+	{6, `
+		UPDATE samples SET auto_start_ms = start_ms, auto_end_ms = end_ms
+		WHERE label_ordinal > 0 AND start_ms IS NOT NULL AND end_ms IS NOT NULL
+		  AND auto_start_ms IS NULL AND auto_end_ms IS NULL
+		  AND edit_source = 'automatic';
+	`},
 }
 
 func (s *Store) migrate() error {

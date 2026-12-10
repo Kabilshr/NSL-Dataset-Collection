@@ -141,13 +141,13 @@ func (s *Server) handleSampleClip(w http.ResponseWriter, r *http.Request) {
 			asset, err = s.App.Store.Asset(ctx, sample.SessionID, "clip", sample.ID)
 		}
 		if err != nil {
-		if _, qerr := s.App.Store.EnqueueJob(ctx, "export_sample_clip", key, map[string]any{"sampleId": sample.ID}); qerr != nil {
-			mapStoreError(w, qerr)
+			if _, qerr := s.App.Store.EnqueueJob(ctx, "export_sample_clip", key, map[string]any{"sampleId": sample.ID}); qerr != nil {
+				mapStoreError(w, qerr)
+				return
+			}
+			w.Header().Set("Retry-After", "2")
+			writeError(w, http.StatusAccepted, "state_invalid", "clip is being prepared for this annotation version", nil)
 			return
-		}
-		w.Header().Set("Retry-After", "2")
-		writeError(w, http.StatusAccepted, "state_invalid", "clip is being prepared for this annotation version", nil)
-		return
 		}
 	}
 	root, err := s.App.Store.SessionVolumeRoot(ctx, sample.SessionID)
@@ -197,8 +197,8 @@ func (s *Server) handleListExports(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCreateExport(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Name     string             `json:"name"`
-		VolumeID string             `json:"volumeId"`
+		Name     string              `json:"name"`
+		VolumeID string              `json:"volumeId"`
 		Filters  store.ExportFilters `json:"filters"`
 	}
 	if !decodeJSON(w, r, &in) {
@@ -258,34 +258,25 @@ func (s *Server) handleExportManifest(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleRepairBoundaries(w http.ResponseWriter, r *http.Request) {
-	ctx := r.Context()
+	// Reconciliation is metadata-only: it must never enqueue FFmpeg clip jobs.
+	// The transitional Review screen still requests GET /clip on demand; the
+	// explicit Process operation will replace that in the deferred-processing stage.
 	id := pathID(r, "sessionId")
-	n, err := s.App.Store.RepairBoundaries(ctx, id)
+	n, err := s.App.Store.RepairBoundaries(r.Context(), id)
 	if err != nil {
 		mapStoreError(w, err)
 		return
 	}
-	list, _, err := s.App.Store.ListSamples(ctx, id, "proposed", "", 500, 0)
-	if err != nil {
-		mapStoreError(w, err)
-		return
-	}
-	for _, sample := range list {
-		if _, err := s.App.Store.EnqueueJob(ctx, "export_sample_clip", clipJobKey(sample.ID, sample.Version), map[string]any{"sampleId": sample.ID}); err != nil {
-			mapStoreError(w, err)
-			return
-		}
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"repaired": n, "queuedClips": len(list)})
+	writeJSON(w, http.StatusOK, map[string]any{"repaired": n, "queuedClips": 0})
 }
 
 func (s *Server) handleBulkTrim(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		StartOffsetMs  int64    `json:"startOffsetMs"`
-		EndOffsetMs    int64    `json:"endOffsetMs"`
-		SelectedIDs    []string `json:"selectedIds"`
-		IncludeApproved bool    `json:"includeApproved"`
-		Preview        bool     `json:"preview"`
+		StartOffsetMs   int64    `json:"startOffsetMs"`
+		EndOffsetMs     int64    `json:"endOffsetMs"`
+		SelectedIDs     []string `json:"selectedIds"`
+		IncludeApproved bool     `json:"includeApproved"`
+		Preview         bool     `json:"preview"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
