@@ -23,11 +23,11 @@ Automated verification passing does not imply physical-device validation; that d
 | 0 Audit + contract | Passed | docs/REVIEW-EDITOR-CONTRACT.md locked; invariants chosen to preserve existing recording safeguards. |
 | 1 Versioned annotations | Passed (through Stage 6 approval/asset safety; editor UI + deferred processing pending) | Existing schema adapts (samples/sample_versions/media_assets with version keys). |
 | 2 Source-based preview | Passed | SourcePreview component integrated into Review; implicit clip generation removed. |
-| 3 Workspace + timeline | Next batch | Four-region editor layout, thumbnails, interactive timeline. | Thumbnails disk-cached; activity track collapsible. |
+| 3 Workspace + timeline | Passed (core) | Workspace, timeline, thumbnails, drag trimming, bulk UI. | Thumbnails disk-cached; activity track collapsible. |
 | 4 Individual editing | Pending | No FFmpeg during editing; autosave new revisions. |
-| 5 Bulk trim | Pending | Absolute offsets from proposal boundaries; atomic + reversible. |
+| 5 Bulk trim | Passed (UI + backend) | Double-ended slider, separate include flags, preview. |
 | 6 Autosave + undo/redo | Pending | Operation history as revisions; refresh-safe. |
-| 7 Activity track | Pending | Reuse features-v1 artifact; missing data ≠ inactivity. |
+| 7 Activity track | Next batch | Reuse features-v1 artifact; missing data ≠ inactivity. |
 | 8 Negative annotation | Pending | Suggestions only; explicit approval required. |
 | 9 Keyboard review | Pending | Mappings in contract; approve-advance after save. |
 | 10 Deferred processing | Pending | Explicit Process action; version-snapshot jobs. |

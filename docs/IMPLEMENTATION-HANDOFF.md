@@ -10,6 +10,14 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Stages 9–12 — editor workspace: DONE (2026-12-10)
+- New `ReviewEditor` route (`#/review/<sessionId>`): 42px header (back, participant, progress, save state, shortcuts), 220px sample sidebar (search, state/class filters, multi-select, virtualized-by-scroll list), center SourcePreview, 250px inspector (start/end/note, label correction + restore, reset, save), 190px timeline, 52px bottom action bar (prev/next, undo/redo, bulk, use proposal, reject, approve & next). Viewport-filling grid, independent scrolling, no page scroll.
+- Timeline: source-relative ruler, cached JPEG thumbnail track (40 tiles default; 20/40/80/160), interval lane with state colors + labels, click-to-seek, draggable start/end/move handles on the active sample (draft preview, commit on release), zoom fit/in/out/sample, playhead. Drags update local draft immediately, persist once on release with expectedVersion.
+- Thumbnails: `GET /sessions/{id}/thumbs?count=` (one bounded FFmpeg pass, disk cache keyed by source sha+count, single-flight, ready=false while preparing) + `/thumbs/{count}/{file}` JPEG serving; keys independent from annotation changes. Never generates sample clips.
+- Bulk trim panel: ONE double-ended slider (two range handles) + numeric offsets, scopes (filter/selected), separate `includeApproved` and `includeEdited` flags (API extended backward-compatibly), preview counts/protected/skipped/exclusions, apply through existing atomic bulk API; no rendering.
+- Browser verified: 1 video element, sample switch seeks 3.511s→19.873s, 10 intervals, 40/40 thumbnails loaded, bulk slider with two handles and preview (affects 1, removes 400ms), zero console errors; clip jobs unchanged at 107 (no implicit generation).
+- Not implemented (deferred): MediaPipe activity graph, thumbnail prefetch beyond visible density, drag-to-select groups on timeline, screenshot matrix at 3 exact widths (only the live desktop viewport was captured), Shift-range multi-select (cmd/ctrl/shift toggle-selection implemented).
+
 ## Stage 8 — source-based preview: DONE (2026-12-10)
 - Existing source endpoint verified: `video/webm`, `Accept-Ranges: bytes`, HTTP 206 with correct `Content-Range` (tested bytes=1000000-1000999 of 20,646,882).
 - New `components/SourcePreview.tsx`: single <video> streaming the source; three modes (Edited interval default, Original proposal disabled when auto boundaries absent, Full source); play/pause, jump start/end, loop (default on), speeds 0.25–2x, position/duration readouts; rVFC enforcement with timeupdate fallback; generation-counter cancellation; mode/speed/loop preserved across samples; no Blob/ArrayBuffer.

@@ -111,7 +111,7 @@ func TestBulkTrimAbsoluteOffsetsNonCumulative(t *testing.T) {
 	ctx := context.Background()
 	// Automatic proposal of sample 1: 1000..4000 (from repair).
 	// Bulk trim beginning 500, end 800 -> 1500..3200.
-	if _, err := st.BulkTrim(ctx, sample.SessionID, 500, 800, nil, false, false); err != nil {
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 500, 800, nil, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	after, err := st.GetSample(ctx, sample.ID)
@@ -123,7 +123,7 @@ func TestBulkTrimAbsoluteOffsetsNonCumulative(t *testing.T) {
 	}
 	// Applying the same operation again must be computed from the proposal
 	// (identical result, not 2000..2400).
-	if _, err := st.BulkTrim(ctx, sample.SessionID, 500, 800, nil, false, false); err != nil {
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 500, 800, nil, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	after2, _ := st.GetSample(ctx, sample.ID)
@@ -231,7 +231,7 @@ func TestStage3BulkIntegrity(t *testing.T) {
 	ctx := context.Background()
 	// Auto boundaries for sample 1 are 1000..4000 after repair.
 	// 1) First bulk: begin 500, end 800 -> 1500..3200
-	if _, err := st.BulkTrim(ctx, sample.SessionID, 500, 800, nil, false, false); err != nil {
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 500, 800, nil, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	cur, _ := st.GetSample(ctx, sample.ID)
@@ -239,7 +239,7 @@ func TestStage3BulkIntegrity(t *testing.T) {
 		t.Fatalf("first bulk wrong: %+v", cur)
 	}
 	// 2) Second bulk with DIFFERENT offsets: begin 800, end 400 -> 1800..3600
-	if _, err := st.BulkTrim(ctx, sample.SessionID, 800, 400, nil, false, false); err != nil {
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 800, 400, nil, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	cur, _ = st.GetSample(ctx, sample.ID)
@@ -257,7 +257,7 @@ func TestStage3BulkIntegrity(t *testing.T) {
 	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, StartMs: ptrInt64(1900), EndMs: ptrInt64(3500)}); err != nil {
 		t.Fatal(err)
 	}
-	res, err := st.BulkTrim(ctx, sample.SessionID, 100, 100, nil, false, true)
+	res, err := st.BulkTrim(ctx, sample.SessionID, 100, 100, nil, false, false, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -267,7 +267,7 @@ func TestStage3BulkIntegrity(t *testing.T) {
 	// 4) includeApproved=true applies despite protection, invalidating approval
 	cur, _ = st.GetSample(ctx, sample.ID)
 	st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, State: ptrStr("reviewed")})
-	if _, err := st.BulkTrim(ctx, sample.SessionID, 50, 50, nil, true, false); err != nil {
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 50, 50, nil, true, true, false); err != nil {
 		t.Fatal(err)
 	}
 	after, _ := st.GetSample(ctx, sample.ID)
@@ -275,12 +275,12 @@ func TestStage3BulkIntegrity(t *testing.T) {
 		t.Fatalf("approval must be invalidated on changed boundaries, state=%s", after.State)
 	}
 	// 5) Negative offsets rejected
-	if _, err := st.BulkTrim(ctx, sample.SessionID, -1, 0, nil, false, false); err == nil {
+	if _, err := st.BulkTrim(ctx, sample.SessionID, -1, 0, nil, false, false, false); err == nil {
 		t.Fatal("negative start offset must be rejected")
 	}
 	// 6) Bulk undo restores pre-operation values; bulk redo restores post values
 	cur, _ = st.GetSample(ctx, sample.ID)
-	if _, err := st.BulkTrim(ctx, sample.SessionID, 100, 200, nil, true, false); err != nil {
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 100, 200, nil, true, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if r, err := st.Undo(ctx, sample.SessionID); err != nil || r["undone"] != true {
@@ -501,7 +501,7 @@ func TestStage7PersistenceAcrossReopen(t *testing.T) {
 	if _, err := st.UpdateSample(ctx, id, store.SampleUpdate{ExpectedVersion: cur.Version, StartMs: ptrInt64(700), EndMs: ptrInt64(1700), Note: ptrStr("two")}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.BulkTrim(ctx, d.ID, 100, 100, []string{id}, false, false); err != nil {
+	if _, err := st.BulkTrim(ctx, d.ID, 100, 100, []string{id}, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.Undo(ctx, d.ID); err != nil {
