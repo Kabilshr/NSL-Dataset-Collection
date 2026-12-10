@@ -1,6 +1,7 @@
 package app
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/csv"
@@ -60,6 +61,8 @@ func (a *App) HandleJob(ctx context.Context, j store.Job) error {
 		return a.extractFeatures(ctx, j)
 	case "export_sample_clip":
 		return a.exportSampleClip(ctx, j)
+	case "extract_sample_landmarks":
+		return a.extractSampleLandmarks(ctx, j)
 	case "build_export":
 		return a.buildExport(ctx, j)
 	default:
@@ -348,38 +351,64 @@ func (a *App) extractFeatures(ctx context.Context, j store.Job) error {
 func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	p, err := decodePayload[struct {
 		SampleID string `json:"sampleId"`
+		Version  int    `json:"version"`
+		StartMs  int64  `json:"startMs"`
+		EndMs    int64  `json:"endMs"`
 	}](j)
 	if err != nil {
 		return err
 	}
 	s, err := a.Store.GetSample(ctx, p.SampleID)
-	if err != nil || s.StartMs == nil || s.EndMs == nil {
+	if err != nil {
+		return jobs.Permanent(err)
+	}
+	// Snapshot eligibility: the annotation must still be the requested approved
+	// version. Stale jobs are rejected and never publish assets.
+	if p.Version != 0 && s.Version != p.Version {
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		return jobs.Permanent(fmt.Errorf("stale processing job: annotation v%d, job v%d", s.Version, p.Version))
+	}
+	if s.State != "reviewed" && s.State != "exported" {
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		return jobs.Permanent(errors.New("sample is not approved"))
+	}
+	if s.StartMs == nil || s.EndMs == nil {
 		return jobs.Permanent(errors.New("sample has no boundary"))
 	}
 	src, err := a.Store.Asset(ctx, s.SessionID, "source", "")
 	if err != nil {
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
 		return jobs.Permanent(errors.New("source asset missing"))
 	}
 	root, _ := a.Store.SessionVolumeRoot(ctx, s.SessionID)
 	srcAbs, _ := a.abs(root, src.RelPath)
 	outRel := filepath.ToSlash(filepath.Join("sessions", s.SessionID, "clips", fmt.Sprintf("%s-v%d.mp4", p.SampleID, s.Version)))
 	outAbs, _ := a.abs(root, outRel)
+	want := *s.EndMs - *s.StartMs
+	if p.StartMs != 0 || p.EndMs != 0 {
+		if p.StartMs != *s.StartMs || p.EndMs != *s.EndMs {
+			return jobs.Permanent(errors.New("annotation interval changed since processing was queued"))
+		}
+	}
 	if err := a.Tools.Cut(ctx, srcAbs, outAbs, *s.StartMs, *s.EndMs); err != nil {
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
 		return err
 	}
-	// Validate before registering: never expose a partial or wrong clip.
 	info, statErr := os.Stat(outAbs)
 	if statErr != nil || info.Size() == 0 {
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
 		return jobs.Permanent(errors.New("clip output missing or empty"))
 	}
 	dur, probeErr := a.Tools.ProbeDurationMs(ctx, outAbs)
 	if probeErr != nil {
 		_ = os.Remove(outAbs)
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
 		return jobs.Permanent(fmt.Errorf("clip is not decodable: %w", probeErr))
 	}
-	want := *s.EndMs - *s.StartMs
-	if dur < want-750 || dur > want+750 {
+	// Frame-aware tolerance: ~2 frames at 30 fps, floor 120 ms.
+	if dur < want-120 || dur > want+120 {
 		_ = os.Remove(outAbs)
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
 		return jobs.Permanent(fmt.Errorf("clip duration %dms does not match interval %dms", dur, want))
 	}
 	sum, hashErr := fileSHA256(outAbs)
@@ -390,10 +419,148 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	if _, err := a.Store.DB().ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, p.SampleID); err != nil {
 		return err
 	}
-	return a.Store.InsertAsset(ctx, store.MediaAsset{
+	if err := a.Store.InsertAsset(ctx, store.MediaAsset{
 		SessionID: s.SessionID, SampleID: p.SampleID, Kind: "clip", RelPath: outRel,
 		Bytes: info.Size(), SHA256: sum, DurationMs: &dur, Format: "mp4",
-	})
+	}); err != nil {
+		return err
+	}
+	// Landmarks are derived from the existing full-session features artifact.
+	if _, err := a.Store.EnqueueJob(ctx, "extract_sample_landmarks", fmt.Sprintf("landmarks:%s:v%d", p.SampleID, s.Version), map[string]any{
+		"sampleId": p.SampleID, "version": s.Version,
+	}); err != nil {
+		return err
+	}
+	_ = a.Store.SetProcessingState(ctx, p.SampleID, "processing")
+	return nil
+}
+
+func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
+	p, err := decodePayload[struct {
+		SampleID string `json:"sampleId"`
+		Version  int    `json:"version"`
+	}](j)
+	if err != nil {
+		return err
+	}
+	s, err := a.Store.GetSample(ctx, p.SampleID)
+	if err != nil {
+		return jobs.Permanent(err)
+	}
+	if s.Version != p.Version || (s.State != "reviewed" && s.State != "exported") || s.StartMs == nil || s.EndMs == nil {
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		return jobs.Permanent(errors.New("stale or unapproved landmark job"))
+	}
+	feat, err := a.Store.Asset(ctx, s.SessionID, "features", "")
+	if err != nil {
+		// Features are optional: clip remains ready, landmarks unavailable.
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "ready")
+		return nil
+	}
+	root, _ := a.Store.SessionVolumeRoot(ctx, s.SessionID)
+	featAbs, _ := a.abs(root, feat.RelPath)
+	outRel := filepath.ToSlash(filepath.Join("sessions", s.SessionID, "landmarks", fmt.Sprintf("%s-v%d.jsonl", p.SampleID, s.Version)))
+	outAbs, _ := a.abs(root, outRel)
+	if err := os.MkdirAll(filepath.Dir(outAbs), 0o755); err != nil {
+		return err
+	}
+	n, err := clipLandmarks(featAbs, outAbs, *s.StartMs, *s.EndMs)
+	if err != nil {
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
+		return jobs.Permanent(err)
+	}
+	sum, _ := fileSHA256(outAbs)
+	info, _ := os.Stat(outAbs)
+	var size int64
+	if info != nil {
+		size = info.Size()
+	}
+	_ = a.Store.DeleteAssets(ctx, s.SessionID, "landmarks")
+	_, _ = a.Store.DB().ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='landmarks'`, p.SampleID)
+	if err := a.Store.InsertAsset(ctx, store.MediaAsset{
+		SessionID: s.SessionID, SampleID: p.SampleID, Kind: "landmarks", RelPath: outRel,
+		Bytes: size, SHA256: sum, Format: "jsonl", Model: feat.Model, ModelVersion: feat.ModelVersion,
+	}); err != nil {
+		return err
+	}
+	_ = n
+	_ = a.Store.SetProcessingState(ctx, p.SampleID, "ready")
+	return nil
+}
+
+// clipLandmarks slices the full-session features into the approved interval,
+// rebasing tMs to clip-relative time and keeping every landmark group intact.
+func clipLandmarks(src, out string, startMs, endMs int64) (int, error) {
+	in, err := os.Open(src)
+	if err != nil {
+		return 0, err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+		return 0, err
+	}
+	tmp := out + ".part"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return 0, err
+	}
+	sc := bufio.NewScanner(in)
+	sc.Buffer(make([]byte, 64*1024), 16<<20)
+	w := bufio.NewWriterSize(f, 1<<20)
+	count := 0
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) < 2 || line[0] != '{' {
+			continue
+		}
+		var probe struct {
+			TMs int64 `json:"tMs"`
+		}
+		if err := json.Unmarshal(line, &probe); err != nil {
+			continue
+		}
+		if probe.TMs < startMs || probe.TMs >= endMs {
+			continue
+		}
+		var obj map[string]any
+		if err := json.Unmarshal(line, &obj); err != nil {
+			continue
+		}
+		obj["tMs"] = probe.TMs - startMs
+		obj["sourceTMs"] = probe.TMs
+		obj["clipStartMs"] = startMs
+		b, err := json.Marshal(obj)
+		if err != nil {
+			continue
+		}
+		if _, err := w.Write(append(b, '\n')); err != nil {
+			f.Close()
+			os.Remove(tmp)
+			return 0, err
+		}
+		count++
+	}
+	if err := sc.Err(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return 0, err
+	}
+	if err := w.Flush(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return 0, err
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		os.Remove(tmp)
+		return 0, err
+	}
+	f.Close()
+	if err := os.Rename(tmp, out); err != nil {
+		os.Remove(tmp)
+		return 0, err
+	}
+	return count, nil
 }
 
 func (a *App) buildExport(ctx context.Context, j store.Job) error {
@@ -412,6 +579,13 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 	if err != nil {
 		return jobs.Permanent(err)
 	}
+	format := exp.Filters.Format
+	if format == "" {
+		format = "videos"
+	}
+	if format != "videos" && format != "landmarks" && format != "both" {
+		return jobs.Permanent(fmt.Errorf("unknown export format %q", format))
+	}
 	slug := slugify(exp.Name)
 	dirRel := filepath.ToSlash(filepath.Join("exports", slug+"-"+exp.ID[len(exp.ID)-8:]))
 	dirAbs, err := a.abs(root, dirRel)
@@ -421,55 +595,132 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 	if err := os.MkdirAll(filepath.Join(dirAbs, "clips"), 0o755); err != nil {
 		return err
 	}
-	rows, excluded, err := a.Store.ExportCandidates(ctx, exp.Filters)
+	if err := os.MkdirAll(filepath.Join(dirAbs, "landmarks"), 0o755); err != nil {
+		return err
+	}
+	filters := exp.Filters
+	if format == "videos" || format == "both" {
+		filters.IncludeStates = []string{"reviewed"}
+	} else {
+		filters.IncludeStates = []string{"reviewed"}
+	}
+	rows, excluded, err := a.Store.ExportCandidates(ctx, filters)
 	if err != nil {
 		return err
 	}
-	manifest := store.Manifest{DatasetID: exp.ID, FormatVersion: "manifest-v1", CreatedAtMs: store.NowMs(), Filters: exp.Filters, Clips: []store.ManifestClip{}}
+	manifest := store.Manifest{DatasetID: exp.ID, FormatVersion: "manifest-v2", CreatedAtMs: store.NowMs(), Filters: exp.Filters, Clips: []store.ManifestClip{}}
 	for _, ex := range excluded {
 		manifest.Excluded = append(manifest.Excluded, struct {
 			SampleID string `json:"sampleId"`
 			Reason   string `json:"reason"`
 		}{SampleID: ex.SampleID, Reason: ex.Reason})
 	}
+	exported := 0
 	for _, row := range rows {
+		if row.LabelOrdinal == 0 && !exp.Filters.IncludeNegatives {
+			manifest.Excluded = append(manifest.Excluded, struct {
+				SampleID string `json:"sampleId"`
+				Reason   string `json:"reason"`
+			}{SampleID: row.ID, Reason: "negative sample excluded by configuration"})
+			continue
+		}
 		if row.StartMs == nil || row.EndMs == nil {
 			continue
 		}
-		srcAbs, err := a.abs(root, row.SourceRelPath)
-		if err != nil {
+		// Processing must be explicit and current: never render during export.
+		if row.State != "reviewed" {
+			manifest.Excluded = append(manifest.Excluded, struct {
+				SampleID string `json:"sampleId"`
+				Reason   string `json:"reason"`
+			}{SampleID: row.ID, Reason: "not approved"})
 			continue
 		}
-		name := fmt.Sprintf("%s_%s_r%d_%s.mp4", safeName(row.ParticipantCode), safeName(orDefault(row.SignID, row.NegativeClass)), row.RepetitionIndex, row.ID[len(row.ID)-6:])
-		if row.LabelOrdinal == 0 {
-			name = fmt.Sprintf("negative_%s_%s.mp4", safeName(row.NegativeClass), row.ID[len(row.ID)-6:])
+		nameBase := fmt.Sprintf("%s_%s_r%d_%s", safeName(row.ParticipantCode), safeName(pick(row.EffectiveSignID, row.NegativeClass, "sample")), row.RepetitionIndex, row.ID[len(row.ID)-6:])
+		clipRel := ""
+		landRel := ""
+		landFrames := 0
+		clipPathOut := filepath.Join(dirAbs, "clips", nameBase+".mp4")
+		// Reuse the current-version processed clip; never re-render silently.
+		if format == "videos" || format == "both" {
+			clipAsset, aerr := a.Store.Asset(ctx, row.SessionID, "clip", row.ID)
+			if aerr != nil || !strings.HasSuffix(clipAsset.RelPath, fmt.Sprintf("-v%d.mp4", row.Version)) {
+				manifest.Excluded = append(manifest.Excluded, struct {
+					SampleID string `json:"sampleId"`
+					Reason   string `json:"reason"`
+				}{SampleID: row.ID, Reason: "processed clip missing or outdated"})
+				continue
+			}
+			srcAbs, _ := a.abs(root, clipAsset.RelPath)
+			if cerr := copyFile(srcAbs, clipPathOut); cerr != nil {
+				return fmt.Errorf("copy clip %s: %w", row.ID, cerr)
+			}
+			clipRel = filepath.ToSlash(filepath.Join("clips", nameBase+".mp4"))
 		}
-		clipRel := filepath.ToSlash(filepath.Join("clips", name))
-		clipAbs := filepath.Join(dirAbs, "clips", name)
-		if err := a.Tools.Cut(ctx, srcAbs, clipAbs, *row.StartMs, *row.EndMs); err != nil {
-			return fmt.Errorf("clip %s: %w", row.ID, err)
+		if format == "landmarks" || format == "both" {
+			landAsset, aerr := a.Store.Asset(ctx, row.SessionID, "landmarks", row.ID)
+			if aerr != nil || !strings.HasSuffix(landAsset.RelPath, fmt.Sprintf("-v%d.jsonl", row.Version)) {
+				if format == "both" {
+					manifest.Excluded = append(manifest.Excluded, struct {
+						SampleID string `json:"sampleId"`
+						Reason   string `json:"reason"`
+					}{SampleID: row.ID, Reason: "landmarks missing or outdated"})
+					_ = os.Remove(clipPathOut)
+					continue
+				}
+				manifest.Excluded = append(manifest.Excluded, struct {
+					SampleID string `json:"sampleId"`
+					Reason   string `json:"reason"`
+				}{SampleID: row.ID, Reason: "landmarks unavailable (no feature artifact)"})
+				continue
+			}
+			srcAbs, _ := a.abs(root, landAsset.RelPath)
+			landPathOut := filepath.Join(dirAbs, "landmarks", nameBase+".jsonl")
+			if cerr := copyFile(srcAbs, landPathOut); cerr != nil {
+				return fmt.Errorf("copy landmarks %s: %w", row.ID, cerr)
+			}
+			landFrames, _ = countLines(landPathOut)
+			if landFrames == 0 {
+				manifest.Excluded = append(manifest.Excluded, struct {
+					SampleID string `json:"sampleId"`
+					Reason   string `json:"reason"`
+				}{SampleID: row.ID, Reason: "empty landmark interval"})
+				_ = os.Remove(landPathOut)
+				_ = os.Remove(clipPathOut)
+				continue
+			}
+			landRel = filepath.ToSlash(filepath.Join("landmarks", nameBase+".jsonl"))
 		}
-		sum, err := fileSHA256(clipAbs)
-		if err != nil {
-			return err
+		sum := ""
+		if clipRel != "" {
+			sum, _ = fileSHA256(clipPathOut)
+		} else {
+			sum, _ = fileSHA256(filepath.Join(dirAbs, filepath.FromSlash(landRel)))
 		}
 		manifest.Clips = append(manifest.Clips, store.ManifestClip{
-			SampleID: row.ID, ParticipantCode: row.ParticipantCode, SignID: row.SignID, LabelNe: row.LabelNe,
-			LabelEn: row.LabelEn, RepetitionIndex: row.RepetitionIndex, NegativeClass: row.NegativeClass,
+			SampleID: row.ID, ParticipantCode: row.ParticipantCode,
+			ExpectedSignID:   row.SignID,
+			EffectiveSignID:  row.EffectiveSignID,
+			EffectiveLabelNe: row.EffectiveLabelNe,
+			EffectiveLabelEn: row.EffectiveLabelEn,
+			SignID:           row.EffectiveSignID, LabelNe: row.EffectiveLabelNe, LabelEn: row.EffectiveLabelEn,
+			RepetitionIndex: row.RepetitionIndex, NegativeClass: row.NegativeClass,
 			StartMs: *row.StartMs, EndMs: *row.EndMs, RelPath: clipRel, SHA256: sum,
+			AnnotationVersion: row.Version, LandmarkPath: landRel, LandmarkFrames: landFrames,
+			ProcessingState: row.ProcessingState,
 		})
-		if err := a.Store.InsertExportItem(ctx, exp.ID, row.ID, clipRel, sum); err != nil {
+		if err := a.Store.InsertExportItem(ctx, exp.ID, row.ID, pick(clipRel, landRel, ""), sum); err != nil {
 			return err
 		}
+		exported++
 	}
 	manifestSHA, err := writeManifests(dirAbs, manifest)
 	if err != nil {
 		return err
 	}
-	if err := a.Store.UpdateExport(ctx, exp.ID, "succeeded", dirRel, len(manifest.Clips), len(excluded), manifestSHA, ""); err != nil {
+	if err := a.Store.UpdateExport(ctx, exp.ID, "succeeded", dirRel, exported, len(manifest.Excluded), manifestSHA, ""); err != nil {
 		return err
 	}
-	a.Bus.Publish("export", map[string]any{"exportId": exp.ID, "samples": len(manifest.Clips)})
+	a.Bus.Publish("export", map[string]any{"exportId": exp.ID, "samples": exported})
 	return nil
 }
 
@@ -531,6 +782,63 @@ func writeManifests(dir string, m store.Manifest) (string, error) {
 		return "", err
 	}
 	return manifestSHA, nil
+}
+
+func pick(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func copyFile(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		return err
+	}
+	tmp := dst + ".part"
+	out, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, in); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Sync(); err != nil {
+		out.Close()
+		os.Remove(tmp)
+		return err
+	}
+	if err := out.Close(); err != nil {
+		os.Remove(tmp)
+		return err
+	}
+	return os.Rename(tmp, dst)
+}
+
+func countLines(path string) (int, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 64*1024), 16<<20)
+	n := 0
+	for sc.Scan() {
+		if len(sc.Bytes()) > 2 {
+			n++
+		}
+	}
+	return n, sc.Err()
 }
 
 func fileSHA256(path string) (string, error) {

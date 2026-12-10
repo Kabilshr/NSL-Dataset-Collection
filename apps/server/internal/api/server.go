@@ -115,6 +115,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/thumbs", s.handleSessionThumbs)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/activity", s.handleSessionActivity)
 	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/negatives", s.handleCreateNegative)
+	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/process", s.handleProcess)
+	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/processing-summary", s.handleProcessingSummary)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/negative-candidates", s.handleNegativeCandidates)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/thumbs/{count}/{file}", s.handleThumbFile)
 
@@ -138,6 +140,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/exports", s.handleCreateExport)
 	mux.HandleFunc("GET /api/v1/exports/{exportId}", s.handleGetExport)
 	mux.HandleFunc("GET /api/v1/exports/{exportId}/manifest", s.handleExportManifest)
+	mux.HandleFunc("POST /api/v1/exports/{exportId}/validate", s.handleValidateExport)
 
 	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
 	mux.HandleFunc("POST /api/v1/collection/reserve", s.handleReserveParticipant)

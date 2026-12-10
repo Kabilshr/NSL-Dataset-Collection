@@ -239,10 +239,36 @@ func (s *Store) CountNegativeCandidates(ctx context.Context, sessionID, algorith
 
 type ExportRow struct {
 	Sample
-	ParticipantID   string
-	ParticipantCode string
-	LabelEn         string
-	SourceRelPath   string
+	ParticipantID    string
+	ParticipantCode  string
+	LabelEn          string
+	SourceRelPath    string
+	EffectiveSignID  string
+	EffectiveLabelNe string
+	EffectiveLabelEn string
+}
+
+// resolveEffective fills effective labels from the corrected sign when present,
+// falling back to the expected session snapshot.
+func (s *Store) resolveEffective(ctx context.Context, row *ExportRow) {
+	row.EffectiveSignID = row.SignID
+	row.EffectiveLabelNe = row.LabelNe
+	row.EffectiveLabelEn = row.LabelEn
+	if row.CorrectedLabel == "" {
+		return
+	}
+	var ne, en string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT vi.label_ne, vi.label_en FROM vocabulary_items vi
+		 JOIN sessions s ON s.vocabulary_import_id = vi.import_id
+		 WHERE s.id=? AND vi.sign_id=? LIMIT 1`,
+		row.SessionID, row.CorrectedLabel).Scan(&ne, &en)
+	if err != nil {
+		return
+	}
+	row.EffectiveSignID = row.CorrectedLabel
+	row.EffectiveLabelNe = ne
+	row.EffectiveLabelEn = en
 }
 
 // ExportCandidates applies state and consent filters, returning eligible samples
@@ -300,6 +326,7 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 		v.Confidence = toNullFloat(conf)
 		v.AutoStartMs, v.AutoEndMs = toNullInt64(nAutoStart), toNullInt64(nAutoEnd)
 		v.AttemptStartMs, v.AttemptEndMs = toNullInt64(nAttStart), toNullInt64(nAttEnd)
+		s.resolveEffective(ctx, &v)
 		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {
@@ -443,4 +470,15 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 	}
 	s.Audit(ctx, "samples.repair_boundaries", "session", sessionID, map[string]any{"repaired": repaired})
 	return repaired, nil
+}
+
+// SetProcessingState updates the independent processing lifecycle of a sample.
+func (s *Store) SetProcessingState(ctx context.Context, sampleID, state string) error {
+	switch state {
+	case "", "not_processed", "queued", "processing", "ready", "outdated", "failed":
+	default:
+		return fmt.Errorf("invalid processing state %q", state)
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE samples SET processing_state=? WHERE id=?`, state, sampleID)
+	return err
 }

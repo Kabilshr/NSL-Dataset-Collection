@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -411,6 +412,13 @@ func TestExportRoundTripWithExactCutAndPrivacy(t *testing.T) {
 		t.Fatalf("GET clip enqueued generation (%d -> %d)", jobsBefore, jobsAfter)
 	}
 
+	h.processApproved(t, detail.ID)
+	// GET clip is now a validated read after explicit processing.
+	if rr := h.do("GET", "/api/v1/samples/"+sampleID+"/clip", nil, nil); rr.StatusCode != 200 {
+		t.Fatalf("processed clip must be 200, got %d", rr.StatusCode)
+	} else {
+		rr.Body.Close()
+	}
 	expBody, _ := json.Marshal(map[string]any{"name": "smoke export", "filters": map[string]any{}})
 	r = h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
 	if r.StatusCode != 202 {
@@ -546,6 +554,7 @@ func TestExportExcludesAfterConsentRevocation(t *testing.T) {
 	if _, err := h.st.RevokeConsent(context.Background(), consents[0].ID, "test revocation"); err != nil {
 		t.Fatal(err)
 	}
+	h.processApproved(t, detail.ID)
 	expBody, _ := json.Marshal(map[string]any{"name": "revoked export"})
 	r := h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
 	exp := decode[store.Export](t, r)
@@ -860,6 +869,7 @@ func TestCollectionFlowAndPrivacy(t *testing.T) {
 	}
 	r.Body.Close()
 
+	h.processApproved(t, started.Session.ID)
 	expBody, _ := json.Marshal(map[string]any{"name": "privacy-export"})
 	r = h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
 	exp := decode[store.Export](t, r)
@@ -1066,4 +1076,148 @@ func TestStorageFailureSurfacesClearly(t *testing.T) {
 		t.Fatalf("missing volume must be 503 storage_unavailable, got %d %s", r.StatusCode, b)
 	}
 	r.Body.Close()
+}
+
+// processApproved explicitly runs the processing pipeline and waits for the
+// sample's clip/landmark assets to become ready.
+func (h *harness) processApproved(t *testing.T, sessionID string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"scope": "approved"})
+	r := h.do("POST", "/api/v1/sessions/"+sessionID+"/process", bytes.NewReader(body), map[string]string{"Content-Type": "application/json"})
+	if r.StatusCode != 202 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("process %d: %s", r.StatusCode, b)
+	}
+	resp := decode[struct {
+		Queued int `json:"queued"`
+	}](t, r)
+	_ = resp
+	deadline := time.Now().Add(60 * time.Second)
+	for time.Now().Before(deadline) {
+		r := h.do("GET", "/api/v1/sessions/"+sessionID+"/processing-summary", nil, nil)
+		counts := decode[map[string]int](t, r)
+		if counts["queued"] == 0 && counts["processing"] == 0 && counts["ready"] > 0 {
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatal("processing did not reach ready")
+}
+
+func TestProcessingVersionSafetyAndLandmarks(t *testing.T) {
+	h := newHarness(t)
+	video := makeWebM(t)
+	imp := h.uploadVocabulary("sign_id,label_ne,label_en\nS1,घर,House\nS2,खाना,Food\n")
+	p := h.participant()
+	body, _ := json.Marshal(map[string]any{"participantId": p.ID, "vocabularyImportId": imp.ID})
+	detail := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions", bytes.NewReader(body), map[string]string{"Content-Type": "application/json"}))
+	started := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}).Body.Close()
+	ev := map[string]any{"seq": 1, "clientEventId": "e1", "type": "next", "labelOrdinal": 1, "repetitionIndex": 1, "mediaMs": 1500, "wallMs": 1}
+	b, _ := json.Marshal(ev)
+	h.do("POST", "/api/v1/sessions/"+detail.ID+"/events", bytes.NewReader(b), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/json"}).Body.Close()
+	h.do("POST", "/api/v1/sessions/"+detail.ID+"/finish", nil, nil).Body.Close()
+	deadline := time.Now().Add(30 * time.Second)
+	var sample store.Sample
+	for time.Now().Before(deadline) {
+		var s struct {
+			Samples []store.Sample `json:"samples"`
+		}
+		r := h.do("GET", "/api/v1/samples?sessionId="+detail.ID, nil, nil)
+		s = decode[struct {
+			Samples []store.Sample `json:"samples"`
+		}](t, r)
+		if len(s.Samples) == 1 && s.Samples[0].State == "proposed" {
+			sample = s.Samples[0]
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if sample.ID == "" {
+		t.Fatal("no proposed sample")
+	}
+	// Approve then explicitly process.
+	cur := decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+sample.ID, nil, nil))
+	patch, _ := json.Marshal(map[string]any{"expectedVersion": cur.Version, "state": "reviewed"})
+	if r := h.do("PATCH", "/api/v1/samples/"+sample.ID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("approve %d %s", r.StatusCode, b)
+	}
+	// Seed a synthetic features artifact so landmark slicing is exercised.
+	root, _ := h.st.SessionVolumeRoot(context.Background(), detail.ID)
+	featDir := filepath.Join(root, "sessions", detail.ID, "features")
+	if err := os.MkdirAll(featDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var feat strings.Builder
+	for tms := 0; tms <= 3000; tms += 100 {
+		feat.WriteString(fmt.Sprintf(`{"tMs":%d,"hands":{"left":[{"x":0.4,"y":0.5,"z":0}],"right":[{"x":0.6,"y":0.5,"z":0}]},"pose":[{"x":0.5,"y":0.5,"z":0}],"face":[{"x":0.5,"y":0.4,"z":0}],"coverage":{"hands":1,"pose":1,"face":1}}`+"\n", tms))
+	}
+	featPath := filepath.Join(featDir, "features-v1.jsonl")
+	if err := os.WriteFile(featPath, []byte(feat.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.st.InsertAsset(context.Background(), store.MediaAsset{
+		SessionID: detail.ID, Kind: "features", RelPath: "sessions/" + detail.ID + "/features/features-v1.jsonl",
+		Format: "jsonl", Model: "test-model", ModelVersion: "test-v1",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.processApproved(t, detail.ID)
+	if a, err := h.st.Asset(context.Background(), detail.ID, "landmarks", sample.ID); err != nil || a.Bytes == 0 {
+		t.Fatalf("landmark asset missing: %v", err)
+	}
+	// Editing the processed annotation must mark processing outdated and make the
+	// old clip ineligible for the new version.
+	cur = decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+sample.ID, nil, nil))
+	trim, _ := json.Marshal(map[string]any{"expectedVersion": cur.Version, "startMs": *cur.StartMs + 100, "endMs": *cur.EndMs - 100})
+	if r := h.do("PATCH", "/api/v1/samples/"+sample.ID, bytes.NewReader(trim), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+		b, _ := io.ReadAll(r.Body)
+		t.Fatalf("trim %d %s", r.StatusCode, b)
+	}
+	if r := h.do("GET", "/api/v1/samples/"+sample.ID+"/clip", nil, nil); r.StatusCode != 409 {
+		t.Fatalf("stale clip must be 409 after edit, got %d", r.StatusCode)
+	} else {
+		r.Body.Close()
+	}
+	// Re-approve without processing: export must exclude (actionable reason), not render.
+	cur = decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+sample.ID, nil, nil))
+	reapprove, _ := json.Marshal(map[string]any{"expectedVersion": cur.Version, "state": "reviewed"})
+	h.do("PATCH", "/api/v1/samples/"+sample.ID, bytes.NewReader(reapprove), map[string]string{"Content-Type": "application/json"}).Body.Close()
+	expBody, _ := json.Marshal(map[string]any{"name": "no assets", "filters": map[string]any{}})
+	r := h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
+	exp := decode[store.Export](t, r)
+	var done store.Export
+	for time.Now().Before(deadline) {
+		done = decode[store.Export](t, h.do("GET", "/api/v1/exports/"+exp.ID, nil, nil))
+		if done.State == "succeeded" || done.State == "failed" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if done.State != "succeeded" || done.SampleCount != 0 || done.ExcludedCount == 0 {
+		t.Fatalf("unprocessed sample must be excluded, got %+v", done)
+	}
+	// Reprocess and export again: now eligible, and validation passes.
+	h.processApproved(t, detail.ID)
+	exp2Body, _ := json.Marshal(map[string]any{"name": "valid export", "filters": map[string]any{"format": "both", "includeNegatives": true}})
+	exp2 := decode[store.Export](t, h.do("POST", "/api/v1/exports", bytes.NewReader(exp2Body), map[string]string{"Content-Type": "application/json"}))
+	var done2 store.Export
+	for time.Now().Before(deadline) {
+		done2 = decode[store.Export](t, h.do("GET", "/api/v1/exports/"+exp2.ID, nil, nil))
+		if done2.State == "succeeded" || done2.State == "failed" {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if done2.State != "succeeded" || done2.SampleCount != 1 {
+		t.Fatalf("reprocessed export failed: %+v", done2)
+	}
+	validation := decode[struct {
+		Valid bool `json:"valid"`
+	}](t, h.do("POST", "/api/v1/exports/"+exp2.ID+"/validate", nil, nil))
+	if !validation.Valid {
+		t.Fatal("dataset validation failed")
+	}
 }

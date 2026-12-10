@@ -195,6 +195,10 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			// Substantive boundary change invalidates current approval.
 			newState = "proposed"
 		}
+		// Any substantive change invalidates the current processed assets.
+		if boundariesChanged || (in.CorrectedLabel != nil && newLabel != curLabel) {
+			_, _ = tx.ExecContext(ctx, `UPDATE samples SET processing_state='outdated' WHERE id=? AND processing_state<>''`, sampleID)
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=COALESCE(?, negative_class), note=?,
 			 corrected_label=COALESCE(?, corrected_label), edit_source=?, version=version+1, updated_at_ms=? WHERE id=?`,

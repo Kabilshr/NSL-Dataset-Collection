@@ -359,6 +359,8 @@ export interface Job {
 }
 
 export interface ExportFilters {
+  format?: "videos" | "landmarks" | "both";
+  includeNegatives?: boolean;
   participantIds?: string[];
   sessionIds?: string[];
   includeStates?: SampleState[];
@@ -400,6 +402,14 @@ export interface ManifestClip {
   endMs: number;
   relpath: string;
   sha256: string;
+  expectedSignId?: string;
+  effectiveSignId?: string;
+  effectiveLabelNe?: string;
+  effectiveLabelEn?: string;
+  annotationVersion?: number;
+  landmarkPath?: string;
+  landmarkFrames?: number;
+  processingState?: string;
 }
 
 export interface Manifest {

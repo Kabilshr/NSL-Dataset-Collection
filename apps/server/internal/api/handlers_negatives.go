@@ -106,13 +106,29 @@ func (s *Server) handleNegativeCandidates(w http.ResponseWriter, r *http.Request
 		}
 		runStart = -1
 	}
-	low := func(p *float64) bool { return p != nil && *p < 0.10 }
-	noTrack := func(p *float64) bool { return p == nil }
+	quietPoint := func(p activityPoint) bool {
+		// Missing tracking alone is NOT evidence of inactivity. Require at least
+		// one tracked hand at low movement, plus low arm and face movement when known.
+		if p.Left == nil && p.Right == nil {
+			return false
+		}
+		lowHand := func(v *float64) bool { return v == nil || *v < 0.10 }
+		if !lowHand(p.Left) || !lowHand(p.Right) {
+			return false
+		}
+		if p.Arms != nil && *p.Arms >= 0.15 {
+			return false
+		}
+		if p.Face != nil && *p.Face >= 0.15 {
+			return false
+		}
+		return true
+	}
 	for _, p := range points {
 		if p.TMs > dur && dur > 0 {
 			break
 		}
-		quiet := (low(p.Left) || noTrack(p.Left)) && (low(p.Right) || noTrack(p.Right))
+		quiet := quietPoint(p)
 		if quiet {
 			if runStart < 0 {
 				runStart = p.TMs

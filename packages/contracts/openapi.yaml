@@ -682,6 +682,60 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Timeline" }
+  /api/v1/sessions/{sessionId}/process:
+    post:
+      tags: [sessions]
+      operationId: processSession
+      description: Explicitly queue version-snapshot clip/landmark processing for approved samples.
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                scope: { type: string, enum: [approved, selected] }
+                sampleIds: { type: array, items: { type: string } }
+                includeNegative: { type: boolean, default: false }
+      responses:
+        "202":
+          description: queued counts
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  eligible: { type: integer }
+                  alreadyReady: { type: integer }
+                  queued: { type: integer }
+                  excluded:
+                    type: array
+                    items: { type: object }
+  /api/v1/sessions/{sessionId}/processing-summary:
+    get:
+      tags: [sessions]
+      operationId: processingSummary
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      responses:
+        "200":
+          description: processing lifecycle counts
+          content:
+            application/json:
+              schema: { type: object, additionalProperties: { type: integer } }
+  /api/v1/exports/{exportId}/validate:
+    post:
+      tags: [exports]
+      operationId: validateExport
+      description: Structural dataset validation (files, checksums, decode, durations, landmark counts, privacy).
+      parameters:
+        - { name: exportId, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: validation summary
+          content:
+            application/json:
+              schema: { type: object }
   /api/v1/sessions/{sessionId}/activity:
     get:
       tags: [sessions]

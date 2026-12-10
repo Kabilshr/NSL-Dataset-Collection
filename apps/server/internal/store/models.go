@@ -287,6 +287,8 @@ type Job struct {
 }
 
 type ExportFilters struct {
+	Format                  string   `json:"format,omitempty"` // videos | landmarks | both
+	IncludeNegatives        bool     `json:"includeNegatives,omitempty"`
 	ParticipantIDs          []string `json:"participantIds,omitempty"`
 	SessionIDs              []string `json:"sessionIds,omitempty"`
 	IncludeStates           []string `json:"includeStates,omitempty"`
@@ -312,17 +314,25 @@ type Export struct {
 }
 
 type ManifestClip struct {
-	SampleID        string `json:"sampleId"`
-	ParticipantCode string `json:"participantCode"`
-	SignID          string `json:"signId"`
-	LabelNe         string `json:"labelNe"`
-	LabelEn         string `json:"labelEn,omitempty"`
-	RepetitionIndex int    `json:"repetitionIndex"`
-	NegativeClass   string `json:"negativeClass,omitempty"`
-	StartMs         int64  `json:"startMs"`
-	EndMs           int64  `json:"endMs"`
-	RelPath         string `json:"relpath"`
-	SHA256          string `json:"sha256"`
+	SampleID          string `json:"sampleId"`
+	ExpectedSignID    string `json:"expectedSignId,omitempty"`
+	EffectiveSignID   string `json:"effectiveSignId,omitempty"`
+	EffectiveLabelNe  string `json:"effectiveLabelNe,omitempty"`
+	EffectiveLabelEn  string `json:"effectiveLabelEn,omitempty"`
+	AnnotationVersion int    `json:"annotationVersion,omitempty"`
+	LandmarkPath      string `json:"landmarkPath,omitempty"`
+	LandmarkFrames    int    `json:"landmarkFrames,omitempty"`
+	ProcessingState   string `json:"processingState,omitempty"`
+	ParticipantCode   string `json:"participantCode"`
+	SignID            string `json:"signId"`
+	LabelNe           string `json:"labelNe"`
+	LabelEn           string `json:"labelEn,omitempty"`
+	RepetitionIndex   int    `json:"repetitionIndex"`
+	NegativeClass     string `json:"negativeClass,omitempty"`
+	StartMs           int64  `json:"startMs"`
+	EndMs             int64  `json:"endMs"`
+	RelPath           string `json:"relpath"`
+	SHA256            string `json:"sha256"`
 }
 
 type Manifest struct {
