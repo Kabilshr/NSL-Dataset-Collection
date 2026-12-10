@@ -144,3 +144,11 @@ keeping one container; the segment fallback remains only for recorders without i
 Safety net: probe compares decoded duration to the last chunk's capture clock and
 fails the session with an explicit "capture mismatch" reason if the media is more
 than 2 s shorter, so incomplete footage can never look like a completed session.
+# Dataset Explorer
+
+- Use virtual, metadata-backed organization rather than changing physical
+  storage paths. Registered assets and configured volumes remain authoritative;
+  browsing must not enqueue clip generation.
+- Registered asset sizes are not total disk usage: chunks, caches, export
+  directories and unregistered historical files are separate. Do not silently
+  clean up or present that subtotal as a physical disk-usage measurement.

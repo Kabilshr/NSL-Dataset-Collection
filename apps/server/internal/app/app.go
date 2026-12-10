@@ -423,8 +423,7 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	if hashErr != nil {
 		return hashErr
 	}
-	_ = a.Store.DeleteAssets(ctx, s.SessionID, "clip")
-	if _, err := a.Store.DB().ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, p.SampleID); err != nil {
+	if err := a.Store.DeleteSampleAssets(ctx, p.SampleID, "clip"); err != nil {
 		return err
 	}
 	if err := a.Store.InsertAsset(ctx, store.MediaAsset{
@@ -440,6 +439,7 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 		return err
 	}
 	_ = a.Store.SetProcessingState(ctx, p.SampleID, "processing")
+	a.Bus.Publish("processing", map[string]any{"sessionId": s.SessionID, "sampleId": p.SampleID})
 	return nil
 }
 
@@ -489,8 +489,9 @@ func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
 	if info != nil {
 		size = info.Size()
 	}
-	_ = a.Store.DeleteAssets(ctx, s.SessionID, "landmarks")
-	_, _ = a.Store.DB().ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='landmarks'`, p.SampleID)
+	if err := a.Store.DeleteSampleAssets(ctx, p.SampleID, "landmarks"); err != nil {
+		return err
+	}
 	if err := a.Store.InsertAsset(ctx, store.MediaAsset{
 		SessionID: s.SessionID, SampleID: p.SampleID, Kind: "landmarks", RelPath: outRel,
 		Bytes: size, SHA256: sum, Format: "jsonl", Model: feat.Model, ModelVersion: feat.ModelVersion,
@@ -499,6 +500,7 @@ func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
 	}
 	_ = n
 	_ = a.Store.SetProcessingState(ctx, p.SampleID, "ready")
+	a.Bus.Publish("processing", map[string]any{"sessionId": s.SessionID, "sampleId": p.SampleID})
 	return nil
 }
 

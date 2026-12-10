@@ -1,5 +1,18 @@
 # Implementation handoff — Review Editor Batch 1 (annotation foundation)
 
+## Dataset Explorer (core integration; acceptance pending)
+The explorer is a read-only metadata view; it does not relocate recordings or
+create clips. Its storage category covers registered assets, not complete disk
+usage. Unregistered historical files are not automatically discovered or
+removed. Researcher acceptance, including disconnected-volume behavior on the
+actual device, remains pending.
+API supports categories, logical grouping, search, paging, registered media and
+bounded JSONL previews. Grid/list preference, inspector and review links are
+available. Not all requested filtering, thumbnail, coverage, historical-file or
+export-content features are implemented. An independent review flagged the
+registered-versus-physical availability distinction and scalability of the
+storage/sign grouping query; neither constitutes physical-device validation.
+
 Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted; see below. Suite: 6 Go packages ok, web tests 56 pass.
 
 ## Completed

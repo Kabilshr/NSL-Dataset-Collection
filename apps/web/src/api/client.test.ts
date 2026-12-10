@@ -123,6 +123,37 @@ describe("API client", () => {
     }
   });
 
+  it("requests explorer pages with only the supplied filters", async () => {
+    let capturedUrl = "";
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      capturedUrl = String(input);
+      return jsonResponse({ folders: [], items: [], total: 0, limit: 50, offset: 0 });
+    }) as unknown as typeof fetch;
+    const api = createApiClient({ baseUrl: "/api/v1", fetchImpl });
+
+    await api.getExplorer({
+      category: "positive",
+      group: "participant",
+      key: "NSL 01",
+      q: "घर",
+      limit: 50,
+      offset: 100,
+      sort: "name",
+    });
+    const params = new URL(capturedUrl, "http://local").searchParams;
+    expect(capturedUrl.startsWith("/api/v1/explorer?")).toBe(true);
+    expect(params.get("category")).toBe("positive");
+    expect(params.get("group")).toBe("participant");
+    expect(params.get("key")).toBe("NSL 01");
+    expect(params.get("q")).toBe("घर");
+    expect(params.get("sort")).toBe("name");
+    expect(params.get("limit")).toBe("50");
+    expect(params.get("offset")).toBe("100");
+
+    await api.getExplorer({ category: "originals", group: "sign" });
+    expect(capturedUrl).toBe("/api/v1/explorer?category=originals&group=sign");
+  });
+
   it("exposes stable source, clip and manifest URLs", () => {
     const api = createApiClient({ baseUrl: "/api/v1" });
     expect(api.sourceUrl("a b")).toBe("/api/v1/sessions/a%20b/source");

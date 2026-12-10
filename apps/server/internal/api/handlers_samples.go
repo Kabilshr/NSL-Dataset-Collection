@@ -106,7 +106,7 @@ func (s *Server) adoptClipIfValid(ctx context.Context, sample store.SampleDetail
 	if dur < want-750 || dur > want+750 {
 		return false, errors.New("duration mismatch")
 	}
-	_ = s.App.Store.DeleteAssets(ctx, sample.SessionID, "clip")
+	_ = s.App.Store.DeleteSampleAssets(ctx, sample.ID, "clip")
 	return true, s.App.Store.InsertAsset(ctx, store.MediaAsset{
 		SessionID: sample.SessionID, SampleID: sample.ID, Kind: "clip", RelPath: rel,
 		Bytes: info.Size(), DurationMs: &dur, Format: "mp4",

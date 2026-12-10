@@ -1,5 +1,19 @@
 # Project state
 
+## Dataset Explorer (automated integration; acceptance pending)
+- Read-only metadata-backed inventory and registered-asset streaming; no files
+  moved and no clip-generation jobs created by browsing. Sample-scoped asset
+  registration fixes the existing cross-sample metadata deletion defect.
+- Automated regression: `bun run test` (contracts, typecheck, Go tests/vet,
+  82 web tests); production build passed. Independent audit and review completed.
+- Browser checks reported category/group navigation and streamed previews on
+  synthetic fixtures at 1440×900 and 1024×768. These are not researcher
+  acceptance; manual and physical-device checks remain pending.
+- Remaining gaps: registered availability does not prove the disk is online;
+  historical unregistered files, actual disk totals and complete export contents
+  are not inventoried. Filtering, thumbnails, coverage and scale need further
+  work; scratch sign-group query measured 164 ms on 42,200 asset rows.
+
 ## Recording reliability (2026-12-08)
 NSL01 recovered from a false "failed": WebM duration probe fallback, media-derived durations,
 absolute worker paths, reprocess endpoint (+Retry processing) and truthful recording warnings.

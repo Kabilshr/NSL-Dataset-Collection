@@ -101,6 +101,12 @@ var migrations = []struct {
 		  AND auto_start_ms IS NULL AND auto_end_ms IS NULL
 		  AND edit_source = 'automatic';
 	`},
+	// Explorer asset lookups are sample-scoped and kind-filtered; this index
+	// keeps the read-only inventory independent of session size.
+	{7, `
+		CREATE INDEX IF NOT EXISTS idx_media_assets_sample ON media_assets(sample_id, kind);
+		CREATE INDEX IF NOT EXISTS idx_media_assets_kind ON media_assets(kind);
+	`},
 }
 
 func (s *Store) migrate() error {

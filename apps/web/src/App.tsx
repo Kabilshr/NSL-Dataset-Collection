@@ -3,6 +3,7 @@ import { AppProvider, useApp, type View } from "./state/AppProvider";
 import { Banner } from "./components/Banner";
 import { CollectScreen } from "./screens/CollectScreen";
 import { ExportsScreen } from "./screens/ExportsScreen";
+import { ExplorerScreen } from "./screens/ExplorerScreen";
 import { RecordingsScreen } from "./screens/RecordingsScreen";
 import { ReviewEditor } from "./screens/ReviewEditor";
 import { SettingsScreen } from "./screens/SettingsScreen";
@@ -14,12 +15,14 @@ const NAV: Array<{ id: View; label: string }> = [
   { id: "vocabulary", label: "Vocabulary" },
   { id: "recordings", label: "Recordings" },
   { id: "review", label: "Review" },
+  { id: "explorer", label: "Explorer" },
   { id: "exports", label: "Exports" },
   { id: "settings", label: "Settings" },
 ];
 
 function currentHash(): { volunteerSessionId: string | null; view: View } {
-  const hash = window.location.hash.replace(/^#\/?/, "");
+  const raw = window.location.hash.replace(/^#\/?/, "");
+  const [hash = ""] = raw.split("?");
   const [part, id] = hash.split("/");
   if (part === "volunteer" && id) return { volunteerSessionId: id, view: "collect" };
   const known = NAV.find((item) => item.id === part);
@@ -127,6 +130,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
         {view === "vocabulary" ? <VocabularyScreen /> : null}
         {view === "recordings" ? <RecordingsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
         {view === "review" ? <ReviewEditor sessionId={reviewSessionId || ""} onBack={() => { setView("recordings"); window.location.hash = "#/recordings"; }} /> : null}
+        {view === "explorer" ? <ExplorerScreen /> : null}
         {view === "exports" ? <ExportsScreen /> : null}
         {view === "settings" ? <SettingsScreen /> : null}
       </main>

@@ -19,6 +19,7 @@ tags:
   - name: jobs
   - name: exports
   - name: settings
+  - name: explorer
 
 paths:
   /api/v1/health:
@@ -1191,6 +1192,154 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/Stats" }
 
+  /api/v1/explorer:
+    get:
+      tags: [explorer]
+      operationId: getExplorer
+      description: |
+        Read-only, metadata-backed inventory of already registered data. It never
+        scans the disk for unknown files, never moves or rewrites data and never
+        enqueues clip or processing jobs.
+
+        Categories:
+        - `originals`: registered `source` media assets (immutable raw recordings).
+        - `positive`: samples with `labelOrdinal > 0` (every review state is listed;
+          `state` is exposed so the caller can filter visually).
+        - `negative`: samples with `labelOrdinal = 0`; the folder key is
+          `negativeClass` (`unlabeled` when empty).
+        - `exports`: export bundle rows; `manifestUrl` is present only for
+          succeeded exports with a manifest.
+        - `storage`: registered `source`, `clip`, `landmarks` and `features`
+          media assets. Internal staging chunks, thumbnail caches and export
+          directories are not counted here.
+
+        Folders group the same filtered inventory: an item linked to several
+        signs (a raw session, an export bundle or a session-level feature file)
+        appears in each sign folder, so folder counts are membership counts and
+        may exceed `total`. Folders are not narrowed by `key`, so navigation
+        stays stable while an item page is selected. `q` applies to both folders
+        and items. Unknown `sort` values fall back to the default
+        (`created_desc`).
+      parameters:
+        - name: category
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [originals, positive, negative, exports, storage]
+        - name: group
+          in: query
+          required: false
+          description: Folder grouping; all four groups are supported for every category.
+          schema:
+            type: string
+            enum: [sign, participant, session, category]
+            default: category
+        - name: key
+          in: query
+          required: false
+          description: Exact folder key to restrict items to (for example NSL01, a session id, a sign id, an export state or a media kind). Folders remain unfiltered.
+          schema: { type: string }
+        - name: q
+          in: query
+          required: false
+          description: |
+            Case-insensitive substring search over the category's visible text:
+            samples search participant code, sign/label, negative class, state and
+            session id; originals search participant, relative path, format and
+            session id; exports search name, state and export id; storage searches
+            participant, relative path, asset kind and session id. Maximum 200
+            characters.
+          schema: { type: string, maxLength: 200 }
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: offset
+          in: query
+          required: false
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: sort
+          in: query
+          required: false
+          description: |
+            Stable ordering. `created`/`created_desc` use registration time,
+            `name` sorts the display label/path, `size` uses bytes for
+            originals/storage, the annotated interval length for samples and
+            `sampleCount` for exports.
+          schema:
+            type: string
+            enum: ["", name, name_desc, created, created_desc, size, size_desc]
+      responses:
+        "200":
+          description: inventory page
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExplorerPage" }
+        "400":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/explorer/assets/{assetId}/media:
+    get:
+      tags: [explorer]
+      operationId: getExplorerAssetMedia
+      description: |
+        Serve bytes for one registered `media_assets` row. The path is resolved
+        from SQLite to a registered volume; no caller-supplied path is accepted.
+        Meta and JSONL kinds are also downloadable. HTTP Range requests are
+        supported (`206 Partial Content`), so large originals are streamed rather
+        than buffered.
+      parameters:
+        - $ref: "#/components/parameters/AssetId"
+        - name: download
+          in: query
+          required: false
+          description: When `1`, add an attachment Content-Disposition using the stored asset file name.
+          schema: { type: string, enum: ["1"] }
+      responses:
+        "200":
+          description: full registered asset
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "206":
+          description: ranged registered asset
+          content:
+            application/octet-stream:
+              schema: { type: string, format: binary }
+        "404":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/explorer/assets/{assetId}/preview:
+    get:
+      tags: [explorer]
+      operationId: getExplorerAssetPreview
+      description: |
+        Bounded JSONL preview for registered `landmarks` or `features` assets
+        only. At most 500 frames, 4 MiB read and 1 MiB per line. Invalid JSON
+        lines are counted, not returned. Files are never modified or regenerated.
+      parameters:
+        - $ref: "#/components/parameters/AssetId"
+        - name: limit
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 500, default: 100 }
+        - name: offset
+          in: query
+          required: false
+          description: Number of non-empty JSONL lines to skip (maximum 1000000).
+          schema: { type: integer, minimum: 0, maximum: 1000000, default: 0 }
+      responses:
+        "200":
+          description: bounded frame window
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ExplorerPreview" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+
 components:
   parameters:
     SessionId:
@@ -1217,6 +1366,12 @@ components:
       name: importId
       in: path
       required: true
+      schema: { type: string }
+    AssetId:
+      name: assetId
+      in: path
+      required: true
+      description: Registered media asset id (`media_assets.id`), never a file path.
       schema: { type: string }
 
   responses:
@@ -1745,3 +1900,130 @@ components:
           properties:
             usedBytes: { type: integer, format: int64 }
             freeBytes: { type: integer, format: int64 }
+
+    ExplorerFolder:
+      type: object
+      required: [key, name, count]
+      properties:
+        key: { type: string }
+        name: { type: string }
+        count:
+          type: integer
+          description: Number of items linked to this folder (membership count).
+
+    ExplorerItem:
+      type: object
+      description: |
+        Unified inventory row. Only the fields relevant to the selected category
+        are present; absent optional fields mean "not applicable". `id` is the
+        asset id for originals/storage, the sample id for positive/negative, and
+        the export id for exports. `path` and `name` are display metadata only;
+        bytes are always fetched through `/api/v1/explorer/assets/{assetId}/media`.
+      required: [id, category, name]
+      properties:
+        id: { type: string }
+        category:
+          type: string
+          enum: [originals, positive, negative, exports, storage]
+        name: { type: string }
+        kind:
+          type: string
+          description: "`original`, `positive`, `negative`, `export`, or a storage asset kind: `source`, `clip`, `landmarks`, `features`."
+        path:
+          type: string
+          description: Stored relative path for display. Never accepted back as a path parameter.
+        sizeBytes: { type: integer, format: int64 }
+        freeBytes:
+          type: integer
+          format: int64
+          description: Free space reported for the owning volume (storage rows).
+        createdAtMs: { type: integer, format: int64 }
+        updatedAtMs: { type: integer, format: int64 }
+        durationMs: { type: integer, format: int64 }
+        participantCode: { type: string }
+        sessionId: { type: string }
+        sampleId: { type: string }
+        exportId: { type: string }
+        signId:
+          type: string
+          description: Effective sign id (corrected label wins); for negatives this equals the negative class or `unlabeled`.
+        labelNe: { type: string }
+        labelEn: { type: string }
+        expectedSignId:
+          type: string
+          description: Sign id snapshotted on the session label before any correction.
+        negativeClass: { type: string }
+        repetitionIndex: { type: integer }
+        version: { type: integer }
+        processingState: { type: string }
+        state:
+          type: string
+          description: Sample review state, session state for originals, or export state.
+        format: { type: string }
+        sha256: { type: string }
+        mimeType: { type: string }
+        mediaAssetId:
+          type: string
+          description: Registered media asset for `url`/`downloadUrl`.
+        landmarkAssetId:
+          type: string
+          description: Registered landmark/feature asset for `previewUrl`.
+        url:
+          type: string
+          description: Relative media endpoint for playable assets (originals and clip samples).
+        downloadUrl:
+          type: string
+          description: Same media endpoint with `?download=1`.
+        previewUrl:
+          type: string
+          description: Bounded JSONL preview endpoint for landmark/feature assets.
+        available:
+          type: boolean
+          description: Whether a relevant asset is registered; the file or its volume may still be unavailable.
+        note: { type: string }
+        manifestUrl:
+          type: string
+          description: Existing manifest endpoint, present only for succeeded exports.
+        manifestSha256: { type: string }
+        sampleCount: { type: integer }
+        excludedCount: { type: integer }
+        startMs: { type: integer, format: int64 }
+        endMs: { type: integer, format: int64 }
+        completedAtMs: { type: integer, format: int64 }
+
+    ExplorerPage:
+      type: object
+      required: [folders, items, total, limit, offset]
+      properties:
+        folders:
+          type: array
+          items: { $ref: "#/components/schemas/ExplorerFolder" }
+        items:
+          type: array
+          items: { $ref: "#/components/schemas/ExplorerItem" }
+        total:
+          type: integer
+          description: Items matching category, q and key (independent of pagination).
+        limit: { type: integer }
+        offset: { type: integer }
+
+    ExplorerPreview:
+      type: object
+      required: [assetId, kind, offset, limit, frames, invalidLines, truncated, fileBytes]
+      properties:
+        assetId: { type: string }
+        kind:
+          type: string
+          enum: [landmarks, features]
+        offset: { type: integer }
+        limit: { type: integer }
+        frames:
+          type: array
+          description: Raw parsed JSONL objects/values in file order; invalid lines are omitted.
+          items: {}
+        invalidLines: { type: integer }
+        truncated:
+          type: boolean
+          description: True when more lines exist beyond this window or a byte/line bound stopped the read.
+        fileBytes: { type: integer, format: int64 }
+        note: { type: string }

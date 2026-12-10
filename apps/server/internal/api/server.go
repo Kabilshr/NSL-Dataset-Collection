@@ -143,6 +143,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/exports/{exportId}/validate", s.handleValidateExport)
 
 	mux.HandleFunc("GET /api/v1/stats", s.handleStats)
+	mux.HandleFunc("GET /api/v1/explorer", s.handleExplorer)
+	mux.HandleFunc("GET /api/v1/explorer/assets/{assetId}/media", s.handleExplorerAssetMedia)
+	mux.HandleFunc("GET /api/v1/explorer/assets/{assetId}/preview", s.handleExplorerAssetPreview)
 	mux.HandleFunc("POST /api/v1/collection/reserve", s.handleReserveParticipant)
 	mux.HandleFunc("GET /api/v1/collection/config", s.handleGetCollectionConfig)
 	mux.HandleFunc("PUT /api/v1/collection/config", s.handlePutCollectionConfig)

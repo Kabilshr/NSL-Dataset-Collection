@@ -62,8 +62,18 @@ func (s *Store) SetAssetDuration(ctx context.Context, sessionID, kind string, du
 	return err
 }
 
+// DeleteAssets removes session-wide asset registrations of one kind. It is only
+// for session-level artifacts (source, features). Sample-derived artifacts must
+// use DeleteSampleAssets so other samples keep their registrations.
 func (s *Store) DeleteAssets(ctx context.Context, sessionID, kind string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM media_assets WHERE session_id=? AND kind=?`, sessionID, kind)
+	return err
+}
+
+// DeleteSampleAssets removes stale registrations for one sample only. Rows are
+// metadata; files on disk are never deleted by this operation.
+func (s *Store) DeleteSampleAssets(ctx context.Context, sampleID, kind string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind=?`, sampleID, kind)
 	return err
 }
 

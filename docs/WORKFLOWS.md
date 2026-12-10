@@ -36,3 +36,12 @@ current-version, processed assets are included; missing/outdated assets are excl
 reasons. “Validate” checks files, checksums, decode, durations, landmark frame counts, duplicate
 ids, effective labels and name leakage. Manifests: manifest.json/csv/xlsx + checksums.sha256;
 effective labels used, expected labels retained as provenance.
+
+## Dataset Explorer
+Explorer browses a virtual inventory without moving files or processing clips.
+Choose a category and grouping, search, then select an item for its metadata and
+available preview. Review links return to the existing annotation workflow.
+Storage inventory reflects registered assets, not complete on-disk usage:
+chunks, caches, exports and unregistered historical files are not included.
+Registration alone does not guarantee a disconnected volume or file is available.
+Pseudonymous video remains identifiable. Researcher acceptance is pending.

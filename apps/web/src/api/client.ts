@@ -30,6 +30,7 @@ import type {
   Volume,
   EventInput,
 } from "@nsl/contracts";
+import type { ExplorerPage, ExplorerQuery } from "./explorer";
 
 const REQUEST_TIMEOUT_MS = 20_000;
 
@@ -371,6 +372,20 @@ export function createApiClient(options: ApiClientOptions = {}) {
       `${baseUrl}/exports/${encodeURIComponent(exportId)}/manifest${queryString({ format })}`,
 
     getStats: () => request<Stats>("/stats"),
+
+    /** Read-only dataset browsing. This never enqueues clip generation. */
+    getExplorer: (query: ExplorerQuery) =>
+      request<ExplorerPage>(
+        `/explorer${queryString({
+          category: query.category,
+          group: query.group,
+          key: query.key,
+          q: query.q,
+          sort: query.sort,
+          limit: query.limit,
+          offset: query.offset,
+        })}`,
+      ),
 
     getCollectionConfig: () =>
       request<{ configured: boolean; config?: CollectionConfig }>("/collection/config"),

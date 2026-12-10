@@ -12,7 +12,7 @@ import type {
 } from "@nsl/contracts";
 import { createApiClient, errorMessage, subscribeEvents, type ApiClient } from "../api/client";
 
-export type View = "collect" | "vocabulary" | "recordings" | "review" | "exports" | "settings";
+export type View = "collect" | "vocabulary" | "recordings" | "review" | "explorer" | "exports" | "settings";
 
 export interface ToastMessage {
   id: number;

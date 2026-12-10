@@ -15,6 +15,8 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
 - [ ] External drive: register, record, finalize, remount, re-check.
 - [ ] Offline: disconnect network after setup; collection/review/processing must work.
 - [ ] Real NSL boundary accuracy with consented, annotated recordings (not automated).
+- [ ] Researcher manually checks Dataset Explorer navigation, previews, asset
+      availability and review links, including a disconnected external volume.
 
 ## Known limitations
 - Safari/mp4 capture unverified and disabled.
