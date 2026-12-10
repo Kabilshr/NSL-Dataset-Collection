@@ -1,6 +1,6 @@
 # Implementation handoff — Review Editor Batch 1 (annotation foundation)
 
-Latest commit: see `git log`. Suite: 6 Go packages ok, web tests 56 pass.
+Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted; see below. Suite: 6 Go packages ok, web tests 56 pass.
 
 ## Completed
 - **Migration v3** (`internal/store/db.go`): `samples.auto_start_ms/auto_end_ms/attempt_start_ms/attempt_end_ms/processing_state/corrected_label`, plus `session_operations` (persistent, refresh-safe history) and `session_ops_cursor`.
@@ -9,6 +9,9 @@ Latest commit: see `git log`. Suite: 6 Go packages ok, web tests 56 pass.
 - **Bulk trim**: absolute offsets computed from `auto_start/auto_end` (never cumulative), protected by default (approved + individually edited), preview flag, atomic apply, single undoable operation.
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
+
+## Attempted fix, reverted (P1)
+Batch 2 attempted the version-counter unification (`nextAnnotationVersion` shared counter) but introduced placeholder/count mismatches under time pressure and was REVERTED to the Batch 1 state (`editor.go`, `samples.go`, `editor_test.go` restored from `f6cb9bd`). The suite is green; the undo/redo test remains skipped. The fix direction below stands and should be implemented with careful per-statement placeholder auditing:
 
 ## Known bug (P1 — fix first in Batch 2)
 `sample_versions` UNIQUE(sample_id, version) collision in the undo/redo path
