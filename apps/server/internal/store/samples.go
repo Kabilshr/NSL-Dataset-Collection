@@ -16,7 +16,8 @@ func (s *Store) sampleColumns() string {
 	return `sm.id, sm.session_id, sm.label_ordinal, COALESCE(sl.sign_id,''), COALESCE(sl.label_ne,''),
 		sm.repetition_index, sm.state, sm.start_ms, sm.end_ms, sm.start_source, sm.end_source,
 		sm.confidence, sm.uncertainty_ms, sm.negative_class, sm.version, sm.created_at_ms, sm.updated_at_ms,
-		sm.note`
+		sm.note, COALESCE(sl.label_en,''), sm.corrected_label, sm.auto_start_ms, sm.auto_end_ms,
+		sm.attempt_start_ms, sm.attempt_end_ms, sm.edit_source, sm.processing_state`
 }
 
 func scanSample(sc interface{ Scan(...any) error }) (Sample, error) {
@@ -24,7 +25,8 @@ func scanSample(sc interface{ Scan(...any) error }) (Sample, error) {
 	var start, end, unc sql.NullInt64
 	var conf sql.NullFloat64
 	err := sc.Scan(&v.ID, &v.SessionID, &v.LabelOrdinal, &v.SignID, &v.LabelNe, &v.RepetitionIndex, &v.State,
-		&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note)
+		&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note,
+		&v.ExpectedLabelEn, &v.CorrectedLabel, &v.AutoStartMs, &v.AutoEndMs, &v.AttemptStartMs, &v.AttemptEndMs, &v.EditSource, &v.ProcessingState)
 	if err != nil {
 		return v, err
 	}
@@ -85,6 +87,22 @@ func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) 
 		return d, err
 	}
 	d.Sample = sm
+	// Effective label resolution: corrected label wins when present.
+	d.Sample.EffectiveSignID = sm.SignID
+	d.Sample.EffectiveLabelNe = sm.LabelNe
+	d.Sample.EffectiveLabelEn = sm.ExpectedLabelEn
+	if sm.CorrectedLabel != "" {
+		d.Sample.EffectiveSignID = sm.CorrectedLabel
+		var en, ne string
+		if err := s.db.QueryRowContext(ctx,
+			`SELECT vi.label_ne, vi.label_en FROM vocabulary_items vi
+			 JOIN vocabulary_imports vii ON vii.id = vi.import_id
+			 JOIN sessions s ON s.vocabulary_import_id = vii.id
+			 WHERE s.id=? AND vi.sign_id=?`, sm.SessionID, sm.CorrectedLabel).Scan(&ne, &en); err == nil {
+			d.Sample.EffectiveLabelNe = ne
+			d.Sample.EffectiveLabelEn = en
+		}
+	}
 	var anchorEvent, algorithm string
 	_ = s.db.QueryRowContext(ctx, `SELECT anchor_event_id, algorithm_version FROM samples WHERE id=?`, id).Scan(&anchorEvent, &algorithm)
 	if anchorEvent != "" || algorithm != "" {
@@ -270,13 +288,18 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 		var v ExportRow
 		var start, end, unc sql.NullInt64
 		var conf sql.NullFloat64
+		var nAutoStart, nAutoEnd, nAttStart, nAttEnd sql.NullInt64
 		if err := rows.Scan(&v.ID, &v.SessionID, &v.LabelOrdinal, &v.SignID, &v.LabelNe, &v.RepetitionIndex, &v.State,
 			&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note,
+			&v.ExpectedLabelEn, &v.CorrectedLabel, &nAutoStart, &nAutoEnd, &nAttStart, &nAttEnd,
+			&v.EditSource, &v.ProcessingState,
 			&v.ParticipantID, &v.ParticipantCode, &v.LabelEn, &v.SourceRelPath); err != nil {
 			return nil, nil, err
 		}
 		v.StartMs, v.EndMs, v.UncertaintyMs = toNullInt64(start), toNullInt64(end), toNullInt64(unc)
 		v.Confidence = toNullFloat(conf)
+		v.AutoStartMs, v.AutoEndMs = toNullInt64(nAutoStart), toNullInt64(nAutoEnd)
+		v.AttemptStartMs, v.AttemptEndMs = toNullInt64(nAttStart), toNullInt64(nAttEnd)
 		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {

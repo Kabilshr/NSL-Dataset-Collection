@@ -3,12 +3,12 @@ package store
 // Wire-shaped models. JSON tags mirror packages/contracts/src/types.ts.
 
 type Settings struct {
-	DefaultVolumeID   string           `json:"defaultVolumeId,omitempty"`
-	TargetRepetitions int              `json:"targetRepetitions"`
-	AutoProvisional   bool             `json:"autoProvisional"`
-	RecordingProfile  RecordingProfile `json:"recordingProfile"`
-	RetentionDays     int              `json:"retentionDays,omitempty"`
-	ContactEmail      string           `json:"contactEmail,omitempty"`
+	DefaultVolumeID   string            `json:"defaultVolumeId,omitempty"`
+	TargetRepetitions int               `json:"targetRepetitions"`
+	AutoProvisional   bool              `json:"autoProvisional"`
+	RecordingProfile  RecordingProfile  `json:"recordingProfile"`
+	RetentionDays     int               `json:"retentionDays,omitempty"`
+	ContactEmail      string            `json:"contactEmail,omitempty"`
 	ActiveConfig      *CollectionConfig `json:"activeConfig,omitempty"`
 }
 
@@ -86,8 +86,8 @@ type Participant struct {
 
 // CollectionConfig is the persisted "configure once" state.
 type CollectionConfig struct {
-	ImportID    string         `json:"importId"`
-	Ordinals    []int          `json:"ordinals"`
+	ImportID     string         `json:"importId"`
+	Ordinals     []int          `json:"ordinals"`
 	PerLabelReps map[string]int `json:"perLabelReps,omitempty"`
 }
 
@@ -203,24 +203,35 @@ type ClockFit struct {
 }
 
 type Sample struct {
-	ID              string   `json:"id"`
-	SessionID       string   `json:"sessionId"`
-	LabelOrdinal    int      `json:"labelOrdinal"`
-	SignID          string   `json:"signId"`
-	LabelNe         string   `json:"labelNe"`
-	RepetitionIndex int      `json:"repetitionIndex"`
-	State           string   `json:"state"`
-	StartMs         *int64   `json:"startMs,omitempty"`
-	EndMs           *int64   `json:"endMs,omitempty"`
-	StartSource     string   `json:"startSource,omitempty"`
-	EndSource       string   `json:"endSource,omitempty"`
-	Confidence      *float64 `json:"confidence,omitempty"`
-	UncertaintyMs   *int64   `json:"uncertaintyMs,omitempty"`
-	NegativeClass   string   `json:"negativeClass,omitempty"`
-	Note            string   `json:"note,omitempty"`
-	Version         int      `json:"version"`
-	CreatedAtMs     int64    `json:"createdAtMs"`
-	UpdatedAtMs     int64    `json:"updatedAtMs"`
+	ID               string   `json:"id"`
+	SessionID        string   `json:"sessionId"`
+	LabelOrdinal     int      `json:"labelOrdinal"`
+	SignID           string   `json:"signId"`
+	LabelNe          string   `json:"labelNe"`
+	RepetitionIndex  int      `json:"repetitionIndex"`
+	State            string   `json:"state"`
+	StartMs          *int64   `json:"startMs,omitempty"`
+	EndMs            *int64   `json:"endMs,omitempty"`
+	StartSource      string   `json:"startSource,omitempty"`
+	EndSource        string   `json:"endSource,omitempty"`
+	Confidence       *float64 `json:"confidence,omitempty"`
+	UncertaintyMs    *int64   `json:"uncertaintyMs,omitempty"`
+	NegativeClass    string   `json:"negativeClass,omitempty"`
+	Note             string   `json:"note,omitempty"`
+	CorrectedLabel   string   `json:"correctedLabel,omitempty"`
+	ExpectedLabelEn  string   `json:"expectedLabelEn,omitempty"`
+	EditSource       string   `json:"editSource,omitempty"`
+	AutoStartMs      *int64   `json:"autoStartMs,omitempty"`
+	AutoEndMs        *int64   `json:"autoEndMs,omitempty"`
+	AttemptStartMs   *int64   `json:"attemptStartMs,omitempty"`
+	AttemptEndMs     *int64   `json:"attemptEndMs,omitempty"`
+	ProcessingState  string   `json:"processingState,omitempty"`
+	EffectiveSignID  string   `json:"effectiveSignId,omitempty"`
+	EffectiveLabelNe string   `json:"effectiveLabelNe,omitempty"`
+	EffectiveLabelEn string   `json:"effectiveLabelEn,omitempty"`
+	Version          int      `json:"version"`
+	CreatedAtMs      int64    `json:"createdAtMs"`
+	UpdatedAtMs      int64    `json:"updatedAtMs"`
 }
 
 type SampleVersion struct {
@@ -238,7 +249,7 @@ type SampleVersion struct {
 
 type SampleDetail struct {
 	Sample
-	Note            string `json:"note,omitempty"`
+	Note            string          `json:"note,omitempty"`
 	FeaturesPath    string          `json:"featuresPath,omitempty"`
 	FeaturesVersion string          `json:"featuresVersion,omitempty"`
 	Model           string          `json:"model,omitempty"`
@@ -254,6 +265,7 @@ type SampleUpdate struct {
 	State           *string `json:"state"`
 	NegativeClass   *string `json:"negativeClass"`
 	Note            *string `json:"note"`
+	CorrectedLabel  *string `json:"correctedLabel"`
 }
 
 type Job struct {

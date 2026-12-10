@@ -278,6 +278,17 @@ export interface Timeline {
 }
 
 export interface Sample {
+  expectedLabelEn?: string;
+  correctedLabel?: string;
+  effectiveSignId?: string;
+  effectiveLabelNe?: string;
+  effectiveLabelEn?: string;
+  editSource?: "automatic" | "bulk" | "manual";
+  autoStartMs?: number;
+  autoEndMs?: number;
+  attemptStartMs?: number;
+  attemptEndMs?: number;
+  processingState?: string;
   id: string;
   sessionId: string;
   labelOrdinal: number;

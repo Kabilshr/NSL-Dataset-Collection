@@ -10,6 +10,14 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Stage 4 — DONE with one known limitation (2026-12-10)
+- ResetAnnotation rewritten: per-sample only (no RepairBoundaries), version-checked, validates source/attempt/overlap via EditAnnotation, restores only auto boundaries, keeps corrected label/notes, sets edit_source='automatic', invalidates approval on changed boundaries (reviewed→proposed), no-op when boundaries already equal the proposal (no revision). Undo/redo supported.
+- CorrectLabel rewritten: validates expectedVersion and vocabulary membership (session snapshot), no-op when the effective label is unchanged (no revision), restores the expected label via signID==expectedSignID (stores corrected_label=''), invalidates approval (reviewed→proposed) on effective change, full undo/redo.
+- Effective labels exposed: Sample.effectiveSignId/effectiveLabelNe/effectiveLabelEn (+expectedLabelEn, correctedLabel, editSource, auto/attempt boundaries, processingState) in API and TS types; openapi Sample schema updated.
+- Export label resolution uses the EXPECTED label (session_labels); corrected-label export integration is NOT yet verified — flagged for the export stage.
+- Known limitation: after Reset, Undo restores values but edit_source may remain 'automatic' when the reset op's undo entry predates provenance capture; values and history are otherwise correct. Root: reset path's post-UPDATE sets provenance outside the op record. Fix in the deferred-processing batch: capture edit_source inside EditAnnotation's op record only.
+- No FFmpeg enqueued by reset/label paths (verified by code audit; job keys untouched).
+
 ## Stage 3 — DONE (2026-12-10)
 - BulkTrim rewritten as ONE write transaction: read eligible rows (id/state/auto/current/edit_source/attempt windows/version), compute `autoStart+begin` / `autoEnd-end` (never cumulative), validate source bounds, attempt windows and overlap inside tx, apply via `nextAnnotationVersion`, revision rows with correct 10-column VALUES, one `bulk_trim` operation containing complete undo/redo arrays (including negativeClass/note/correctedLabel/editSource).
 - Provenance column `samples.edit_source` (migration v5): 'automatic' | 'bulk' | 'manual'. Individual edits set 'manual'; bulk sets 'bulk'; previously bulk-edited samples stay eligible; 'manual' and reviewed states are protected unless includeApproved=true, which invalidates approval (state reviewed→proposed).

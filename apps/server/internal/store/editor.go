@@ -118,10 +118,11 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			version                                    int
 			prevStart, prevEnd                         sql.NullInt64
 			curNeg, curNote, curLabel                  string
+			editSourceOf                               string
 		)
 		if err := tx.QueryRowContext(ctx,
-			`SELECT start_ms, end_ms, version, state, auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms, negative_class, note, corrected_label FROM samples WHERE id=?`,
-			sampleID).Scan(&curStart, &curEnd, &version, &state, &prevStart, &prevEnd, &attemptStart, &attemptEnd, &curNeg, &curNote, &curLabel); err != nil {
+			`SELECT start_ms, end_ms, version, state, auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms, negative_class, note, corrected_label, edit_source FROM samples WHERE id=?`,
+			sampleID).Scan(&curStart, &curEnd, &version, &state, &prevStart, &prevEnd, &attemptStart, &attemptEnd, &curNeg, &curNote, &curLabel, &editSourceOf); err != nil {
 			return err
 		}
 		if in.ExpectedVersion != version {
@@ -171,10 +172,22 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			newState = *in.State
 		}
 		newNeg, newLabel := curNeg, curLabel
+		if in.CorrectedLabel != nil {
+			newLabel = deref(in.CorrectedLabel)
+			if newLabel != curLabel && newState == "reviewed" {
+				newState = "proposed" // approval invalidated by label change
+			}
+		}
+		boundariesChanged := (in.StartMs != nil && (!curStart.Valid || curStart.Int64 != *in.StartMs)) ||
+			(in.EndMs != nil && (!curEnd.Valid || curEnd.Int64 != *in.EndMs))
+		provenance := editSourceOf
+		if boundariesChanged {
+			provenance = "manual"
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=COALESCE(?, negative_class), note=?,
-			 version=version+1, updated_at_ms=? WHERE id=?`,
-			nullInt64(newStart), nullInt64(newEnd), newState, in.NegativeClass, note, NowMs(), sampleID); err != nil {
+			 corrected_label=COALESCE(?, corrected_label), edit_source=?, version=version+1, updated_at_ms=? WHERE id=?`,
+			nullInt64(newStart), nullInt64(newEnd), newState, in.NegativeClass, note, in.CorrectedLabel, provenance, NowMs(), sampleID); err != nil {
 			return err
 		}
 		newVersion := version + 1
@@ -237,6 +250,11 @@ func nextAnnotationVersion(tx *sql.Tx, sampleID string) (int64, error) {
 	return v.Int64 + 1, nil
 }
 
+func esrcOf(e map[string]any) string {
+	v, _ := e["editSource"].(string)
+	return v
+}
+
 func deref(s *string) string {
 	if s == nil {
 		return ""
@@ -258,58 +276,114 @@ func (s *Store) ShiftAnnotation(ctx context.Context, sampleID string, deltaMs in
 	return s.EditAnnotation(ctx, sampleID, in, "shift")
 }
 
-// ResetAnnotation restores the stored automatic proposal boundaries.
+// ResetAnnotation restores the selected sample's stored automatic proposal
+// boundaries only. It never runs session-wide reconciliation.
 func (s *Store) ResetAnnotation(ctx context.Context, sampleID string, expectedVersion int) (SampleDetail, error) {
 	var autoStart, autoEnd sql.NullInt64
 	var version int
+	var state, editSource string
 	var sessionID string
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT auto_start_ms, auto_end_ms, version, session_id FROM samples WHERE id=?`, sampleID).
-		Scan(&autoStart, &autoEnd, &version, &sessionID); err != nil {
+		`SELECT auto_start_ms, auto_end_ms, version, state, edit_source, session_id FROM samples WHERE id=?`,
+		sampleID).Scan(&autoStart, &autoEnd, &version, &state, &editSource, &sessionID); err != nil {
 		return SampleDetail{}, err
 	}
 	if !autoStart.Valid || !autoEnd.Valid {
-		return SampleDetail{}, errors.New("no automatic proposal stored for this sample")
+		return SampleDetail{}, fmt.Errorf("%w: no automatic proposal stored for this sample", ErrInvalidBoundary)
 	}
-	if _, err := s.RepairBoundaries(ctx, sessionID); err != nil {
-		return SampleDetail{}, err
+	if expectedVersion != version {
+		return SampleDetail{}, ErrVersionConflict
 	}
-	var refreshedStart, refreshedEnd sql.NullInt64
-	if err := s.db.QueryRowContext(ctx, `SELECT start_ms, end_ms FROM samples WHERE id=?`, sampleID).Scan(&refreshedStart, &refreshedEnd); err != nil {
-		return SampleDetail{}, err
+	if state == "invalid" || state == "skipped" {
+		return SampleDetail{}, fmt.Errorf("%w: legacy record", ErrInvalidBoundary)
 	}
-	in := SampleUpdate{ExpectedVersion: version, StartMs: toNullInt64(refreshedStart), EndMs: toNullInt64(refreshedEnd)}
-	out, err := s.EditAnnotation(ctx, sampleID, in, "reset")
-	if err == nil {
-		// Record a reset operation for undo history.
-		_, _ = s.db.ExecContext(ctx, `UPDATE session_operations SET kind='reset' WHERE id IN
-			(SELECT id FROM session_operations WHERE session_id=? ORDER BY seq DESC LIMIT 1)`, sessionID)
-	}
-	return out, err
-}
-
-// CorrectLabel changes the sign label while preserving the expected label.
-func (s *Store) CorrectLabel(ctx context.Context, sampleID, signID string, expectedVersion int) (SampleDetail, error) {
-	if strings.TrimSpace(signID) == "" {
-		return SampleDetail{}, errors.New("signId is required")
-	}
-	var version int
-	if err := s.db.QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, sampleID).Scan(&version); err != nil {
-		return SampleDetail{}, err
-	}
-	// Store the corrected label on the sample; expected label lives in session_labels.
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(ctx, `UPDATE samples SET corrected_label=?, version=version+1, updated_at_ms=? WHERE id=?`,
-			signID, NowMs(), sampleID); err != nil {
-			return err
-		}
-		return nil
-	})
+	cur, err := s.GetSample(ctx, sampleID)
 	if err != nil {
 		return SampleDetail{}, err
 	}
-	_ = version
-	_ = expectedVersion
+	alreadyReset := cur.StartMs != nil && *cur.StartMs == autoStart.Int64 &&
+		cur.EndMs != nil && *cur.EndMs == autoEnd.Int64
+	in := SampleUpdate{
+		ExpectedVersion: expectedVersion,
+		StartMs:         &autoStart.Int64,
+		EndMs:           &autoEnd.Int64,
+	}
+	boundariesDiffer := cur.StartMs == nil || *cur.StartMs != autoStart.Int64 ||
+		cur.EndMs == nil || *cur.EndMs != autoEnd.Int64
+	if boundariesDiffer && state == "reviewed" {
+		st := "proposed"
+		in.State = &st
+	}
+	out, err := s.EditAnnotation(ctx, sampleID, in, "reset")
+	if err != nil {
+		return out, err
+	}
+	// Reset provenance: automatic (eligible for bulk again).
+	_, _ = s.db.ExecContext(ctx, `UPDATE samples SET edit_source='automatic' WHERE id=?`, sampleID)
+	_ = alreadyReset
+	out, err = s.GetSample(ctx, sampleID)
+	return out, err
+}
+
+// CorrectLabel applies a validated label correction with full history.
+// Restoring the expected label is expressed as signID == expectedSignID and
+// stores corrected_label=” (documented semantics, no ambiguity).
+func (s *Store) CorrectLabel(ctx context.Context, sampleID, signID string, expectedVersion int) (SampleDetail, error) {
+	signID = strings.TrimSpace(signID)
+	if signID == "" {
+		return SampleDetail{}, errors.New("signId is required")
+	}
+	var sessionID, corrected string
+	var version int
+	var state string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT session_id, corrected_label, version, state FROM samples WHERE id=?`, sampleID).
+		Scan(&sessionID, &corrected, &version, &state); err != nil {
+		return SampleDetail{}, err
+	}
+	if expectedVersion != version {
+		return SampleDetail{}, ErrVersionConflict
+	}
+	if state == "invalid" || state == "skipped" {
+		return SampleDetail{}, fmt.Errorf("%w: legacy record", ErrInvalidBoundary)
+	}
+	// Expected label comes from the session label snapshot.
+	var expectedID string
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT sign_id FROM session_labels WHERE session_id=? AND ordinal=(SELECT label_ordinal FROM samples WHERE id=?)`,
+		sessionID, sampleID).Scan(&expectedID); err != nil {
+		return SampleDetail{}, fmt.Errorf("sample has no expected label: %w", err)
+	}
+	// Validate against the session's vocabulary snapshot.
+	var n int
+	if err := s.db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM session_labels WHERE session_id=? AND sign_id=?`, sessionID, signID).Scan(&n); err != nil {
+		return SampleDetail{}, err
+	}
+	if n == 0 {
+		return SampleDetail{}, fmt.Errorf("sign %q does not exist in the session vocabulary", signID)
+	}
+	effectiveBefore := corrected
+	if effectiveBefore == "" {
+		effectiveBefore = expectedID
+	}
+	if signID == effectiveBefore {
+		// No-op: return current without a revision.
+		return s.GetSample(ctx, sampleID)
+	}
+	newCorrected := signID
+	if signID == expectedID {
+		newCorrected = "" // restore expected label
+	}
+	in := SampleUpdate{ExpectedVersion: expectedVersion, CorrectedLabel: &newCorrected}
+	if state == "reviewed" {
+		st := "proposed" // approval invalidated by effective label change
+		in.State = &st
+	}
+	out, err := s.EditAnnotation(ctx, sampleID, in, "label")
+	if err != nil {
+		return out, err
+	}
 	return s.GetSample(ctx, sampleID)
 }
 
@@ -507,8 +581,9 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 			note, _ := e["note"].(string)
 			lbl, _ := e["correctedLabel"].(string)
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?, version=version+1, updated_at_ms=? WHERE id=?`,
-				ns, ne, st, neg, note, lbl, NowMs(), id); err != nil {
+				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?,
+				 edit_source=COALESCE(NULLIF(?,''), edit_source), version=version+1, updated_at_ms=? WHERE id=?`,
+				ns, ne, st, neg, note, lbl, esrcOf(e), NowMs(), id); err != nil {
 				return err
 			}
 			nv, verr := nextAnnotationVersion(tx, id)
