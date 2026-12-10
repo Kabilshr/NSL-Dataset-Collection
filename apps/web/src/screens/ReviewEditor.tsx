@@ -6,6 +6,7 @@ import { Timeline } from "../components/Timeline";
 import { BulkTrimPanel } from "../components/BulkTrimPanel";
 import { ActivityTrack, type ActivityPoints } from "../components/ActivityTrack";
 import { NegativePanel } from "../components/NegativePanel";
+import { ProcessPanel } from "../components/ProcessPanel";
 import { useApp } from "../state/AppProvider";
 
 type SaveState = "idle" | "saving" | "saved" | "failed";
@@ -46,6 +47,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const [thumbCount, setThumbCount] = useState(40);
   const [showBulk, setShowBulk] = useState(false);
   const [showNegative, setShowNegative] = useState(false);
+  const [showProcess, setShowProcess] = useState(false);
   const [showActivity, setShowActivity] = useState(false);
   const [activity, setActivity] = useState<ActivityPoints>([]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
@@ -453,6 +455,15 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
       <ActivityTrack points={activity} zoom={zoom.end > zoom.start ? zoom : { start: 0, end: Math.max(1000, durationMs) }} expanded={showActivity} onToggle={() => setShowActivity((v) => !v)} />
 
+      {showProcess ? (
+        <ProcessPanel
+          api={api}
+          sessionId={sessionId}
+          onClose={() => setShowProcess(false)}
+          onChanged={() => { void loadSamples(); }}
+        />
+      ) : null}
+
       {showNegative ? (
         <NegativePanel
           api={api}
@@ -494,6 +505,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           <button type="button" className="button small" onClick={() => void undo()}>Undo</button>
           <button type="button" className="button small" onClick={() => void redo()}>Redo</button>
           <button type="button" className="button small" onClick={() => setShowBulk(true)}>Bulk trim…</button>
+          <button type="button" className="button small" onClick={() => setShowProcess(true)}>Process…</button>
           <button type="button" className="button small" onClick={() => setShowNegative(true)}>+ Negative</button>
         </div>
         <div className="row" style={{ gap: 8 }}>

@@ -7,6 +7,9 @@ import { useApp } from "../state/AppProvider";
 export function ExportsScreen() {
   const { api, notify } = useApp();
   const [name, setName] = useState("");
+  const [format, setFormat] = useState<"videos" | "landmarks" | "both">("videos");
+  const [includeNegatives, setIncludeNegatives] = useState(false);
+  const [validation, setValidation] = useState<{ id: string; valid: boolean; checked: number; clips: number; excluded: number; issues: Array<{ sampleId: string; problem: string }> } | null>(null);
   const [exports, setExports] = useState<ExportJob[]>([]);
   const [manifest, setManifest] = useState<Manifest | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -32,7 +35,7 @@ export function ExportsScreen() {
     setBusy(true);
     setError(null);
     try {
-      await api.createExport({ name: name.trim() });
+      await api.createExport({ name: name.trim(), filters: { format, includeNegatives } });
       setName("");
       await load();
       notify("Export queued", "success");
@@ -60,6 +63,14 @@ export function ExportsScreen() {
         </p>
         <div className="row wrap">
           <input type="text" placeholder="Dataset name" value={name} onChange={(event) => setName(event.target.value)} aria-label="Dataset name" />
+          <select value={format} onChange={(e) => setFormat(e.target.value as typeof format)} aria-label="Export format">
+            <option value="videos">Videos only</option>
+            <option value="landmarks">Landmarks only</option>
+            <option value="both">Videos + landmarks</option>
+          </select>
+          <label className="row" style={{ gap: 6 }}>
+            <input type="checkbox" checked={includeNegatives} onChange={(e) => setIncludeNegatives(e.target.checked)} /> include approved negatives
+          </label>
           <button type="button" className="button primary" disabled={busy || !name.trim()} onClick={() => void create()}>
             {busy ? "Queuing…" : "Create export"}
           </button>
@@ -102,6 +113,13 @@ export function ExportsScreen() {
                     <button type="button" className="button small" onClick={() => void openManifest(entry.id)}>
                       Manifest
                     </button>
+                    <button
+                      type="button"
+                      className="button small"
+                      onClick={() => void api.validateExport(entry.id).then((r) => setValidation({ id: entry.id, ...r })).catch((e) => setError(errorMessage(e)))}
+                    >
+                      Validate
+                    </button>
                     {entry.state === "succeeded" ? (
                       <a className="button small" href={api.exportManifestUrl(entry.id, "csv")} download>
                         CSV
@@ -117,6 +135,24 @@ export function ExportsScreen() {
           </table>
         </div>
       )}
+
+      {validation ? (
+        <div className="card">
+          <div className="row space-between">
+            <h2>Validation · {validation.clips} clips, {validation.checked} checked</h2>
+            <button type="button" className="button small" onClick={() => setValidation(null)}>Close</button>
+          </div>
+          <p className={validation.valid ? "" : "form-error"} style={{ color: validation.valid ? "var(--good)" : "var(--bad)", marginTop: 6 }}>
+            {validation.valid ? "Dataset is structurally valid." : `${validation.issues.length} issue(s) found.`}
+          </p>
+          {!validation.valid ? (
+            <ul className="hint" style={{ margin: 0, paddingLeft: 16 }}>
+              {validation.issues.slice(0, 8).map((i) => <li key={`${i.sampleId}-${i.problem}`}>{i.sampleId.slice(0, 8)}: {i.problem}</li>)}
+            </ul>
+          ) : null}
+          <p className="hint">Structural validation only; sign-language correctness is not assessed.</p>
+        </div>
+      ) : null}
 
       {manifest ? (
         <div className="card">

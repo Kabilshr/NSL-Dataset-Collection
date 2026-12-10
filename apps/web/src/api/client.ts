@@ -327,6 +327,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
       request<{ undone: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/undo`, { method: "POST" }),
     redo: (sessionId: string) =>
       request<{ redone: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/redo`, { method: "POST" }),
+    processSession: (sessionId: string, input: { scope: "approved" | "selected"; sampleIds?: string[]; includeNegative?: boolean }) =>
+      request<{ eligible: number; alreadyReady: number; queued: number; excluded: Array<{ id: string; reason: string }> }>(
+        `/sessions/${encodeURIComponent(sessionId)}/process`, jsonInit("POST", input)),
+    processingSummary: (sessionId: string) =>
+      request<Record<string, number>>(`/sessions/${encodeURIComponent(sessionId)}/processing-summary`),
+    validateExport: (exportId: string) =>
+      request<{ valid: boolean; checked: number; clips: number; excluded: number; issues: Array<{ sampleId: string; problem: string }> }>(
+        `/exports/${encodeURIComponent(exportId)}/validate`, { method: "POST" }),
     sessionActivity: (sessionId: string, from: number, to: number, buckets: number) =>
       request<{ algorithm: string; fromMs: number; toMs: number; bucketMs: number;
         points: Array<{ tMs: number; left: number | null; right: number | null; arms: number | null; face: number | null }> }>(

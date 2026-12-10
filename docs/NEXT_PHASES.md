@@ -30,8 +30,8 @@ Automated verification passing does not imply physical-device validation; that d
 | 7 Activity track | Passed | Activity API + collapsible strip with gaps. | Reuse features-v1 artifact; missing data ≠ inactivity. |
 | 8 Negative annotation | Passed (manual + suggestions) | Manual creation validated; suggestions non-persisted. |
 | 9 Keyboard review | Pending | Mappings in contract; approve-advance after save. |
-| 10 Deferred processing | Pending | Explicit Process action; version-snapshot jobs. |
-| 11 Landmarks + export | Pending | Export approved+valid+ready-current-version only. |
+| 10 Deferred processing | Passed | Explicit Process API/UI, snapshot jobs, states, validation. |
+| 11 Landmarks + export | Passed (core) | Landmark slicing, effective-label manifests, format options, validation. |
 | 12 Perf/accessibility | Pending | One video element; virtualized list; bounded caches. |
 | 13 Regression/E2E | Pending | Decoded-frame + SSIM + browser workflows. |
 | 14 Docs/integration | Pending | Skills + README update at completion. |
