@@ -135,6 +135,9 @@ try {
       const published = entry.state === "succeeded";
       assert(!published, "Partial export must not be visible as complete");
       assert(job, "Expected baseline to leave the previous process's fresh lease running");
+      const response = await server.request(`/exports/${requested.id}/manifest`);
+      assert.equal(response.status, 409, "Incomplete manifest must remain unavailable");
+      await response.body?.cancel();
       interruptedExport = { partialFiles, published, state: entry.state, jobState: job.state };
     }
     const latencyMs = Object.fromEntries([...requests].map(([name, samples]) => {

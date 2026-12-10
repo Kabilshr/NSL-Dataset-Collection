@@ -22,6 +22,22 @@ async function isolated(run: (box: Awaited<ReturnType<typeof sandbox>>, start: (
   }
 }
 
+test("loopback API accepts its own browser origin and rejects an unrelated origin", async () => {
+  await isolated(async (_box, start) => {
+    const server = await start();
+    expect(new URL(server.address).hostname).toBe("127.0.0.1");
+    const local = await server.request("/health", { headers: { Origin: server.address } });
+    expect(local.status).toBe(200);
+    expect(local.headers.get("Access-Control-Allow-Origin")).toBe(server.address);
+    expect(local.headers.get("X-Content-Type-Options")).toBe("nosniff");
+    await local.body?.cancel();
+    const foreign = await server.request("/health", { headers: { Origin: "https://qa-example.invalid" } });
+    expect(foreign.status).toBe(403);
+    expect(foreign.headers.has("Access-Control-Allow-Origin")).toBe(false);
+    await foreign.body?.cancel();
+  });
+}, 30_000);
+
 test("invalid checksums, out-of-order uploads and duplicates leave one durable chunk", async () => {
   await isolated(async (_box, start) => {
     const server = await start();

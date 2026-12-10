@@ -229,10 +229,12 @@ test("editor autosave, persisted history, reset, label correction, approval and 
   await page.locator(".editor-inspector textarea").fill("Synthetic QA edit");
   await page.keyboard.press("Tab");
   await expect.poll(async () => (await persisted()).note).toBe("Synthetic QA edit");
-  await page.locator("body").press("Control+z");
-  await expect.poll(async () => (await persisted()).note ?? "").toBe("");
-  await page.locator("body").press("Control+Shift+z");
-  await expect.poll(async () => (await persisted()).note).toBe("Synthetic QA edit");
+  for (const modifier of ["Control", "Meta"]) {
+    await page.locator("body").press(`${modifier}+z`);
+    await expect.poll(async () => (await persisted()).note ?? "").toBe("");
+    await page.locator("body").press(`${modifier}+Shift+z`);
+    await expect.poll(async () => (await persisted()).note).toBe("Synthetic QA edit");
+  }
   await button(page, "Reset bounds").click();
   await expect.poll(async () => (await persisted()).startMs).toBe(second.autoStartMs);
   expect((await persisted()).endMs).toBe(second.autoEndMs);
