@@ -310,6 +310,25 @@ export function createApiClient(options: ApiClientOptions = {}) {
       request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}`),
     updateSample: (sampleId: string, update: SampleUpdate) =>
       request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}`, jsonInit("PATCH", update)),
+    shiftSample: (sampleId: string, deltaMs: number, expectedVersion: number) =>
+      request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}/shift`, jsonInit("POST", { deltaMs, expectedVersion })),
+    resetSample: (sampleId: string, expectedVersion: number) =>
+      request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}/reset`, jsonInit("POST", { expectedVersion })),
+    correctLabel: (sampleId: string, signId: string, expectedVersion: number) =>
+      request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}/label`, jsonInit("POST", { signId, expectedVersion })),
+    bulkTrim: (sessionId: string, input: {
+      startOffsetMs: number; endOffsetMs: number; selectedIds?: string[];
+      includeApproved?: boolean; includeEdited?: boolean; preview?: boolean;
+    }) => request<{
+      preview?: boolean; affected: Array<{ id: string; start: number; end: number }>;
+      protected: Array<{ id: string; reason: string }>; skipped: Array<{ id: string; reason: string }>;
+    }>(`/sessions/${encodeURIComponent(sessionId)}/bulk-trim`, jsonInit("POST", input)),
+    undo: (sessionId: string) =>
+      request<{ undone: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/undo`, { method: "POST" }),
+    redo: (sessionId: string) =>
+      request<{ redone: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/redo`, { method: "POST" }),
+    sessionThumbs: (sessionId: string, count: number) =>
+      request<{ tiles: Array<{ tMs: number; url: string }>; ready: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/thumbs?count=${count}`),
     listSampleVersions: (sampleId: string) =>
       request<{ versions: SampleVersion[] }>(`/samples/${encodeURIComponent(sampleId)}/versions`),
     sampleClipUrl: (sampleId: string) =>

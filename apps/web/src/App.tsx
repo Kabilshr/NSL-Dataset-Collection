@@ -4,7 +4,7 @@ import { Banner } from "./components/Banner";
 import { CollectScreen } from "./screens/CollectScreen";
 import { ExportsScreen } from "./screens/ExportsScreen";
 import { RecordingsScreen } from "./screens/RecordingsScreen";
-import { ReviewScreen } from "./screens/ReviewScreen";
+import { ReviewEditor } from "./screens/ReviewEditor";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { VocabularyScreen } from "./screens/VocabularyScreen";
 import { VolunteerApp } from "./volunteer/VolunteerApp";
@@ -39,6 +39,11 @@ export function Shell() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
+  const reviewMatch = window.location.hash.match(/^#\/review\/(.+)$/);
+  if (reviewMatch) {
+    return <ReviewEditor sessionId={reviewMatch[1] ?? ""} onBack={() => { window.location.hash = "#/recordings"; setRoute(currentHash()); }} />;
+  }
+
   if (route.volunteerSessionId) {
     return (
       <VolunteerApp
@@ -54,7 +59,7 @@ export function Shell() {
 }
 
 function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (sessionId: string) => void }) {
-  const { setView, health, healthError, loading, loadError, toasts, dismissToast, refreshHealth, refreshCollect } = useApp();
+  const { setView, health, healthError, loading, loadError, toasts, dismissToast, refreshHealth, refreshCollect, reviewSessionId } = useApp();
 
   const storageProblem =
     health && health.ok === false
@@ -121,7 +126,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
         {view === "collect" ? <CollectScreen onOpenVolunteer={onOpenVolunteer} /> : null}
         {view === "vocabulary" ? <VocabularyScreen /> : null}
         {view === "recordings" ? <RecordingsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
-        {view === "review" ? <ReviewScreen /> : null}
+        {view === "review" ? <ReviewEditor sessionId={reviewSessionId || ""} onBack={() => { setView("recordings"); window.location.hash = "#/recordings"; }} /> : null}
         {view === "exports" ? <ExportsScreen /> : null}
         {view === "settings" ? <SettingsScreen /> : null}
       </main>

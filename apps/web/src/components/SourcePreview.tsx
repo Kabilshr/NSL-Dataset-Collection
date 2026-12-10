@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 
 export type PreviewMode = "edited" | "proposal" | "full";
 
@@ -13,6 +13,19 @@ export interface SourcePreviewProps {
   /** Label shown above the player. */
   title?: string;
   onPlayheadChange?: (sourceMs: number) => void;
+  /** External seek request (source-relative ms) — used by the timeline playhead. */
+  seekRequestMs?: number | null;
+  /** Controlled loop toggle (still defaults to true internally). */
+  loop?: boolean;
+  onLoopChange?: (loop: boolean) => void;
+  /** 'full' mode hides interval clamping; exposed for the workspace. */
+  initialMode?: PreviewMode;
+}
+
+export interface SourcePreviewHandle {
+  togglePlay(): void;
+  seekTo(ms: number): void;
+  positionMs(): number;
 }
 
 type Status = "loading" | "ready" | "seeking" | "unavailable" | "decode-error" | "unsupported";
@@ -30,12 +43,17 @@ function fmt(ms: number): string {
 /** Browser-native, range-streamed preview of the immutable source recording.
  *  There is exactly one <video> element; switching samples only moves the
  *  permitted interval. No clip assets, no FFmpeg, no full-file JS buffering. */
-export function SourcePreview({ src, startMs, endMs, autoStartMs, autoEndMs, title, onPlayheadChange }: SourcePreviewProps) {
+export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>(function SourcePreview(
+  { src, startMs, endMs, autoStartMs, autoEndMs, title, onPlayheadChange, seekRequestMs, loop: loopProp, onLoopChange, initialMode }: SourcePreviewProps,
+  ref,
+) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const generationRef = useRef(0);
-  const [mode, setMode] = useState<PreviewMode>("edited");
-  const [loop, setLoop] = useState(true);
+  const [mode, setMode] = useState<PreviewMode>(initialMode ?? "edited");
+  const [loopState, setLoopState] = useState(true);
+  const loop = loopProp ?? loopState;
+  const setLoop = (next: boolean) => { setLoopState(next); onLoopChange?.(next); };
   const [speed, setSpeed] = useState(1);
   const [status, setStatus] = useState<Status>("loading");
   const [playing, setPlaying] = useState(false);
@@ -132,6 +150,19 @@ export function SourcePreview({ src, startMs, endMs, autoStartMs, autoEndMs, tit
   }, [status, loop, effectiveMode, startMs, endMs, autoStartMs, autoEndMs, durationMs]);
 
   // Sample / interval switch: seek to the new start on the SAME element.
+  useEffect(() => {
+    if (seekRequestMs == null) return;
+    if (status === "loading" || status === "unavailable") return;
+    seekTo(seekRequestMs);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seekRequestMs]);
+
+  useImperativeHandle(ref, () => ({
+    togglePlay: () => void togglePlay(),
+    seekTo: (ms: number) => seekTo(ms),
+    positionMs: () => (videoRef.current ? videoRef.current.currentTime * 1000 : 0),
+  }), [seekTo]);
+
   useEffect(() => {
     const video = videoRef.current;
     if (!video || status === "loading" || status === "unavailable") return;
@@ -266,4 +297,4 @@ export function SourcePreview({ src, startMs, endMs, autoStartMs, autoEndMs, tit
       </p>
     </div>
   );
-}
+});
