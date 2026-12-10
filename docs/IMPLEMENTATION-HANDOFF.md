@@ -42,3 +42,31 @@ un-skip the test.
 - `apps/server/internal/store/editor.go`, `samples.go` (RepairBoundaries/UpdateSample), `db.go` (migrations)
 - `apps/server/internal/api/handlers_samples.go`, `server.go` (routes)
 - `apps/web/src/screens/ReviewScreen.tsx`, `docs/REVIEW-EDITOR-CONTRACT.md`
+
+## Batch 2A investigation record (2026-12-09/10) — NOT completed, reverted
+
+Repro: `TestUndoRedoPersistAndTruncateRedo` fails at the Redo step with
+UNIQUE(sample_id, version). Evidence gathered:
+- Failure point is `Redo`, not the initial edit or undo (both succeed).
+- After the reverted attempts, two concrete defects were identified in the
+  current `Redo` implementation (still in the tree):
+  1. `Redo`'s revision INSERT arg/placeholder mismatch
+     (`SELECT ?, id, version, ...` with 8 args / 6 placeholders) — masked by
+     error being a UNIQUE collision rather than an arg error in some paths.
+  2. Undo and Redo allocate versions from different schemes (undo inserts with
+     `version+1` on samples; redo uses a computed version), so after an undo the
+     redo's computed version collides with an existing revision.
+- A migration-v4 checkpoint idea (insert a truthful checkpoint revision when
+  `samples.version > MAX(sample_versions.version)`) is validated as the correct
+  reconciliation primitive; the SQL was drafted but not landed.
+
+Required fix order (one careful pass, statement-by-statement):
+1. Rewrite Undo/Redo revision INSERTs with explicit 10-column VALUES lists and
+   10 args (id, sample_id, version, start, end, state, negative_class, note,
+   source, created_at_ms) — audit placeholders against args.
+2. Allocate `next = MAX(sample_versions.version)+1` inside the SAME tx for both,
+   and `UPDATE samples SET version=next`.
+3. Land migration v4 checkpoint SQL (drafted in this handoff's git history).
+4. Un-skip the test; add consecutive-undo/redo and restart-persistence tests.
+Attempted patch history: see `git reflog` around this commit; reverted to keep
+the suite green.
