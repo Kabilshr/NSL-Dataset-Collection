@@ -472,7 +472,7 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 			_, err = tx.ExecContext(ctx,
 				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, note, source, created_at_ms)
 				 SELECT ?, id, version, ?, ?, ?, 'undo of previous operation', 'undo', ?
-				 FROM samples WHERE id=?`, ids.New("svs"), id, ns, ne, st, NowMs(), id)
+				 FROM samples WHERE id=?`, ids.New("svs"), id, ns, ne, st, NowMs())
 			if err != nil {
 				return err
 			}

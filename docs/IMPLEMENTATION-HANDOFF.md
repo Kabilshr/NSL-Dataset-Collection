@@ -10,6 +10,9 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Batch 2A Stage 1 — DONE (2026-12-10)
+Undo revision INSERT had 6 placeholders / 7 args (extra trailing `id`); removed. All store tests pass. Stages 2–7 remain open exactly as listed below; version allocator is still per-statement (`MAX` union) — consolidate into one helper when continuing.
+
 ## Attempted fix, reverted (P1)
 Batch 2 attempted the version-counter unification (`nextAnnotationVersion` shared counter) but introduced placeholder/count mismatches under time pressure and was REVERTED to the Batch 1 state (`editor.go`, `samples.go`, `editor_test.go` restored from `f6cb9bd`). The suite is green; the undo/redo test remains skipped. The fix direction below stands and should be implemented with careful per-statement placeholder auditing:
 
