@@ -571,3 +571,62 @@ func TestStage7TransactionSafety(t *testing.T) {
 		t.Fatalf("annotation mutations enqueued %d clip jobs", jobs)
 	}
 }
+
+func TestStage13ManualNegativeValidation(t *testing.T) {
+	st, sample := editorFixture(t)
+	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{SessionID: sample.SessionID, Kind: "source", RelPath: "sessions/x/source/source.webm", DurationMs: ptrInt64(9000)}); err != nil {
+		t.Fatal(err)
+	}
+	// Negative creation over an unassigned gap succeeds.
+	n, err := st.CreateManualNegative(ctx, sample.SessionID, 100, 800, "idle", "background")
+	if err != nil {
+		t.Fatalf("manual negative rejected: %v", err)
+	}
+	if n.LabelOrdinal != 0 || n.State != "proposed" || n.NegativeClass != "idle" {
+		t.Fatalf("bad negative: %+v", n)
+	}
+	// Overlap with the new negative is rejected.
+	if _, err := st.CreateManualNegative(ctx, sample.SessionID, 400, 1200, "idle", ""); err == nil {
+		t.Fatal("overlapping negative must be rejected")
+	}
+	// Overlap with a positive sample is rejected (sample 1 covers 1000..4000).
+	if _, err := st.CreateManualNegative(ctx, sample.SessionID, 2000, 2500, "other", ""); err == nil {
+		t.Fatal("overlap with positive must be rejected")
+	}
+	// Beyond source duration rejected.
+	if _, err := st.CreateManualNegative(ctx, sample.SessionID, 8500, 12000, "idle", ""); err == nil {
+		t.Fatal("beyond source must be rejected")
+	}
+	// Unknown class rejected.
+	if _, err := st.CreateManualNegative(ctx, sample.SessionID, 100, 200, "bogus", ""); err == nil {
+		t.Fatal("unknown class must be rejected")
+	}
+	// Undo marks invalid; redo restores proposed.
+	if r, err := st.Undo(ctx, sample.SessionID); err != nil || r["undone"] != true {
+		t.Fatalf("undo %v %v", r, err)
+	}
+	afterUndo, _ := st.GetSample(ctx, n.ID)
+	if afterUndo.State != "invalid" {
+		t.Fatalf("undo must invalidate created negative, got %s", afterUndo.State)
+	}
+	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
+		t.Fatalf("redo %v %v", r, err)
+	}
+	afterRedo, _ := st.GetSample(ctx, n.ID)
+	if afterRedo.State != "proposed" {
+		t.Fatalf("redo must restore negative, got %s", afterRedo.State)
+	}
+	// Version invariants for the negative and existing samples.
+	var divergent int
+	st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM samples s WHERE s.version <> (SELECT COALESCE(MAX(version),0) FROM sample_versions v WHERE v.sample_id=s.id)`).Scan(&divergent)
+	if divergent != 0 {
+		t.Fatalf("%d divergent samples", divergent)
+	}
+	// No clip jobs from negative operations.
+	var jobs int
+	st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM jobs WHERE kind='export_sample_clip'`).Scan(&jobs)
+	if jobs != 0 {
+		t.Fatalf("negative creation enqueued %d clip jobs", jobs)
+	}
+}

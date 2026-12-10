@@ -682,6 +682,78 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Timeline" }
+  /api/v1/sessions/{sessionId}/activity:
+    get:
+      tags: [sessions]
+      operationId: sessionActivity
+      description: Downsampled movement channels derived from the existing features artifact; null = tracking unavailable.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - { name: from, in: query, schema: { type: integer, format: int64 } }
+        - { name: to, in: query, schema: { type: integer, format: int64 } }
+        - { name: buckets, in: query, schema: { type: integer, minimum: 4, maximum: 1000 } }
+      responses:
+        "200":
+          description: activity points
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  algorithm: { type: string }
+                  bucketMs: { type: integer }
+                  fromMs: { type: integer, format: int64 }
+                  toMs: { type: integer, format: int64 }
+                  points:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tMs: { type: integer, format: int64 }
+                        left: { type: number, nullable: true }
+                        right: { type: number, nullable: true }
+                        arms: { type: number, nullable: true }
+                        face: { type: number, nullable: true }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/sessions/{sessionId}/negatives:
+    post:
+      tags: [sessions]
+      operationId: createNegative
+      description: Create a manually annotated negative interval after overlap, source and rejected-attempt validation.
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [startMs, endMs, negativeClass]
+              properties:
+                startMs: { type: integer, format: int64 }
+                endMs: { type: integer, format: int64 }
+                negativeClass: { type: string, enum: [idle, transition, button_reach, unrelated_movement, no_signer, other] }
+                note: { type: string }
+      responses:
+        "201": { $ref: "#/components/responses/SampleDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/sessions/{sessionId}/negative-candidates:
+    get:
+      tags: [sessions]
+      operationId: negativeCandidates
+      description: Conservative, non-persisted idle suggestions; never auto-approved.
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      responses:
+        "200":
+          description: suggestions
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  algorithm: { type: string }
+                  suggestions:
+                    type: array
+                    items: { type: object }
   /api/v1/sessions/{sessionId}/thumbs:
     get:
       tags: [sessions]

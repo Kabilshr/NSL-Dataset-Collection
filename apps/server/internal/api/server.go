@@ -30,6 +30,7 @@ type Server struct {
 	DevOrigin string
 	secret    []byte
 	startedAt time.Time
+	activity  *activityCache
 }
 
 const maxJSONBody = 4 << 20
@@ -39,7 +40,7 @@ func New(a *app.App, version, devOrigin, dataDir string, log *slog.Logger) (*Ser
 	if err != nil {
 		return nil, err
 	}
-	return &Server{App: a, Log: log, Version: version, DevOrigin: devOrigin, secret: secret, startedAt: time.Now()}, nil
+	return &Server{App: a, Log: log, Version: version, DevOrigin: devOrigin, secret: secret, startedAt: time.Now(), activity: newActivityCache()}, nil
 }
 
 func loadSecret(dataDir string) ([]byte, error) {
@@ -112,6 +113,9 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/timeline", s.handleTimeline)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/source", s.handleSource)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/thumbs", s.handleSessionThumbs)
+	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/activity", s.handleSessionActivity)
+	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/negatives", s.handleCreateNegative)
+	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/negative-candidates", s.handleNegativeCandidates)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/thumbs/{count}/{file}", s.handleThumbFile)
 
 	mux.HandleFunc("GET /api/v1/samples", s.handleListSamples)

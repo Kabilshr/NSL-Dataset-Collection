@@ -266,6 +266,48 @@ func esrcOf(e map[string]any) string {
 	return v
 }
 
+// recordOperationTx writes one persistent operation; new operations truncate
+// the redo branch. Used by mutation paths that run their own transaction.
+func (s *Store) recordOperationTx(ctx context.Context, tx *sql.Tx, sessionID, kind string, payload, undo, redo any) error {
+	var opsPayload any = payload
+	if _, ok := payload.([]any); !ok {
+		opsPayload = []any{payload}
+	}
+	ops, err := json.Marshal(opsPayload)
+	if err != nil {
+		return err
+	}
+	var u, r any = undo, redo
+	if _, ok := undo.([]any); !ok {
+		u = []any{undo}
+	}
+	if _, ok := redo.([]any); !ok {
+		r = []any{redo}
+	}
+	uj, err := json.Marshal(u)
+	if err != nil {
+		return err
+	}
+	rj, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM session_operations WHERE session_id=? AND undone=1`, sessionID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `INSERT INTO session_ops_cursor(session_id, position) VALUES(?,0) ON CONFLICT(session_id) DO UPDATE SET position=position+1`, sessionID); err != nil {
+		return err
+	}
+	var position int
+	if err := tx.QueryRowContext(ctx, `SELECT position FROM session_ops_cursor WHERE session_id=?`, sessionID).Scan(&position); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx,
+		`INSERT INTO session_operations(id, session_id, seq, kind, payload_json, undo_json, redo_json, created_at_ms) VALUES(?,?,?,?,?,?,?,?)`,
+		ids.New("op"), sessionID, position, kind, string(ops), string(uj), string(rj), NowMs())
+	return err
+}
+
 func deref(s *string) string {
 	if s == nil {
 		return ""
@@ -715,4 +757,72 @@ func nullInt64FromAny(v any) *int64 {
 		return &x
 	}
 	return nil
+}
+
+var negativeClasses = map[string]bool{
+	"idle": true, "transition": true, "button_reach": true,
+	"unrelated_movement": true, "no_signer": true, "other": true,
+}
+
+// CreateManualNegative creates a reviewable negative interval with full
+// validation, revision and operation history. Undo marks it invalid; redo
+// restores it as proposed. Source footage is never touched.
+func (s *Store) CreateManualNegative(ctx context.Context, sessionID string, start, end int64, class, note string) (SampleDetail, error) {
+	if !negativeClasses[class] {
+		return SampleDetail{}, fmt.Errorf("%w: unknown negative class %q", ErrInvalidBoundary, class)
+	}
+	if start < 0 || end <= start {
+		return SampleDetail{}, fmt.Errorf("%w: interval must be positive", ErrInvalidBoundary)
+	}
+	var id string
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var sourceMs sql.NullInt64
+		_ = tx.QueryRowContext(ctx,
+			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
+			sessionID).Scan(&sourceMs)
+		if sourceMs.Valid && end > sourceMs.Int64 {
+			return fmt.Errorf("%w: interval exceeds captured media", ErrInvalidBoundary)
+		}
+		var overlaps int
+		_ = tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM samples WHERE session_id=? AND state NOT IN ('invalid','skipped')
+			 AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms`,
+			sessionID, start, end).Scan(&overlaps)
+		if overlaps > 0 {
+			return fmt.Errorf("%w: interval overlaps an active annotation", ErrInvalidBoundary)
+		}
+		var protected int
+		_ = tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM events WHERE session_id=? AND type='error' AND client_media_ms BETWEEN ? AND ?`,
+			sessionID, start, end).Scan(&protected)
+		if protected > 0 {
+			return fmt.Errorf("%w: interval contains a rejected attempt", ErrInvalidBoundary)
+		}
+		var idx int
+		_ = tx.QueryRowContext(ctx,
+			`SELECT COALESCE(MAX(repetition_index),0)+1 FROM samples WHERE session_id=? AND label_ordinal=0`, sessionID).Scan(&idx)
+		id = ids.New("smp")
+		now := NowMs()
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO samples(id, session_id, label_ordinal, repetition_index, state, start_ms, end_ms,
+			 start_source, end_source, negative_class, note, edit_source, version, created_at_ms, updated_at_ms)
+			 VALUES(?,?,0,?,'proposed',?,?, 'manual','manual', ?, ?, 'manual', 1, ?, ?)`,
+			id, sessionID, idx, start, end, class, note, now, now); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
+			 VALUES(?,?,1,?,?,'proposed',?,?,'manual',?)`,
+			ids.New("svs"), id, start, end, class, note, now); err != nil {
+			return err
+		}
+		undo := map[string]any{"id": id, "start": start, "end": end, "state": "invalid", "negativeClass": class, "note": note, "editSource": "manual"}
+		redo := map[string]any{"id": id, "start": start, "end": end, "state": "proposed", "negativeClass": class, "note": note, "editSource": "manual"}
+		return s.recordOperationTx(ctx, tx, sessionID, "negative_create", []any{map[string]any{"id": id}}, []any{undo}, []any{redo})
+	})
+	if err != nil {
+		return SampleDetail{}, err
+	}
+	s.Audit(ctx, "negative.create", "sample", id, map[string]any{"class": class, "start": start, "end": end})
+	return s.GetSample(ctx, id)
 }

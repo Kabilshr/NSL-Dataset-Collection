@@ -157,6 +157,9 @@ func (s *Store) VolumeRoot(ctx context.Context, id string) (string, error) {
 
 func (_ Volume) Join(root, rel string) (string, error) { return paths.Join(root, rel) }
 
+// JoinPaths exposes safe path joining to callers that already hold a volume root.
+func (s *Store) JoinPaths(root, rel string) (string, error) { return paths.Join(root, rel) }
+
 func applyCheck(v *Volume) {
 	free, low, writable := CheckVolume(v.RootPath)
 	v.FreeBytes, v.LowSpace, v.Writable = free, low, writable
