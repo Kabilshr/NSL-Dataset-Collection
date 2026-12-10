@@ -118,6 +118,10 @@ func (h *harness) participant() store.Participant {
 }
 
 func makeWebM(t *testing.T) []byte {
+	return makeWebMSeconds(t, 2)
+}
+
+func makeWebMSeconds(t *testing.T, seconds int) []byte {
 	t.Helper()
 	tools := media.Locate("", "")
 	if !tools.Available() {
@@ -125,7 +129,7 @@ func makeWebM(t *testing.T) []byte {
 	}
 	out := filepath.Join(t.TempDir(), "clip.webm")
 	cmd := exec.Command(tools.FFmpeg, "-hide_banner", "-loglevel", "error", "-y",
-		"-f", "lavfi", "-i", "testsrc=size=320x240:rate=15", "-t", "2",
+		"-f", "lavfi", "-i", "testsrc=size=320x240:rate=15", "-t", fmt.Sprint(seconds),
 		"-c:v", "libvpx-vp9", "-b:v", "300k", "-an", out)
 	if b, err := cmd.CombinedOutput(); err != nil {
 		t.Skipf("no usable webm encoder: %v %s", err, b)
@@ -135,6 +139,25 @@ func makeWebM(t *testing.T) []byte {
 		t.Fatal(err)
 	}
 	return data
+}
+
+func positiveSamples(list []store.Sample) []store.Sample {
+	out := []store.Sample{}
+	for _, s := range list {
+		if s.LabelOrdinal > 0 {
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func hasUnknownCoverage(list []store.Sample) bool {
+	for _, s := range list {
+		if s.LabelOrdinal == 0 && s.NegativeClass == "unknown" && s.State == "proposed" {
+			return true
+		}
+	}
+	return false
 }
 
 func sum(b []byte) string {
@@ -247,15 +270,22 @@ func TestEndToEndSyntheticCollection(t *testing.T) {
 			Samples []store.Sample `json:"samples"`
 			Total   int            `json:"total"`
 		}](t, r)
-		if samples.Total > 0 && samples.Samples[0].State == "proposed" {
-			break
+		if samples.Total > 0 {
+			pos := positiveSamples(samples.Samples)
+			if len(pos) == 1 && pos[0].State == "proposed" {
+				break
+			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if samples.Total != 1 || samples.Samples[0].State != "proposed" {
+	pos := positiveSamples(samples.Samples)
+	if len(pos) != 1 || pos[0].State != "proposed" {
 		t.Fatalf("proposal not produced: %+v", samples)
 	}
-	s := samples.Samples[0]
+	if !hasUnknownCoverage(samples.Samples) {
+		t.Fatalf("automatic coverage missing for featureless session: %+v", samples.Samples)
+	}
+	s := pos[0]
 	if s.StartMs == nil || s.EndMs == nil || *s.EndMs <= *s.StartMs {
 		t.Fatalf("invalid proposed bounds: %+v", s)
 	}
@@ -370,24 +400,28 @@ func TestExportRoundTripWithExactCutAndPrivacy(t *testing.T) {
 			Samples []store.Sample `json:"samples"`
 			Total   int            `json:"total"`
 		}](t, rr)
-		if samples.Total == 1 && samples.Samples[0].State == "proposed" {
-			break
+		if samples.Total > 0 {
+			pos := positiveSamples(samples.Samples)
+			if len(pos) == 1 && pos[0].State == "proposed" {
+				break
+			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if samples.Total != 1 {
+	pos := positiveSamples(samples.Samples)
+	if len(pos) != 1 {
 		t.Fatalf("sample missing: %+v", samples)
 	}
-	sampleID := samples.Samples[0].ID
+	sampleID := pos[0].ID
 	start, end := int64(500), int64(1500)
 	// Trim first (invalidates approval), then approve as a separate revision.
-	trim, _ := json.Marshal(map[string]any{"expectedVersion": samples.Samples[0].Version, "startMs": start, "endMs": end})
-	if r := h.do("PATCH", "/api/v1/samples/"+samples.Samples[0].ID, bytes.NewReader(trim), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+	trim, _ := json.Marshal(map[string]any{"expectedVersion": pos[0].Version, "startMs": start, "endMs": end})
+	if r := h.do("PATCH", "/api/v1/samples/"+pos[0].ID, bytes.NewReader(trim), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
 		b, _ := io.ReadAll(r.Body)
 		t.Fatalf("trim %d: %s", r.StatusCode, b)
 	}
 	r.Body.Close()
-	cur := decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+samples.Samples[0].ID, nil, nil))
+	cur := decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+pos[0].ID, nil, nil))
 	state := "reviewed"
 	patch, _ := json.Marshal(map[string]any{"expectedVersion": cur.Version, "state": state})
 	r = h.do("PATCH", "/api/v1/samples/"+sampleID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"})
@@ -527,9 +561,12 @@ func TestExportExcludesAfterConsentRevocation(t *testing.T) {
 		s = decode[struct {
 			Samples []store.Sample `json:"samples"`
 		}](t, rr)
-		if len(s.Samples) == 1 && s.Samples[0].State == "proposed" {
-			sample = s.Samples[0]
-			break
+		if len(s.Samples) > 0 {
+			pos := positiveSamples(s.Samples)
+			if len(pos) == 1 && pos[0].State == "proposed" {
+				sample = pos[0]
+				break
+			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
@@ -640,7 +677,7 @@ func TestEventOrderingRejected(t *testing.T) {
 
 func TestVolunteerEventSequence(t *testing.T) {
 	h := newHarness(t)
-	video := makeWebM(t)
+	video := makeWebMSeconds(t, 10)
 	imp := h.uploadVocabulary("sign_id,label_ne,label_en\nS1,घर,House\nS2,खाना,Food\n")
 	p := h.participant()
 	body, _ := json.Marshal(map[string]any{
@@ -705,24 +742,28 @@ func TestVolunteerEventSequence(t *testing.T) {
 			Samples []store.Sample `json:"samples"`
 			Total   int            `json:"total"`
 		}](t, r)
-		if samples.Total == 4 && len(samples.Samples) == 4 {
-			allProposed := true
-			for _, s := range samples.Samples {
-				if s.State != "proposed" {
-					allProposed = false
+		if samples.Total > 0 {
+			pos := positiveSamples(samples.Samples)
+			if len(pos) == 4 {
+				allProposed := true
+				for _, s := range pos {
+					if s.State != "proposed" {
+						allProposed = false
+					}
 				}
-			}
-			if allProposed {
-				break
+				if allProposed {
+					break
+				}
 			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if samples.Total != 4 {
-		t.Fatalf("expected 4 samples from the volunteer sequence, got %d: %+v", samples.Total, samples.Samples)
+	pos := positiveSamples(samples.Samples)
+	if len(pos) != 4 {
+		t.Fatalf("expected 4 positive samples from the volunteer sequence, got %d: %+v", len(pos), samples.Samples)
 	}
 	byRep := map[int]store.Sample{}
-	for _, s := range samples.Samples {
+	for _, s := range pos {
 		byRep[s.LabelOrdinal*10+s.RepetitionIndex] = s
 	}
 	if len(byRep) != 4 {
@@ -732,6 +773,9 @@ func TestVolunteerEventSequence(t *testing.T) {
 		if s.State != "proposed" {
 			t.Fatalf("sample %s state %s", s.ID, s.State)
 		}
+	}
+	if !hasUnknownCoverage(samples.Samples) {
+		t.Fatalf("featureless proposal pass did not create automatic coverage: %+v", samples.Samples)
 	}
 }
 
@@ -844,23 +888,27 @@ func TestCollectionFlowAndPrivacy(t *testing.T) {
 		samples = decode[struct {
 			Samples []store.Sample `json:"samples"`
 		}](t, rr)
-		if len(samples.Samples) > 0 && samples.Samples[0].State == "proposed" {
-			break
+		if len(samples.Samples) > 0 {
+			pos := positiveSamples(samples.Samples)
+			if len(pos) == 1 && pos[0].State == "proposed" {
+				break
+			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	if len(samples.Samples) == 0 || samples.Samples[0].State != "proposed" {
+	pos := positiveSamples(samples.Samples)
+	if len(pos) != 1 || pos[0].State != "proposed" {
 		t.Fatalf("no proposal: %+v", samples)
 	}
-	sampleID := samples.Samples[0].ID
+	sampleID := pos[0].ID
 	start, end := int64(500), int64(1500)
-	trim, _ := json.Marshal(map[string]any{"expectedVersion": samples.Samples[0].Version, "startMs": start, "endMs": end})
-	if r := h.do("PATCH", "/api/v1/samples/"+samples.Samples[0].ID, bytes.NewReader(trim), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
+	trim, _ := json.Marshal(map[string]any{"expectedVersion": pos[0].Version, "startMs": start, "endMs": end})
+	if r := h.do("PATCH", "/api/v1/samples/"+pos[0].ID, bytes.NewReader(trim), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
 		b, _ := io.ReadAll(r.Body)
 		t.Fatalf("trim %d: %s", r.StatusCode, b)
 	}
 	r.Body.Close()
-	cur := decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+samples.Samples[0].ID, nil, nil))
+	cur := decode[store.SampleDetail](t, h.do("GET", "/api/v1/samples/"+pos[0].ID, nil, nil))
 	state := "reviewed"
 	patch, _ := json.Marshal(map[string]any{"expectedVersion": cur.Version, "state": state})
 	if r := h.do("PATCH", "/api/v1/samples/"+sampleID, bytes.NewReader(patch), map[string]string{"Content-Type": "application/json"}); r.StatusCode != 200 {
@@ -938,9 +986,10 @@ func TestSessionStartIssuesIngestToken(t *testing.T) {
 
 func TestFullFiveLabelSyntheticSession(t *testing.T) {
 	// Complete pilot workflow: 5 labels x 2 repetitions through the real API,
-	// producing exactly 10 distinct proposed samples with full traceability.
+	// producing exactly 10 distinct proposed positive samples plus automatic
+	// unrecognized coverage.
 	h := newHarness(t)
-	video := makeWebM(t)
+	video := makeWebMSeconds(t, 30)
 	imp := h.uploadVocabulary("sign_id,label_ne,label_en\n" +
 		"SIGN001,नमस्ते,Hello\nSIGN002,घर,House\nSIGN003,पानी,Water\nSIGN004,खाना,Food\nSIGN005,धन्यवाद,Thank you\n")
 	p := h.participant()
@@ -1016,9 +1065,9 @@ func TestFullFiveLabelSyntheticSession(t *testing.T) {
 			Samples []store.Sample `json:"samples"`
 			Total   int            `json:"total"`
 		}](t, rr)
-		all := samples.Total == 10
+		all := len(positiveSamples(samples.Samples)) == 10
 		if all {
-			for _, s := range samples.Samples {
+			for _, s := range positiveSamples(samples.Samples) {
 				if s.State != "proposed" {
 					all = false
 				}
@@ -1029,11 +1078,15 @@ func TestFullFiveLabelSyntheticSession(t *testing.T) {
 		}
 		time.Sleep(250 * time.Millisecond)
 	}
-	if samples.Total != 10 || len(samples.Samples) != 10 {
-		t.Fatalf("expected 10 samples, got total=%d len=%d", samples.Total, len(samples.Samples))
+	pos := positiveSamples(samples.Samples)
+	if len(pos) != 10 {
+		t.Fatalf("expected 10 positive samples, got total=%d len=%d", samples.Total, len(samples.Samples))
+	}
+	if !hasUnknownCoverage(samples.Samples) {
+		t.Fatalf("featureless five-label pass did not create automatic coverage: %+v", samples.Samples)
 	}
 	seen := map[string]bool{}
-	for _, s := range samples.Samples {
+	for _, s := range pos {
 		key := fmt.Sprintf("%d:%d", s.LabelOrdinal, s.RepetitionIndex)
 		if seen[key] {
 			t.Fatalf("duplicate sample for %s", key)
@@ -1128,9 +1181,12 @@ func TestProcessingVersionSafetyAndLandmarks(t *testing.T) {
 		s = decode[struct {
 			Samples []store.Sample `json:"samples"`
 		}](t, r)
-		if len(s.Samples) == 1 && s.Samples[0].State == "proposed" {
-			sample = s.Samples[0]
-			break
+		if len(s.Samples) > 0 {
+			pos := positiveSamples(s.Samples)
+			if len(pos) == 1 && pos[0].State == "proposed" {
+				sample = pos[0]
+				break
+			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}

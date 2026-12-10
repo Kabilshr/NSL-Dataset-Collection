@@ -27,6 +27,7 @@ export const NEGATIVE_CLASS_LABELS: Record<NegativeClass, string> = {
   unrelated_movement: "Unrelated movement",
   no_signer: "No signer",
   other: "Other",
+  unknown: "Unrecognized",
 };
 
 export const NEGATIVE_CLASS_ORDER: NegativeClass[] = [
@@ -36,6 +37,7 @@ export const NEGATIVE_CLASS_ORDER: NegativeClass[] = [
   "unrelated_movement",
   "no_signer",
   "other",
+  "unknown",
 ];
 
 export const SESSION_STATE_LABELS: Record<SessionState, string> = {

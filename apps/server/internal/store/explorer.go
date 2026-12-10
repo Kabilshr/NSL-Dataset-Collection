@@ -79,6 +79,14 @@ type ExplorerItem struct {
 	// AssetVersion is the -vN version carried by the selected artifact file. It
 	// is display metadata and does not prove the file is readable.
 	AssetVersion int `json:"assetVersion,omitempty"`
+
+	// Internal presence-check inputs. These are never serialised: the API stats
+	// only the rows on the returned page and then reports truthful availability.
+	// Keeping the registered relative path here avoids a second database lookup
+	// per item.
+	CurrentClipPath     string `json:"-"`
+	CurrentLandmarkPath string `json:"-"`
+	ExportVolumeID      string `json:"-"`
 }
 
 // ExplorerCoverage reports current-version asset coverage for a folder's member
@@ -357,9 +365,22 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 	// Coverage counts current-version artifacts only (a clip/landmark from an
 	// older annotation version is stale, not covered). It follows the unfiltered
 	// key semantics: folders stay stable while an item page is selected.
+	//
+	// A correlated subquery picks the current artifact id and joins that row,
+	// so coverage needs one lookup per artifact kind instead of a separate
+	// EXISTS probe for every member row.
 	members := `SELECT ` + groupKey + ` AS k, ` + groupName + ` AS n,
-		CASE WHEN ` + sampleClipCurrentExpr("sm") + ` THEN 1 ELSE 0 END AS hv,
-		CASE WHEN ` + sampleLandmarkCurrentExpr("sm") + ` THEN 1 ELSE 0 END AS hl` + from + ` WHERE ` + baseWhere
+		CASE WHEN cc.id IS NULL THEN 0 ELSE 1 END AS hv,
+		CASE WHEN lc.id IS NULL THEN 0 ELSE 1 END AS hl` + from + `
+		LEFT JOIN media_assets cc ON cc.id = (SELECT id FROM media_assets
+			WHERE sample_id=sm.id AND kind='clip'
+			AND relpath LIKE '%-v'||sm.version||'.mp4'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1)
+		LEFT JOIN media_assets lc ON lc.id = (SELECT id FROM media_assets
+			WHERE sample_id=sm.id AND kind='landmarks'
+			AND relpath LIKE '%-v'||sm.version||'.jsonl'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1)
+		WHERE ` + baseWhere
 	folderQ := `WITH members AS (` + members + `)
 		SELECT k, MIN(n) AS n, COUNT(*) AS c,
 			COALESCE(SUM(hv),0) AS video,
@@ -400,33 +421,37 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		return nil, nil, 0, err
 	}
 
+	// One indexed join per artifact kind replaces separate id/bytes/relpath
+	// lookups. The "any" path subselect is evaluated only when that kind has no
+	// current artifact, which is exactly when stale detection needs it.
+	itemFrom := from + `
+		LEFT JOIN media_assets cc ON cc.id = (SELECT id FROM media_assets
+			WHERE sample_id=sm.id AND kind='clip'
+			AND relpath LIKE '%-v'||sm.version||'.mp4'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1)
+		LEFT JOIN media_assets lc ON lc.id = (SELECT id FROM media_assets
+			WHERE sample_id=sm.id AND kind='landmarks'
+			AND relpath LIKE '%-v'||sm.version||'.jsonl'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1)`
 	itemSelect := `SELECT sm.id, sm.session_id, p.code,
 		COALESCE(sl.sign_id,''),
 		` + sampleSignExpr + `, ` + sampleLabelExpr + `, ` + sampleLabelEnExpr + `, sm.negative_class,
 		sm.repetition_index, sm.state, sm.start_ms, sm.end_ms, sm.version, sm.processing_state,
 		sm.created_at_ms, sm.updated_at_ms,
-		(SELECT id FROM media_assets WHERE sample_id=sm.id AND kind='clip'
-			AND relpath LIKE '%-v'||sm.version||'.mp4' ORDER BY created_at_ms DESC, id DESC LIMIT 1),
-		(SELECT bytes FROM media_assets WHERE sample_id=sm.id AND kind='clip'
-			AND relpath LIKE '%-v'||sm.version||'.mp4' ORDER BY created_at_ms DESC, id DESC LIMIT 1),
-		(SELECT id FROM media_assets WHERE sample_id=sm.id AND kind='landmarks'
-			AND relpath LIKE '%-v'||sm.version||'.jsonl' ORDER BY created_at_ms DESC, id DESC LIMIT 1),
-		` + sampleClipCurrentExpr("sm") + `,
-		` + sampleClipAnyExpr("sm") + `,
-		` + sampleLandmarkCurrentExpr("sm") + `,
-		` + sampleLandmarkAnyExpr("sm") + `,
-		(SELECT relpath FROM media_assets WHERE sample_id=sm.id AND kind='clip'
-			AND relpath LIKE '%-v'||sm.version||'.mp4' ORDER BY created_at_ms DESC, id DESC LIMIT 1),
-		(SELECT relpath FROM media_assets WHERE sample_id=sm.id AND kind='clip'
-			ORDER BY created_at_ms DESC, id DESC LIMIT 1),
-		(SELECT relpath FROM media_assets WHERE sample_id=sm.id AND kind='landmarks'
-			ORDER BY created_at_ms DESC, id DESC LIMIT 1)`
+		cc.id, cc.bytes, lc.id, cc.relpath,
+		CASE WHEN cc.id IS NULL THEN (SELECT relpath FROM media_assets
+			WHERE sample_id=sm.id AND kind='clip'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1) END,
+		lc.relpath,
+		CASE WHEN lc.id IS NULL THEN (SELECT relpath FROM media_assets
+			WHERE sample_id=sm.id AND kind='landmarks'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1) END`
 	durationExpr := "(COALESCE(sm.end_ms,0)-COALESCE(sm.start_ms,0))"
 	order := explorerOrder(q.Sort, explorerSortCols{
 		created: "sm.created_at_ms", name: sampleLabelExpr, size: durationExpr, duration: durationExpr,
 		participant: "p.code", repetition: "sm.repetition_index", id: "sm.id",
 	})
-	itemQ := itemSelect + from + ` WHERE ` + itemWhere + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
+	itemQ := itemSelect + itemFrom + ` WHERE ` + itemWhere + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	itemArgs = append(itemArgs, q.Limit, q.Offset)
 	rows, err = s.db.QueryContext(ctx, itemQ, itemArgs...)
 	if err != nil {
@@ -439,15 +464,14 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		var clipID, landID sql.NullString
 		var clipBytes sql.NullInt64
 		var expectedSign string
-		var clipCurrent, clipAny, landCurrent, landAny int
-		var clipRel, landRel, currentClipRel sql.NullString
+		var clipCurrent, clipAny, landCurrent, landAny bool
+		var currentClipRel, anyClipRel, currentLandRel, anyLandRel sql.NullString
 		if err := rows.Scan(&it.ID, &it.SessionID, &it.ParticipantCode,
 			&expectedSign,
 			&it.SignID, &it.LabelNe, &it.LabelEn, &it.NegativeClass,
 			&it.RepetitionIndex, &it.State, &start, &end, &it.Version, &it.ProcessingState,
-			&it.CreatedAtMs, &updated, &clipID, &clipBytes, &landID,
-			&clipCurrent, &clipAny, &landCurrent, &landAny,
-			&currentClipRel, &clipRel, &landRel); err != nil {
+			&it.CreatedAtMs, &updated, &clipID, &clipBytes, &landID, &currentClipRel,
+			&anyClipRel, &currentLandRel, &anyLandRel); err != nil {
 			rows.Close()
 			return nil, nil, 0, err
 		}
@@ -471,15 +495,23 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		if it.RepetitionIndex > 0 {
 			it.Name = fmt.Sprintf("%s · r%d", it.Name, it.RepetitionIndex)
 		}
-		it.VideoStatus = assetStatus(clipCurrent != 0, clipAny != 0)
-		it.LandmarkStatus = assetStatus(landCurrent != 0, landAny != 0)
-		if currentClipRel.Valid {
+		clipCurrent = clipID.Valid && clipID.String != ""
+		clipAny = clipCurrent || anyClipRel.Valid
+		landCurrent = landID.Valid && landID.String != ""
+		landAny = landCurrent || anyLandRel.Valid
+		it.VideoStatus = assetStatus(clipCurrent, clipAny)
+		it.LandmarkStatus = assetStatus(landCurrent, landAny)
+		it.CurrentClipPath = currentClipRel.String
+		it.CurrentLandmarkPath = currentLandRel.String
+		switch {
+		case currentClipRel.Valid:
 			it.AssetVersion = assetVersionFromRel(currentClipRel.String)
-		} else if clipRel.Valid {
-			it.AssetVersion = assetVersionFromRel(clipRel.String)
-		}
-		if it.AssetVersion == 0 && landRel.Valid {
-			it.AssetVersion = assetVersionFromRel(landRel.String)
+		case anyClipRel.Valid:
+			it.AssetVersion = assetVersionFromRel(anyClipRel.String)
+		case currentLandRel.Valid:
+			it.AssetVersion = assetVersionFromRel(currentLandRel.String)
+		case anyLandRel.Valid:
+			it.AssetVersion = assetVersionFromRel(anyLandRel.String)
 		}
 		if clipID.Valid && clipID.String != "" {
 			it.MediaAssetID = clipID.String
@@ -746,7 +778,7 @@ func (s *Store) explorerExports(ctx context.Context, q ExplorerQuery) ([]Explore
 	}
 
 	itemQ := `SELECT e.id, e.name, e.state, e.relpath, e.sample_count, e.excluded_count,
-		e.manifest_sha256, e.created_at_ms, e.completed_at_ms, e.last_error
+		e.manifest_sha256, e.created_at_ms, e.completed_at_ms, e.last_error, e.volume_id
 		FROM exports e WHERE ` + itemWhere +
 		` ORDER BY ` + explorerOrder(q.Sort, explorerSortCols{
 		created: "e.created_at_ms", name: "e.name", size: "e.sample_count", id: "e.id",
@@ -761,7 +793,8 @@ func (s *Store) explorerExports(ctx context.Context, q ExplorerQuery) ([]Explore
 		var it ExplorerItem
 		var completed sql.NullInt64
 		if err := rows.Scan(&it.ID, &it.Name, &it.State, &it.Path, &it.SampleCount,
-			&it.ExcludedCount, &it.ManifestSHA256, &it.CreatedAtMs, &completed, &it.Note); err != nil {
+			&it.ExcludedCount, &it.ManifestSHA256, &it.CreatedAtMs, &completed, &it.Note,
+			&it.ExportVolumeID); err != nil {
 			rows.Close()
 			return nil, nil, 0, err
 		}
@@ -826,30 +859,34 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 
 	var folderQ string
 	if q.Group == "sign" {
+		// Joining the sample and its label snapshot once per asset replaces two
+		// correlated subqueries per row; a session-wide asset (sample_id IS NULL)
+		// still expands across the session labels for membership.
 		folderQ = `WITH members AS (
 			SELECT ma.id AS item_id,
-				CASE WHEN ma.sample_id IS NOT NULL THEN
-					(SELECT CASE WHEN smk.label_ordinal=0 THEN COALESCE(NULLIF(smk.negative_class,''),'unlabeled')
-						WHEN smk.corrected_label<>'' THEN smk.corrected_label
-						ELSE COALESCE(slk.sign_id,'') END
-					 FROM samples smk LEFT JOIN session_labels slk
-						ON slk.session_id=smk.session_id AND slk.ordinal=smk.label_ordinal
-					 WHERE smk.id=ma.sample_id)
-				ELSE COALESCE(NULLIF(slk2.sign_id,''),'unlabeled') END AS k,
-				CASE WHEN ma.sample_id IS NOT NULL THEN
-					(SELECT CASE WHEN smk.label_ordinal=0 THEN COALESCE(NULLIF(smk.negative_class,''),'Unlabeled')
-						WHEN smk.corrected_label<>'' THEN smk.corrected_label
-						ELSE COALESCE(slk.sign_id || CASE WHEN COALESCE(slk.label_ne,'')='' THEN '' ELSE ' · '||slk.label_ne END,
-							COALESCE(NULLIF(slk.label_ne,''), NULLIF(slk.sign_id,''), 'Unlabeled')) END
-					 FROM samples smk LEFT JOIN session_labels slk
-						ON slk.session_id=smk.session_id AND slk.ordinal=smk.label_ordinal
-					 WHERE smk.id=ma.sample_id)
-				ELSE COALESCE(slk2.sign_id || CASE WHEN COALESCE(slk2.label_ne,'')='' THEN '' ELSE ' · '||slk2.label_ne END,
-					COALESCE(NULLIF(slk2.label_ne,''), NULLIF(slk2.sign_id,''), 'Unlabeled')) END AS n
+				CASE
+					WHEN ma.sample_id IS NULL THEN COALESCE(NULLIF(wsl.sign_id,''),'unlabeled')
+					WHEN ssm.id IS NULL THEN NULL
+					WHEN ssm.label_ordinal=0 THEN COALESCE(NULLIF(ssm.negative_class,''),'unlabeled')
+					WHEN ssm.corrected_label<>'' THEN ssm.corrected_label
+					ELSE COALESCE(ssl.sign_id,'')
+				END AS k,
+				CASE
+					WHEN ma.sample_id IS NULL THEN
+						COALESCE(wsl.sign_id || CASE WHEN COALESCE(wsl.label_ne,'')='' THEN '' ELSE ' · '||wsl.label_ne END,
+							COALESCE(NULLIF(wsl.label_ne,''), NULLIF(wsl.sign_id,''), 'Unlabeled'))
+					WHEN ssm.id IS NULL THEN NULL
+					WHEN ssm.label_ordinal=0 THEN COALESCE(NULLIF(ssm.negative_class,''),'Unlabeled')
+					WHEN ssm.corrected_label<>'' THEN ssm.corrected_label
+					ELSE COALESCE(ssl.sign_id || CASE WHEN COALESCE(ssl.label_ne,'')='' THEN '' ELSE ' · '||ssl.label_ne END,
+						COALESCE(NULLIF(ssl.label_ne,''), NULLIF(ssl.sign_id,''), 'Unlabeled'))
+				END AS n
 			FROM media_assets ma
 			JOIN sessions s ON s.id=ma.session_id
 			JOIN participants p ON p.id=s.participant_id
-			LEFT JOIN session_labels slk2 ON ma.sample_id IS NULL AND slk2.session_id=s.id
+			LEFT JOIN samples ssm ON ssm.id=ma.sample_id
+			LEFT JOIN session_labels ssl ON ssl.session_id=ssm.session_id AND ssl.ordinal=ssm.label_ordinal
+			LEFT JOIN session_labels wsl ON ma.sample_id IS NULL AND wsl.session_id=s.id
 			WHERE ` + baseWhere + `)
 			SELECT k, MIN(n) AS n, COUNT(DISTINCT item_id) AS c, 0 AS b FROM members
 			GROUP BY k ORDER BY LOWER(n) ASC, k ASC`

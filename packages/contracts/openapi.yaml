@@ -786,7 +786,7 @@ paths:
               properties:
                 startMs: { type: integer, format: int64 }
                 endMs: { type: integer, format: int64 }
-                negativeClass: { type: string, enum: [idle, transition, button_reach, unrelated_movement, no_signer, other] }
+                negativeClass: { type: string, enum: [idle, transition, button_reach, unrelated_movement, no_signer, other, unknown] }
                 note: { type: string }
       responses:
         "201": { $ref: "#/components/responses/SampleDetail" }
@@ -809,6 +809,44 @@ paths:
                   suggestions:
                     type: array
                     items: { type: object }
+  /api/v1/sessions/{sessionId}/negative-coverage:
+    post:
+      tags: [sessions]
+      operationId: ensureNegativeCoverage
+      description: >-
+        Idempotently propose negatives for intervals not covered by any active
+        annotation. Default class is `unknown`; default minimum is 500 ms. One
+        transaction; revises its own automatic coverage rows and records one
+        undoable operation. Manual and approved annotations are preserved, stale
+        automatic coverage is invalidated rather than deleted, and rejected
+        attempts are protected. Edits, bulk trims, resets, shifts, manual
+        negatives and undo/redo reconcile the same coverage inside their own
+        operations. No media is processed.
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - name: class
+          in: query
+          schema: { type: string, enum: [idle, transition, button_reach, unrelated_movement, no_signer, other, unknown] }
+        - name: minDurationMs
+          in: query
+          schema: { type: integer, format: int64, minimum: 1 }
+      responses:
+        "200":
+          description: coverage summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  created: { type: integer }
+                  adjusted: { type: integer }
+                  unchanged: { type: integer }
+                  invalidated: { type: integer }
+                  protected: { type: integer }
+                  gaps: { type: integer }
+                  coveredMs: { type: integer, format: int64 }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /api/v1/sessions/{sessionId}/thumbs:
     get:
       tags: [sessions]
@@ -1350,6 +1388,23 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
 
+  /api/v1/explorer/thumbnail-cache/clear:
+    post:
+      operationId: clearExplorerThumbnailCache
+      description: Explicitly clear derived Explorer thumbnail files for a registered volume only. Truncated results require another request.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [volumeId]
+              properties: { volumeId: { type: string } }
+      responses:
+        "200": { description: Removed and scanned counts }
+        "400": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/explorer/samples/{sampleId}/thumbnail:
     get:
       operationId: explorerSampleThumbnail
@@ -1790,7 +1845,7 @@ components:
       enum: [pending, provisional, proposed, reviewed, exported, skipped, invalid]
     NegativeClass:
       type: string
-      enum: [idle, transition, button_reach, unrelated_movement, no_signer, other]
+      enum: [idle, transition, button_reach, unrelated_movement, no_signer, other, unknown]
     Sample:
       type: object
       required: [id, sessionId, labelOrdinal, repetitionIndex, state, version]
@@ -2072,7 +2127,7 @@ components:
           description: Version parsed from the registered artifact name, if present.
         available:
           type: boolean
-          description: Whether a relevant asset is registered; the file or its volume may still be unavailable.
+          description: Presence of the registered file was checked for this page; availability may change and does not imply checksum or decode validation.
         note: { type: string }
         manifestUrl:
           type: string

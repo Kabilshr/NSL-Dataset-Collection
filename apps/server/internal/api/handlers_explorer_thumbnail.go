@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"nslcollector/internal/media"
@@ -30,14 +31,22 @@ import (
 // published 0600 inside a 0700 directory (subject to the process umask and the
 // volume's own ownership/permissions), but they are NOT encrypted and remain
 // readable by any process running as the same OS user, by volume backups and by
-// anyone with direct access to the volume. They inherit the source recording's
-// consent and retention policy and must be removed together with the volume;
-// there is no per-thumbnail ACL or encryption.
+// anyone with direct access to the volume. The cache is volume-scoped, not
+// participant- or consent-scoped: its TTL, entry caps, no-store response and
+// explicit clear are cache hygiene, not consent enforcement. A still can outlive
+// an individual consent revocation until retention cleanup, an explicit clear,
+// or removal of the volume. There is no per-thumbnail ACL or encryption.
 const (
 	explorerThumbnailWidth   = 320
 	explorerThumbnailTimeout = 20 * time.Second
 	explorerThumbnailCache   = "cache/explorer-thumbs"
 	explorerThumbnailIdle    = "thumbnail generation is busy; retry shortly"
+
+	// A generation that is already running must yield when a recording starts.
+	// The watcher polls the session state at this bounded interval so capture
+	// gets the disk and CPU back without requiring a callback from the session
+	// handlers (which are owned elsewhere).
+	explorerThumbnailWatchInterval = 200 * time.Millisecond
 
 	explorerThumbnailProvenanceSample  = "source-midpoint"
 	explorerThumbnailProvenanceSession = "session-midpoint"
@@ -56,6 +65,9 @@ var explorerThumbnailRender = renderExplorerThumbnail
 func (s *Server) registerExplorerThumbnailRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/explorer/samples/{sampleId}/thumbnail", s.handleExplorerSampleThumbnail)
 	mux.HandleFunc("GET /api/v1/explorer/sessions/{sessionId}/thumbnail", s.handleExplorerSessionThumbnail)
+	// Explicit operator action: clears only derived explorer thumbnails for one
+	// registered volume. Mounting this in Handler is reported to the coordinator.
+	mux.HandleFunc("POST /api/v1/explorer/thumbnail-cache/clear", s.handleExplorerThumbnailCacheClear)
 }
 
 // handleExplorerSampleThumbnail returns one still at the midpoint of the
@@ -172,6 +184,34 @@ func (s *Server) explorerThumbnailRecordingActive(ctx context.Context) (bool, er
 	return n > 0, nil
 }
 
+// watchExplorerThumbnailRecording cancels an in-flight generation when capture
+// starts. Thumbnail work is best-effort; recording is latency-sensitive, so the
+// still is abandoned and the caller is told to retry. The returned stop function
+// ends the watcher as soon as the render completes or times out.
+func (s *Server) watchExplorerThumbnailRecording(ctx context.Context, cancel context.CancelFunc, started *atomic.Bool) func() {
+	done := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(explorerThumbnailWatchInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				active, err := s.explorerThumbnailRecordingActive(ctx)
+				if err == nil && active {
+					started.Store(true)
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return func() { close(done) }
+}
+
 // explorerThumbnailSourceSettled blocks decoding while a recording can still
 // change on disk. The immutable source is registered by finalize, so the
 // transitional states are the only ones that must be refused.
@@ -199,6 +239,10 @@ func explorerThumbnailKey(subject string, asset store.MediaAsset, atMs int64) st
 // serveExplorerThumbnail answers from cache when possible; otherwise it takes
 // the single generation slot, renders one still and atomically publishes it.
 func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, root, sourceRel, key string, atMs int64, provenance string) {
+	// Retention is checked before the cache lookup so an expired still is never
+	// served. The scan is skipped while recording is active, throttled per volume
+	// and bounded by entry count.
+	s.maybeCleanupExplorerThumbnailCache(r.Context(), root, time.Now())
 	cacheRel := filepath.ToSlash(filepath.Join(explorerThumbnailCache, key+".jpg"))
 	cacheFull, err := paths.Join(root, cacheRel)
 	if err != nil {
@@ -262,16 +306,32 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 
 	ctx, cancel := context.WithTimeout(r.Context(), explorerThumbnailTimeout)
 	defer cancel()
-	if err := explorerThumbnailRender(ctx, s.App.Tools, srcFull, tmp, atMs, explorerThumbnailWidth); err != nil {
+	var recordingStarted atomic.Bool
+	stopWatch := s.watchExplorerThumbnailRecording(ctx, cancel, &recordingStarted)
+	renderErr := explorerThumbnailRender(ctx, s.App.Tools, srcFull, tmp, atMs, explorerThumbnailWidth)
+	stopWatch()
+	if renderErr != nil {
 		if r.Context().Err() != nil {
 			return
 		}
-		if errors.Is(err, context.DeadlineExceeded) || ctx.Err() != nil {
+		if recordingStarted.Load() {
+			w.Header().Set("Retry-After", "2")
+			writeError(w, http.StatusConflict, "state_invalid", "a recording started; thumbnail generation was cancelled", nil)
+			return
+		}
+		if errors.Is(renderErr, context.DeadlineExceeded) || ctx.Err() != nil {
 			w.Header().Set("Retry-After", "2")
 			writeError(w, http.StatusServiceUnavailable, "busy", "thumbnail generation timed out", nil)
 			return
 		}
 		writeError(w, http.StatusConflict, "state_invalid", "thumbnail generation failed for this source", nil)
+		return
+	}
+	// A recording can start just as the frame finishes. Discard the still rather
+	// than publish work that was superseded by capture.
+	if recordingStarted.Load() {
+		w.Header().Set("Retry-After", "2")
+		writeError(w, http.StatusConflict, "state_invalid", "a recording started; thumbnail generation was cancelled", nil)
 		return
 	}
 	info, err := os.Stat(tmp)
@@ -299,7 +359,10 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 // state the still came from the source recording, not a processed clip.
 func (s *Server) writeExplorerThumbnail(w http.ResponseWriter, r *http.Request, full, key string, atMs int64, provenance string) {
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+	// Derived participant imagery must not persist in the browser's HTTP cache.
+	// no-store keeps the still out of disk/memory HTTP caches; it still exists in
+	// the server-side volume cache and in the page's object URL while displayed.
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("ETag", `"expthumb-`+key+`"`)
 	w.Header().Set("X-NSL-Thumbnail-From", "source-recording")

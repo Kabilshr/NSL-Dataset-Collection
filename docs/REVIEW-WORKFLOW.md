@@ -32,11 +32,39 @@ When features exist, the proposal pass also emits reviewable negatives:
 - `idle` — a quiet span away from any sign.
 - `unrelated_movement` — motion far from any Next anchor.
 - `no_signer` — the whole session has very low pose/face coverage.
-- `transition`, `button_reach`, `other` — reviewer-assigned labels for rejected spans
-  and for UI-reach behaviour that the pipeline cannot reliably infer.
+- `transition`, `button_reach`, `other`, `unknown` — reviewer-assigned labels for
+  rejected spans and for UI-reach behaviour that the pipeline cannot reliably infer.
+  `unknown` is the automatic coverage default.
 
 Negatives are `proposed` samples with `labelOrdinal = 0`; they are exported only if a
 reviewer keeps them and consent allows it.
+
+### Automatic unrecognized coverage
+
+`POST /api/v1/sessions/{id}/negative-coverage` idempotently proposes `unknown` negatives
+(default 500 ms minimum, class configurable) for intervals not covered by any active
+annotation. It runs in one transaction and records one undoable operation with full
+sample revisions. It only expands, shrinks or invalidates rows it created
+(`algorithm_version = negative-coverage-v1`); manual and approved negatives are fixed
+claims and are never modified. Rejected-attempt intervals are protected. Feature-backed
+proposal passes invoke reconciliation automatically after boundary proposals without
+recording a user-facing operation.
+
+Individual edits, shifts, resets, manual negative creation, bulk trim and undo/redo
+reconcile coverage inside the same transaction and fold the coverage changes into that
+operation's undo/redo entries. Automatic coverage never appears as a separate
+user-facing operation for those actions. Boundary repair runs as one transaction,
+preserves human/approved/manual/bulk annotations and skipped/invalid records, treats
+`repeat`/`skip` events as predecessors, records a revision for every exclusion, records
+one reversible `repair_boundaries` operation, and reconciles coverage before commit. Repair
+snapshots current/automatic/attempt windows, boundary provenance, state and processing
+state; undo/redo restore those windows and provenance while refusing to restore stale
+`ready`/queued processing as ready. Older operation entries that lack these fields keep
+the sample's current values. It returns a conflict instead of silently leaving an
+existing protected overlap or creating overlaps from equal-time anchors, and the
+transaction rolls back entirely. Proposal application refuses protected-negative
+overlap, reports the skip instead of pretending it succeeded, and reconciles coverage in
+its own transaction. Nothing is approved and no media is processed.
 
 ## Uncertainty
 

@@ -1,5 +1,10 @@
 # Phase tracker (stabilization cycle, 2026-12-07)
 
+Final integrity work: **partial**. Annotation repair/history fixes have synthetic
+tests; the thumbnail recording guard remains non-atomic. UNKNOWN export grouping
+and researcher/physical acceptance remain open.
+Researcher and physical-device acceptance have not been performed.
+
 Dataset Explorer: source-frame thumbnails, metadata filters, registration coverage
 and manifest-backed export files implemented and synthetically exercised.
 Researcher acceptance and physical storage checks remain pending. Actual file

@@ -1,8 +1,10 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"sort"
+	"strconv"
 
 	"nslcollector/internal/store"
 )
@@ -25,6 +27,28 @@ func (s *Server) handleCreateNegative(w http.ResponseWriter, r *http.Request) {
 	}
 	s.App.Bus.Publish("sample", map[string]any{"sampleId": d.ID, "state": d.State})
 	writeJSON(w, http.StatusCreated, d)
+}
+
+// handleEnsureNegativeCoverage proposes negatives for every unrecognized
+// interval in a session. It is idempotent, keeps manual/approved annotations,
+// and only adjusts its own automatic coverage rows.
+func (s *Server) handleEnsureNegativeCoverage(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	minMs, _ := strconv.ParseInt(q.Get("minDurationMs"), 10, 64)
+	res, err := s.App.Store.EnsureNegativeCoverage(r.Context(), pathID(r, "sessionId"), store.NegativeCoverageOptions{
+		Class:         q.Get("class"),
+		MinDurationMs: minMs,
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrInvalidBoundary) {
+			writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+			return
+		}
+		mapStoreError(w, err)
+		return
+	}
+	s.App.Bus.Publish("samples", map[string]any{"created": res.Created, "adjusted": res.Adjusted})
+	writeJSON(w, http.StatusOK, res)
 }
 
 // handleNegativeCandidates proposes conservative idle/background intervals.

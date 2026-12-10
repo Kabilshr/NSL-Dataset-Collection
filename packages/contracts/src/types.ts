@@ -27,7 +27,8 @@ export type NegativeClass =
   | "button_reach"
   | "unrelated_movement"
   | "no_signer"
-  | "other";
+  | "other"
+  | "unknown";
 
 export type JobState = "queued" | "running" | "succeeded" | "failed" | "cancelled";
 

@@ -142,6 +142,9 @@ func seedExplorer(t *testing.T, h *harness) (sessionID, clipID, landID string) {
 		smp.ID, clipRel); err != nil {
 		t.Fatal(err)
 	}
+	// A succeeded export advertises a manifest link only while manifest.json is
+	// actually visible; create the synthetic snapshot directory.
+	write("exports/api-set-1/manifest.json", `{"formatVersion":1}`)
 	return detail.ID, clipID, landID
 }
 
@@ -306,5 +309,120 @@ func TestExplorerAPIValidation(t *testing.T) {
 			t.Fatalf("%s: status %d", path, resp.StatusCode)
 		}
 		resp.Body.Close()
+	}
+}
+
+// TestExplorerAvailabilityReflectsVisibleFiles verifies that the page reports
+// presence on disk rather than registration alone, without changing registered
+// ids or enqueueing work.
+func TestExplorerAvailabilityReflectsVisibleFiles(t *testing.T) {
+	h := newHarness(t)
+	sessionID, _, _ := seedExplorer(t, h)
+	ctx := context.Background()
+	root, err := h.st.SessionVolumeRoot(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	itemBySample := func(page explorerPage) store.ExplorerItem {
+		t.Helper()
+		if len(page.Items) != 1 {
+			t.Fatalf("items=%d", len(page.Items))
+		}
+		return page.Items[0]
+	}
+	assetRel := func(id string) string {
+		t.Helper()
+		var rel string
+		if err := h.st.DB().QueryRowContext(ctx, `SELECT relpath FROM media_assets WHERE id=?`, id).Scan(&rel); err != nil {
+			t.Fatal(err)
+		}
+		return rel
+	}
+
+	pos := itemBySample(decode[explorerPage](t, h.do("GET", "/api/v1/explorer?category=positive&group=sign", nil, nil)))
+	if pos.Available == nil || !*pos.Available || pos.URL == "" || pos.PreviewURL == "" {
+		t.Fatalf("fresh positive row is not available: %+v", pos)
+	}
+
+	// A removed clip makes the playable row unavailable but leaves the still
+	// available landmark preview linked.
+	clipPath := filepath.Join(root, filepath.FromSlash(assetRel(pos.MediaAssetID)))
+	if err := os.Remove(clipPath); err != nil {
+		t.Fatal(err)
+	}
+	pos = itemBySample(decode[explorerPage](t, h.do("GET", "/api/v1/explorer?category=positive&group=sign", nil, nil)))
+	if pos.Available == nil || *pos.Available {
+		t.Fatalf("missing clip still available: %+v", pos)
+	}
+	if !strings.Contains(pos.Note, "clip") || pos.MediaAssetID == "" {
+		t.Fatalf("missing clip note/registration: %+v", pos)
+	}
+	if pos.PreviewURL == "" {
+		t.Fatalf("missing clip incorrectly removed landmark preview: %+v", pos)
+	}
+
+	landPath := filepath.Join(root, filepath.FromSlash(assetRel(pos.LandmarkAssetID)))
+	if err := os.Remove(landPath); err != nil {
+		t.Fatal(err)
+	}
+	pos = itemBySample(decode[explorerPage](t, h.do("GET", "/api/v1/explorer?category=positive&group=sign", nil, nil)))
+	if pos.PreviewURL != "" || !strings.Contains(pos.Note, "landmark") {
+		t.Fatalf("missing landmark still previewed: %+v", pos)
+	}
+	if pos.LandmarkAssetID == "" {
+		t.Fatalf("registration metadata was discarded: %+v", pos)
+	}
+
+	// Storage rows for the same removed files also report unavailability.
+	storage := decode[explorerPage](t, h.do("GET", "/api/v1/explorer?category=storage&group=category", nil, nil))
+	if len(storage.Items) != 3 {
+		t.Fatalf("storage items=%d", len(storage.Items))
+	}
+	for _, it := range storage.Items {
+		if it.Kind == "source" {
+			if it.Available == nil || !*it.Available {
+				t.Fatalf("source storage row should still be available: %+v", it)
+			}
+			continue
+		}
+		if it.Available == nil || *it.Available || !strings.Contains(it.Note, "not visible") {
+			t.Fatalf("storage row for a missing file still available: %+v", it)
+		}
+	}
+
+	// Originals follow the same rule.
+	orig := decode[explorerPage](t, h.do("GET", "/api/v1/explorer?category=originals&group=sign", nil, nil))
+	if len(orig.Items) != 1 || orig.Items[0].Available == nil || !*orig.Items[0].Available {
+		t.Fatalf("fresh original unavailable: %+v", orig.Items)
+	}
+	if err := os.Remove(filepath.Join(root, filepath.FromSlash(orig.Items[0].Path))); err != nil {
+		t.Fatal(err)
+	}
+	orig = decode[explorerPage](t, h.do("GET", "/api/v1/explorer?category=originals&group=sign", nil, nil))
+	if orig.Items[0].Available == nil || *orig.Items[0].Available || !strings.Contains(orig.Items[0].Note, "not visible") {
+		t.Fatalf("missing original still available: %+v", orig.Items[0])
+	}
+
+	// Exports advertise a manifest only while it is visible.
+	exports := decode[explorerPage](t, h.do("GET", "/api/v1/explorer?category=exports&group=sign", nil, nil))
+	if len(exports.Items) != 1 || exports.Items[0].ManifestURL == "" {
+		t.Fatalf("fresh export has no manifest link: %+v", exports.Items)
+	}
+	if err := os.Remove(filepath.Join(root, "exports", "api-set-1", "manifest.json")); err != nil {
+		t.Fatal(err)
+	}
+	exports = decode[explorerPage](t, h.do("GET", "/api/v1/explorer?category=exports&group=sign", nil, nil))
+	if exports.Items[0].Available == nil || *exports.Items[0].Available ||
+		exports.Items[0].ManifestURL != "" || !strings.Contains(exports.Items[0].Note, "manifest") {
+		t.Fatalf("missing manifest still linked: %+v", exports.Items[0])
+	}
+
+	// Browsing, including the presence checks, still creates no jobs.
+	jobs, err := h.st.ListJobs(ctx, "", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 0 {
+		t.Fatalf("availability checks enqueued %d jobs", len(jobs))
 	}
 }

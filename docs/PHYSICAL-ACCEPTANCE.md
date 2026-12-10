@@ -19,6 +19,10 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
       availability and review links, including a disconnected external volume.
 - [ ] Check source-frame thumbnail clarity, export snapshots and filters on the
       collection device; agree a retention policy for cached participant frames.
+- [ ] Check optional landmark alignment and recording performance with a real
+      camera and signer; verify the saved recording contains no overlay.
+- [ ] Review automatic UNKNOWN proposals, protected attempts and undo/redo on
+      consented material before relying on them for research.
 
 ## Known limitations
 - Safari/mp4 capture unverified and disabled.

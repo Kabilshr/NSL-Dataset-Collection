@@ -118,6 +118,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/process", s.handleProcess)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/processing-summary", s.handleProcessingSummary)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/negative-candidates", s.handleNegativeCandidates)
+	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/negative-coverage", s.handleEnsureNegativeCoverage)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/thumbs/{count}/{file}", s.handleThumbFile)
 
 	mux.HandleFunc("GET /api/v1/samples", s.handleListSamples)
@@ -151,6 +152,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/explorer/exports/{exportId}/preview", s.handleExplorerExportPreview)
 	mux.HandleFunc("GET /api/v1/explorer/samples/{sampleId}/thumbnail", s.handleExplorerSampleThumbnail)
 	mux.HandleFunc("GET /api/v1/explorer/sessions/{sessionId}/thumbnail", s.handleExplorerSessionThumbnail)
+	mux.HandleFunc("POST /api/v1/explorer/thumbnail-cache/clear", s.handleExplorerThumbnailCacheClear)
 	mux.HandleFunc("POST /api/v1/collection/reserve", s.handleReserveParticipant)
 	mux.HandleFunc("GET /api/v1/collection/config", s.handleGetCollectionConfig)
 	mux.HandleFunc("PUT /api/v1/collection/config", s.handlePutCollectionConfig)
@@ -425,6 +427,8 @@ func mapStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "state_invalid", "operation not allowed in the current state", nil)
 	case errors.Is(err, store.ErrVersionConflict):
 		writeError(w, http.StatusConflict, "version_conflict", "sample was changed by another review", nil)
+	case errors.Is(err, store.ErrRepairConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
 	case errors.Is(err, store.ErrChunkConflict):
 		writeError(w, http.StatusConflict, "chunk_conflict", "chunk sequence already stored with different content", nil)
 	case errors.Is(err, store.ErrBadEvent):

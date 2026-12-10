@@ -1000,6 +1000,23 @@ func TestExplorerAssetLookupsUseVersionIndex(t *testing.T) {
 	if !strings.Contains(plan, "USING INDEX idx_media_assets_sample") || strings.Contains(plan, "SCAN media_assets") {
 		t.Fatalf("correlated asset probe plan: %s", plan)
 	}
+
+	// The optimized sample inventory joins the current artifact row by its
+	// indexed id instead of probing the same index several times per row.
+	joined := `SELECT sm.id FROM samples sm
+		LEFT JOIN media_assets cc ON cc.id = (SELECT id FROM media_assets
+			WHERE sample_id=sm.id AND kind='clip'
+			AND relpath LIKE '%-v'||sm.version||'.mp4'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1)
+		LEFT JOIN media_assets lc ON lc.id = (SELECT id FROM media_assets
+			WHERE sample_id=sm.id AND kind='landmarks'
+			AND relpath LIKE '%-v'||sm.version||'.jsonl'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1)`
+	plan = explainExplorerPlan(t, st, joined)
+	t.Logf("joined plan: %s", plan)
+	if strings.Contains(plan, "SCAN media_assets") {
+		t.Fatalf("joined asset lookup scanned media_assets: %s", plan)
+	}
 }
 
 // benchExplorerStore builds a synthetic inventory: one participant/session, five

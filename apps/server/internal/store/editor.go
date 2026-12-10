@@ -47,13 +47,17 @@ func validateInterval(start, end, source int64, attemptStart, attemptEnd int64, 
 }
 
 // overlaps checks active samples of the same session (any classification).
+// Automatic coverage proposals are excluded so positives and manual annotations
+// may expand into them; reconciliation then shrinks/invalidates coverage in the
+// same transaction.
 func (s *Store) overlaps(ctx context.Context, tx *sql.Tx, sessionID, sampleID string, start, end int64) (bool, error) {
 	var n int
 	err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM samples
 		 WHERE session_id=? AND id<>? AND state IN ('pending','provisional','proposed','reviewed')
-		   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms`,
-		sessionID, sampleID, start, end).Scan(&n)
+		   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
+		   AND NOT (label_ordinal=0 AND state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
+		sessionID, sampleID, start, end, NegativeCoverageAlgorithm).Scan(&n)
 	return n > 0, err
 }
 
@@ -63,50 +67,6 @@ func (s *Store) overlaps(ctx context.Context, tx *sql.Tx, sessionID, sampleID st
 func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUpdate, source string) (SampleDetail, error) {
 	if in.ExpectedVersion < 1 {
 		return SampleDetail{}, ErrVersionConflict
-	}
-	var (
-		sessID     string
-		start, end sql.NullInt64
-	)
-	if err := s.db.QueryRowContext(ctx, `SELECT session_id, start_ms, end_ms FROM samples WHERE id=?`, sampleID).
-		Scan(&sessID, &start, &end); err != nil {
-		return SampleDetail{}, err
-	}
-	var raw json.RawMessage
-	if err := s.db.QueryRowContext(ctx, `SELECT payload_json FROM jobs WHERE kind='noop' LIMIT 1`).Scan(&raw); err == nil {
-		return SampleDetail{}, errors.New("unexpected") // unreachable; keeps imports explicit
-	}
-	recordOpTx := func(tx *sql.Tx, kind string, payload any, undoEntry, redoEntry any) (string, error) {
-		ops, err := json.Marshal([]any{payload})
-		if err != nil {
-			return "", err
-		}
-		u, err := json.Marshal([]any{undoEntry})
-		if err != nil {
-			return "", err
-		}
-		opID := ids.New("op")
-		var position int
-		// New edits truncate the redo branch.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM session_operations WHERE session_id=? AND undone=1`, sessID); err != nil {
-			return "", err
-		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO session_ops_cursor(session_id, position) VALUES(?,0) ON CONFLICT(session_id) DO UPDATE SET position=position+1`, sessID); err != nil {
-			return "", err
-		}
-		if err := tx.QueryRowContext(ctx, `SELECT position FROM session_ops_cursor WHERE session_id=?`, sessID).Scan(&position); err != nil {
-			return "", err
-		}
-		r, rerr := json.Marshal([]any{redoEntry})
-		if rerr != nil {
-			return "", rerr
-		}
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO session_operations(id, session_id, seq, kind, payload_json, undo_json, redo_json, created_at_ms) VALUES(?,?,?,?,?,?,?,?)`,
-			opID, sessID, position, kind, string(ops), string(u), string(r), NowMs()); err != nil {
-			return "", err
-		}
-		return opID, nil
 	}
 
 	// The actual mutation runs inside one transaction with validation.
@@ -216,6 +176,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		if err != nil {
 			return err
 		}
+		var undoEntries, redoEntries []any
 		if in.StartMs != nil || in.EndMs != nil || in.Note != nil || in.State != nil || in.NegativeClass != nil {
 			var us, ue any
 			if curStart.Valid {
@@ -226,8 +187,8 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 				v := curEnd.Int64
 				ue = v
 			}
-			undoEntry := map[string]any{"id": sampleID, "start": us, "end": ue, "state": state,
-				"negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel, "editSource": editSourceOf}
+			undoEntries = append(undoEntries, map[string]any{"id": sampleID, "start": us, "end": ue, "state": state,
+				"negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel, "editSource": editSourceOf})
 			var rs, re_ any
 			if newStart != nil {
 				rs = *newStart
@@ -235,9 +196,21 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			if newEnd != nil {
 				re_ = *newEnd
 			}
-			redoEntry := map[string]any{"id": sampleID, "start": rs, "end": re_, "state": newState,
-				"negativeClass": newNeg, "note": note, "correctedLabel": newLabel, "editSource": provenance}
-			if _, err := recordOpTx(tx, "edit", map[string]any{"id": sampleID}, undoEntry, redoEntry); err != nil {
+			redoEntries = append(redoEntries, map[string]any{"id": sampleID, "start": rs, "end": re_, "state": newState,
+				"negativeClass": newNeg, "note": note, "correctedLabel": newLabel, "editSource": provenance})
+		}
+		// Coverage is reconciled inside the same transaction; its changes are
+		// folded into this edit's undo/redo arrays, never a separate operation.
+		if in.StartMs != nil || in.EndMs != nil || in.State != nil || in.NegativeClass != nil {
+			_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{})
+			if cerr != nil && !errors.Is(cerr, ErrNotFound) {
+				return cerr
+			}
+			undoEntries = append(undoEntries, covUndo...)
+			redoEntries = append(redoEntries, covRedo...)
+		}
+		if len(undoEntries) > 0 {
+			if err := s.recordOperationTx(ctx, tx, sessionID, "edit", map[string]any{"id": sampleID}, undoEntries, redoEntries); err != nil {
 				return err
 			}
 		}
@@ -525,8 +498,9 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 			var n int
 			_ = tx.QueryRowContext(ctx,
 				`SELECT COUNT(*) FROM samples WHERE session_id=? AND id<>? AND state IN ('pending','provisional','proposed','reviewed')
-				 AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms`,
-				sessionID, r.id, newStart, newEnd).Scan(&n)
+				 AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
+				 AND NOT (label_ordinal=0 AND state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
+				sessionID, r.id, newStart, newEnd, NegativeCoverageAlgorithm).Scan(&n)
 			if n > 0 {
 				skipped = append(skipped, map[string]any{"id": r.id, "reason": "would overlap an active sample"})
 				continue
@@ -580,6 +554,12 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 			}
 		}
 		if len(affected) > 0 {
+			_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{})
+			if cerr != nil && !errors.Is(cerr, ErrNotFound) {
+				return cerr
+			}
+			undoEntries = append(undoEntries, covUndo...)
+			redoEntries = append(redoEntries, covRedo...)
 			pj, _ := json.Marshal(affected)
 			uj, _ := json.Marshal(undoEntries)
 			rj, _ := json.Marshal(redoEntries)
@@ -603,30 +583,39 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 
 // Undo reverts the most recent applied operation using its stored prior values.
 func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, error) {
-	var opID string
-	var undoJSON string
+	var opID, kind string
+	var undoJSON, redoJSON string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, undo_json FROM session_operations WHERE session_id=? AND undone=0 ORDER BY seq DESC LIMIT 1`,
-		sessionID).Scan(&opID, &undoJSON)
+		`SELECT id, kind, undo_json, redo_json FROM session_operations WHERE session_id=? AND undone=0 ORDER BY seq DESC LIMIT 1`,
+		sessionID).Scan(&opID, &kind, &undoJSON, &redoJSON)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return map[string]any{"undone": false}, nil
 		}
 		return nil, err
 	}
-	var entries []map[string]any
+	var entries, redoEntries []map[string]any
 	if err := json.Unmarshal([]byte(undoJSON), &entries); err != nil {
 		return nil, err
 	}
+	if err := json.Unmarshal([]byte(redoJSON), &redoEntries); err != nil {
+		return nil, err
+	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		before, serr := snapshotCoverageTx(ctx, tx, sessionID)
+		if serr != nil {
+			return serr
+		}
 		for _, e := range entries {
 			id, _ := e["id"].(string)
-			var prevVersion int
-			if v, ok := e["version"].(float64); ok {
-				prevVersion = int(v)
-			}
 			var version int
-			if err := tx.QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, id).Scan(&version); err != nil {
+			var curAutoStart, curAutoEnd, curAttemptStart, curAttemptEnd sql.NullInt64
+			var curStartSource, curEndSource, curProcessing string
+			if err := tx.QueryRowContext(ctx,
+				`SELECT version, auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms,
+				        COALESCE(start_source,''), COALESCE(end_source,''), COALESCE(processing_state,'')
+				 FROM samples WHERE id=?`, id).Scan(&version, &curAutoStart, &curAutoEnd,
+				&curAttemptStart, &curAttemptEnd, &curStartSource, &curEndSource, &curProcessing); err != nil {
 				return err
 			}
 			ns, ne, st := nullInt64(nullInt64FromAny(e["start"])), nullInt64(nullInt64FromAny(e["end"])), "proposed"
@@ -636,10 +625,17 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 			neg, _ := e["negativeClass"].(string)
 			note, _ := e["note"].(string)
 			lbl, _ := e["correctedLabel"].(string)
+			proc := versionSafeProcessing(entryString(e, "processingState", curProcessing))
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?,
+				 auto_start_ms=?, auto_end_ms=?, attempt_start_ms=?, attempt_end_ms=?,
+				 start_source=?, end_source=?, processing_state=?,
 				 edit_source=COALESCE(NULLIF(?,''), edit_source), version=version+1, updated_at_ms=? WHERE id=?`,
-				ns, ne, st, neg, note, lbl, esrcOf(e), NowMs(), id); err != nil {
+				ns, ne, st, neg, note, lbl,
+				nullAny(entryNullInt(e, "autoStart", curAutoStart)), nullAny(entryNullInt(e, "autoEnd", curAutoEnd)),
+				nullAny(entryNullInt(e, "attemptStart", curAttemptStart)), nullAny(entryNullInt(e, "attemptEnd", curAttemptEnd)),
+				entryString(e, "startSource", curStartSource), entryString(e, "endSource", curEndSource), proc,
+				esrcOf(e), NowMs(), id); err != nil {
 				return err
 			}
 			nv, verr := nextAnnotationVersion(tx, id)
@@ -648,16 +644,32 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 			}
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE samples SET version=? WHERE id=?`, nv, id); err != nil {
-				return verr
-			}
-			_, err = tx.ExecContext(ctx,
-				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
-				 VALUES(?,?,?,?,?,?,?,?,?,?)`,
-				ids.New("svs"), id, nv, ns, ne, st, neg, note, lbl, NowMs())
-			if err != nil {
 				return err
 			}
-			_ = prevVersion
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
+				 VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				ids.New("svs"), id, nv, ns, ne, st, neg, note, "undo", NowMs()); err != nil {
+				return err
+			}
+		}
+		if kind != "negative_coverage" && !entriesReferenceCoverage(entries, before) && hasActiveCoverage(before) {
+			if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) {
+				return cerr
+			}
+		}
+		after, serr := snapshotCoverageTx(ctx, tx, sessionID)
+		if serr != nil {
+			return serr
+		}
+		if changed := diffCoverageSnapshots(before, after); len(changed) > 0 {
+			ids := coverageIDsOf(before, after)
+			uj, _ := json.Marshal(mergeCoverageEntries(entries, ids, changed, after))
+			rj, _ := json.Marshal(mergeCoverageEntries(redoEntries, ids, changed, before))
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE session_operations SET undo_json=?, redo_json=? WHERE id=?`, string(uj), string(rj), opID); err != nil {
+				return err
+			}
 		}
 		_, err := tx.ExecContext(ctx, `UPDATE session_operations SET undone=1 WHERE id=?`, opID)
 		return err
@@ -670,21 +682,28 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 
 // Redo re-applies the most recently undone operation using stored redo values.
 func (s *Store) Redo(ctx context.Context, sessionID string) (map[string]any, error) {
-	var opID, redoJSON string
+	var opID, kind, undoJSON, redoJSON string
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, redo_json FROM session_operations WHERE session_id=? AND undone=1 ORDER BY seq ASC LIMIT 1`,
-		sessionID).Scan(&opID, &redoJSON)
+		`SELECT id, kind, undo_json, redo_json FROM session_operations WHERE session_id=? AND undone=1 ORDER BY seq ASC LIMIT 1`,
+		sessionID).Scan(&opID, &kind, &undoJSON, &redoJSON)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return map[string]any{"redone": false}, nil
 		}
 		return nil, err
 	}
-	var entries []map[string]any
+	var entries, undoEntries []map[string]any
 	if err := json.Unmarshal([]byte(redoJSON), &entries); err != nil {
 		return nil, err
 	}
+	if err := json.Unmarshal([]byte(undoJSON), &undoEntries); err != nil {
+		return nil, err
+	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		before, serr := snapshotCoverageTx(ctx, tx, sessionID)
+		if serr != nil {
+			return serr
+		}
 		for _, e := range entries {
 			id, _ := e["id"].(string)
 			var ns, ne sql.NullInt64
@@ -701,20 +720,54 @@ func (s *Store) Redo(ctx context.Context, sessionID string) (map[string]any, err
 			neg, _ := e["negativeClass"].(string)
 			note, _ := e["note"].(string)
 			lbl, _ := e["correctedLabel"].(string)
+			var curAutoStart, curAutoEnd, curAttemptStart, curAttemptEnd sql.NullInt64
+			var curStartSource, curEndSource, curProcessing string
+			if err := tx.QueryRowContext(ctx,
+				`SELECT auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms,
+				        COALESCE(start_source,''), COALESCE(end_source,''), COALESCE(processing_state,'')
+				 FROM samples WHERE id=?`, id).Scan(&curAutoStart, &curAutoEnd,
+				&curAttemptStart, &curAttemptEnd, &curStartSource, &curEndSource, &curProcessing); err != nil {
+				return err
+			}
+			proc := versionSafeProcessing(entryString(e, "processingState", curProcessing))
 			nv, verr := nextAnnotationVersion(tx, id)
 			if verr != nil {
 				return verr
 			}
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?,
+					 auto_start_ms=?, auto_end_ms=?, attempt_start_ms=?, attempt_end_ms=?,
+					 start_source=?, end_source=?, processing_state=?,
 					 edit_source=COALESCE(NULLIF(?,''), edit_source), version=?, updated_at_ms=? WHERE id=?`,
-				ns, ne, st, neg, note, lbl, esrcOf(e), nv, NowMs(), id); err != nil {
+				ns, ne, st, neg, note, lbl,
+				nullAny(entryNullInt(e, "autoStart", curAutoStart)), nullAny(entryNullInt(e, "autoEnd", curAutoEnd)),
+				nullAny(entryNullInt(e, "attemptStart", curAttemptStart)), nullAny(entryNullInt(e, "attemptEnd", curAttemptEnd)),
+				entryString(e, "startSource", curStartSource), entryString(e, "endSource", curEndSource), proc,
+				esrcOf(e), nv, NowMs(), id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
 				 VALUES(?,?,?,?,?,?,?,?,?,?)`,
-				ids.New("svs"), id, nv, ns, ne, st, "", "redo of previous operation", "redo", NowMs()); err != nil {
+				ids.New("svs"), id, nv, ns, ne, st, neg, note, "redo", NowMs()); err != nil {
+				return err
+			}
+		}
+		if kind != "negative_coverage" && !entriesReferenceCoverage(entries, before) && hasActiveCoverage(before) {
+			if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) {
+				return cerr
+			}
+		}
+		after, serr := snapshotCoverageTx(ctx, tx, sessionID)
+		if serr != nil {
+			return serr
+		}
+		if changed := diffCoverageSnapshots(before, after); len(changed) > 0 {
+			ids := coverageIDsOf(before, after)
+			uj, _ := json.Marshal(mergeCoverageEntries(undoEntries, ids, changed, before))
+			rj, _ := json.Marshal(mergeCoverageEntries(entries, ids, changed, after))
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE session_operations SET undo_json=?, redo_json=? WHERE id=?`, string(uj), string(rj), opID); err != nil {
 				return err
 			}
 		}
@@ -763,9 +816,41 @@ func nullInt64FromAny(v any) *int64 {
 	return nil
 }
 
+// entryNullInt preserves the current value when an older operation entry does
+// not contain the optional field; an explicit null clears it.
+func entryNullInt(e map[string]any, key string, current sql.NullInt64) sql.NullInt64 {
+	v, ok := e[key]
+	if !ok {
+		return current
+	}
+	p := nullInt64FromAny(v)
+	if p == nil {
+		return sql.NullInt64{}
+	}
+	return sql.NullInt64{Int64: *p, Valid: true}
+}
+
+func entryString(e map[string]any, key, current string) string {
+	v, ok := e[key]
+	if !ok {
+		return current
+	}
+	s, _ := v.(string)
+	return s
+}
+
+func versionSafeProcessing(target string) string {
+	switch target {
+	case "ready", "queued", "processing":
+		return "outdated"
+	default:
+		return target
+	}
+}
+
 var negativeClasses = map[string]bool{
 	"idle": true, "transition": true, "button_reach": true,
-	"unrelated_movement": true, "no_signer": true, "other": true,
+	"unrelated_movement": true, "no_signer": true, "other": true, "unknown": true,
 }
 
 // CreateManualNegative creates a reviewable negative interval with full
@@ -790,8 +875,9 @@ func (s *Store) CreateManualNegative(ctx context.Context, sessionID string, star
 		var overlaps int
 		_ = tx.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM samples WHERE session_id=? AND state NOT IN ('invalid','skipped')
-			 AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms`,
-			sessionID, start, end).Scan(&overlaps)
+			 AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
+			 AND NOT (label_ordinal=0 AND state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
+			sessionID, start, end, NegativeCoverageAlgorithm).Scan(&overlaps)
 		if overlaps > 0 {
 			return fmt.Errorf("%w: interval overlaps an active annotation", ErrInvalidBoundary)
 		}
@@ -822,7 +908,15 @@ func (s *Store) CreateManualNegative(ctx context.Context, sessionID string, star
 		}
 		undo := map[string]any{"id": id, "start": start, "end": end, "state": "invalid", "negativeClass": class, "note": note, "editSource": "manual"}
 		redo := map[string]any{"id": id, "start": start, "end": end, "state": "proposed", "negativeClass": class, "note": note, "editSource": "manual"}
-		return s.recordOperationTx(ctx, tx, sessionID, "negative_create", []any{map[string]any{"id": id}}, []any{undo}, []any{redo})
+		undoEntries := []any{undo}
+		redoEntries := []any{redo}
+		_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{})
+		if cerr != nil && !errors.Is(cerr, ErrNotFound) {
+			return cerr
+		}
+		undoEntries = append(undoEntries, covUndo...)
+		redoEntries = append(redoEntries, covRedo...)
+		return s.recordOperationTx(ctx, tx, sessionID, "negative_create", []any{map[string]any{"id": id}}, undoEntries, redoEntries)
 	})
 	if err != nil {
 		return SampleDetail{}, err

@@ -3,7 +3,7 @@ import type { SampleDetail } from "@nsl/contracts";
 import type { ApiClient } from "../api/client";
 import { errorMessage } from "../api/client";
 
-const CLASSES = ["idle", "transition", "button_reach", "unrelated_movement", "no_signer", "other"];
+const CLASSES = ["idle", "transition", "button_reach", "unrelated_movement", "no_signer", "other", "unknown"];
 
 export function NegativePanel({ api, sessionId, playheadMs, onCreated, onClose }: {
   api: ApiClient;

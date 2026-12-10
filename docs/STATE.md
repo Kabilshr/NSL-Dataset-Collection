@@ -1,5 +1,18 @@
 # Project state
 
+## Final integrity work (in progress)
+- Automatic negatives, optional live landmarks, and Explorer safety are being
+  independently audited and developed. Researcher and physical acceptance
+  remain pending.
+- Manifest-v3 validation now compares CSV, XLSX and checksum-list contents to the
+  verified JSON manifest; legacy layouts remain readable and are not rewritten.
+- Independent review reproduced annotation repair regressions affecting legacy
+  negatives, rejected samples, overlaps and revision consistency. Transactional
+  repair, reversible snapshots and revision-source fixes have synthetic tests.
+  Passing automated tests do not establish researcher acceptance.
+- Thumbnail recording protection remains polling-based and is not atomic with
+  recording startup. Physical camera and researcher checks remain pending.
+
 ## Dataset Explorer refinement (automated; acceptance pending)
 - Added manifest-backed export files and source-midpoint thumbnails, SQL
   inventory filters and sorts, registration coverage, and a sample/kind index.

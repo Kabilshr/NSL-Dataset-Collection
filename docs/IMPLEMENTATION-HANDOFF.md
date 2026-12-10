@@ -1,5 +1,19 @@
 # Implementation handoff — Review Editor Batch 1 (annotation foundation)
 
+## Final integrity work (partial; acceptance pending)
+- Automatic UNKNOWN coverage was not in earlier history; it now creates proposed
+  coverage and reconciles annotation edits in transactions with undo/redo.
+  Anchorless legacy negatives are preserved because their provenance is ambiguous.
+- Optional browser-local landmark overlay is default-off, separate from recorded
+  frames; synthetic tests and fake-camera toggle only. Performance and alignment
+  with an actual signer are not verified.
+- Explorer checks visible-file presence, offers an explicit bounded thumbnail
+  cache clear, and uses opportunistic cache cleanup. File presence does not mean
+  validation. Thumbnail generation and recording are not atomically coordinated:
+  a polling race remains. Cache expiry is not consent enforcement.
+- UNKNOWN export grouping, comprehensive negative export end-to-end testing,
+  physical recording, and researcher manual acceptance remain outstanding.
+
 ## Dataset Explorer (core integration; acceptance pending)
 Refinement adds bounded source-frame thumbnails, manifest-backed snapshot
 file access, SQL filters and version-registration coverage. Thumbnail cache

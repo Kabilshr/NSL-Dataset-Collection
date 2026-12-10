@@ -90,6 +90,9 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request) {
 			item.ThumbnailURL = "/api/v1/explorer/sessions/" + url.PathEscape(item.SessionID) + "/thumbnail"
 		}
 	}
+	// Availability is verified only for the returned page, after URLs are set,
+	// so a row can never advertise a link to a file that is not visible now.
+	s.applyExplorerAvailability(ctx, category, items)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"folders": folders,
 		"items":   items,

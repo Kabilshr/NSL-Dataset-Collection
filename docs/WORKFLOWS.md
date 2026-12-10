@@ -52,5 +52,16 @@ New exports include independent landmark checksums; older combined exports
 without one cannot pass checksum validation. New manifests use `manifest-v3`:
 CSV/XLSX add landmark path and checksum columns and the checksum list includes
 landmark files. Manifests without a registered checksum cannot pass validation.
-Validation checks the JSON manifest and asset bytes, not consistency of CSV,
-XLSX or `checksums.sha256` with the JSON manifest.
+For manifest-v3, validation checks CSV, XLSX and `checksums.sha256` against the
+JSON manifest as well as checking asset bytes. Legacy formats are not rewritten.
+
+The optional camera-preparation and recording landmark guide runs locally and
+is not part of the MediaRecorder stream. It defaults off; its recording-time
+performance and alignment still require physical verification.
+
+Explorer thumbnail caches contain identifiable derived images. They use a
+seven-day age limit and bounded opportunistic cleanup; detached volumes cannot
+be cleaned while unavailable. An operator can clear one registered volume via
+`POST /api/v1/explorer/thumbnail-cache/clear` with its `volumeId`. This removes
+only Explorer thumbnail cache entries, not recordings. Cache expiry is not a
+substitute for a consent-revocation policy.

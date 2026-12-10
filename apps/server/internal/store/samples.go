@@ -12,6 +12,14 @@ import (
 
 var ErrVersionConflict = errors.New("sample version conflict")
 
+// ErrProposalSkipped reports that an automatic proposal was intentionally not
+// applied because it was invalid bound or overlapped an active annotation.
+var ErrProposalSkipped = errors.New("proposal skipped")
+
+// ErrRepairConflict reports that boundary repair could not safely reconcile the
+// session without changing protected annotations or creating an overlap.
+var ErrRepairConflict = errors.New("boundary repair conflict")
+
 func (s *Store) sampleColumns() string {
 	return `sm.id, sm.session_id, sm.label_ordinal, COALESCE(sl.sign_id,''), COALESCE(sl.label_ne,''),
 		sm.repetition_index, sm.state, sm.start_ms, sm.end_ms, sm.start_source, sm.end_source,
@@ -177,15 +185,39 @@ func (s *Store) PendingSamples(ctx context.Context, sessionID string) ([]Sample,
 }
 
 // ApplyProposal writes an automatic boundary proposal (never auto-approves).
+// It refuses to overlap an active annotation (manual/approved negatives and
+// other samples) and reconciles automatic coverage inside the same transaction.
 func (s *Store) ApplyProposal(ctx context.Context, id string, start, end int64, conf float64, uncertaintyMs int64, negativeClass, algorithm string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var curState string
+		var sessionID, curState string
 		var version int
-		if err := tx.QueryRowContext(ctx, `SELECT state, version FROM samples WHERE id=?`, id).Scan(&curState, &version); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT session_id, state, version FROM samples WHERE id=?`, id).Scan(&sessionID, &curState, &version); err != nil {
 			return err
 		}
 		if curState != "pending" && curState != "provisional" {
 			return nil
+		}
+		var source sql.NullInt64
+		_ = tx.QueryRowContext(ctx,
+			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
+			sessionID).Scan(&source)
+		if start < 0 {
+			start = 0
+		}
+		if source.Valid && source.Int64 > 0 && end > source.Int64 {
+			end = source.Int64
+		}
+		if end <= start {
+			return fmt.Errorf("%w: interval is empty or inverted", ErrProposalSkipped)
+		}
+		overlapping, err := s.overlaps(ctx, tx, sessionID, id, start, end)
+		if err != nil {
+			return err
+		}
+		if overlapping {
+			// A proposal must never overwrite or overlap a protected/human
+			// annotation. Surface the skip instead of pretending it succeeded.
+			return fmt.Errorf("%w: overlaps an active annotation", ErrProposalSkipped)
 		}
 		ver := version + 1
 		now := NowMs()
@@ -195,11 +227,16 @@ func (s *Store) ApplyProposal(ctx context.Context, id string, start, end int64, 
 			start, end, conf, uncertaintyMs, negativeClass, algorithm, ver, now, id); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx,
+		if _, err := tx.ExecContext(ctx,
 			`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, confidence, created_at_ms)
 			 VALUES(?,?,?,?,?,'proposed',?,'automatic proposal; review required','proposal',?,?)`,
-			ids.New("svs"), id, ver, start, end, negativeClass, conf, now)
-		return err
+			ids.New("svs"), id, ver, start, end, negativeClass, conf, now); err != nil {
+			return err
+		}
+		if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) {
+			return cerr
+		}
+		return nil
 	})
 }
 
@@ -375,98 +412,271 @@ func placeholders(n int) string {
 	return strings.Join(parts, ",")
 }
 
+func nullAny(v sql.NullInt64) any {
+	if !v.Valid {
+		return nil
+	}
+	return v.Int64
+}
+
 // RepairBoundaries recomputes intervals from the timeline: each accepted
-// repetition ends at its Next anchor and starts at the previous event boundary.
-// It is idempotent and never touches the source recording.
+// repetition ends at its Next/repeat anchor and starts at the previous event
+// boundary. It is idempotent, preserves human/approved/manual/bulk annotations,
+// and runs entirely in one transaction. It never touches the source recording.
 func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, error) {
-	// Legacy negative candidates without a positive label are review-only and
-	// must not silently become training data.
-	_, _ = s.db.ExecContext(ctx,
-		`UPDATE samples SET state='invalid', note='legacy negative candidate without timeline anchor'
-		 WHERE session_id=? AND label_ordinal=0 AND anchor_event_id='' AND state NOT IN ('invalid','skipped')`, sessionID)
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, anchor_event_id FROM samples WHERE session_id=? AND label_ordinal>0 AND anchor_event_id<>''`, sessionID)
+	repaired := 0
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		var sourceMs int64
+		_ = tx.QueryRowContext(ctx,
+			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
+			sessionID).Scan(&sourceMs)
+		var undoEntries, redoEntries []any
+		var changedIDs []string
+
+		exclude := func(sampleID, reason string) error {
+			var curStart, curEnd, curAutoStart, curAutoEnd, curAttemptStart, curAttemptEnd sql.NullInt64
+			var curState, curNeg, curNote, curLabel, curSource, curStartSource, curEndSource, curProcessing string
+			if err := tx.QueryRowContext(ctx,
+				`SELECT start_ms, end_ms, state, COALESCE(negative_class,''), COALESCE(note,''),
+				        COALESCE(corrected_label,''), COALESCE(edit_source,''),
+				        auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms,
+				        COALESCE(start_source,''), COALESCE(end_source,''), COALESCE(processing_state,'')
+				 FROM samples WHERE id=?`,
+				sampleID).Scan(&curStart, &curEnd, &curState, &curNeg, &curNote, &curLabel, &curSource,
+				&curAutoStart, &curAutoEnd, &curAttemptStart, &curAttemptEnd, &curStartSource, &curEndSource, &curProcessing); err != nil {
+				return err
+			}
+			nv, err := nextAnnotationVersion(tx, sampleID)
+			if err != nil {
+				return err
+			}
+			newProc := versionSafeProcessing(curProcessing)
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE samples SET state='invalid', note=?, processing_state=?, version=?, updated_at_ms=? WHERE id=?`,
+				reason, newProc, nv, NowMs(), sampleID); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
+				 VALUES(?,?,?,?,?,'invalid',?,?,'reconciliation',?)`,
+				ids.New("svs"), sampleID, nv, curStart, curEnd, curNeg, reason, NowMs()); err != nil {
+				return err
+			}
+			undoEntries = append(undoEntries, map[string]any{"id": sampleID, "start": nullAny(curStart), "end": nullAny(curEnd),
+				"state": curState, "negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel, "editSource": curSource,
+				"autoStart": nullAny(curAutoStart), "autoEnd": nullAny(curAutoEnd),
+				"attemptStart": nullAny(curAttemptStart), "attemptEnd": nullAny(curAttemptEnd),
+				"startSource": curStartSource, "endSource": curEndSource, "processingState": curProcessing})
+			redoEntries = append(redoEntries, map[string]any{"id": sampleID, "start": nullAny(curStart), "end": nullAny(curEnd),
+				"state": "invalid", "negativeClass": curNeg, "note": reason, "correctedLabel": curLabel, "editSource": curSource,
+				"autoStart": nullAny(curAutoStart), "autoEnd": nullAny(curAutoEnd),
+				"attemptStart": nullAny(curAttemptStart), "attemptEnd": nullAny(curAttemptEnd),
+				"startSource": curStartSource, "endSource": curEndSource, "processingState": newProc})
+			changedIDs = append(changedIDs, sampleID)
+			repaired++
+			return nil
+		}
+
+		// Anchorless legacy negatives have ambiguous provenance. Never invalidate
+		// them solely because an older migration defaulted their edit source.
+
+		// Load anchored positives; human/approved/manual/bulk rows are filtered
+		// below and never rewritten.
+		rows, err := tx.QueryContext(ctx,
+			`SELECT id, anchor_event_id, state, COALESCE(edit_source,''),
+			        start_ms, end_ms, auto_start_ms, auto_end_ms,
+			        attempt_start_ms, attempt_end_ms, COALESCE(start_source,''), COALESCE(end_source,''),
+			        COALESCE(processing_state,'')
+			 FROM samples WHERE session_id=? AND label_ordinal>0 AND anchor_event_id<>''`, sessionID)
+		if err != nil {
+			return err
+		}
+		type pair struct {
+			id, anchor, state, editSource string
+			curStart, curEnd              sql.NullInt64
+			autoStart, autoEnd            sql.NullInt64
+			attemptStart, attemptEnd      sql.NullInt64
+			startSource, endSource        string
+			processing                    string
+		}
+		var pairs []pair
+		for rows.Next() {
+			var p pair
+			if err := rows.Scan(&p.id, &p.anchor, &p.state, &p.editSource, &p.curStart, &p.curEnd,
+				&p.autoStart, &p.autoEnd, &p.attemptStart, &p.attemptEnd,
+				&p.startSource, &p.endSource, &p.processing); err != nil {
+				rows.Close()
+				return err
+			}
+			pairs = append(pairs, p)
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+
+		for _, p := range pairs {
+			// Never resurrect skipped/invalid records or overwrite manual/bulk
+			// boundaries or approved samples.
+			switch p.state {
+			case "invalid", "skipped", "reviewed":
+				continue
+			}
+			if p.editSource == "manual" || p.editSource == "bulk" {
+				continue
+			}
+			var anchorMs, prevMs int64
+			if err := tx.QueryRowContext(ctx,
+				`SELECT COALESCE(client_media_ms,0) FROM events WHERE id=?`, p.anchor).Scan(&anchorMs); err != nil || anchorMs <= 0 {
+				if err := exclude(p.id, "legacy record without a trustworthy timeline anchor"); err != nil {
+					return err
+				}
+				continue
+			}
+			_ = tx.QueryRowContext(ctx,
+				`SELECT COALESCE(MAX(client_media_ms),0) FROM events
+				 WHERE session_id=? AND client_media_ms IS NOT NULL AND client_media_ms < ?
+				   AND type IN ('next','repeat','skip','repetition_done','error','label_dismissed')`,
+				sessionID, anchorMs).Scan(&prevMs)
+			if sourceMs > 0 && prevMs > sourceMs {
+				if err := exclude(p.id, "timeline continues past the captured media; footage does not exist for this repetition"); err != nil {
+					return err
+				}
+				continue
+			}
+			if sourceMs > 0 && anchorMs > sourceMs {
+				anchorMs = sourceMs
+			}
+			if prevMs >= anchorMs || anchorMs-prevMs < 200 {
+				if err := exclude(p.id, "timeline interval is empty or inverted"); err != nil {
+					return err
+				}
+				continue
+			}
+			// Never turn a protected/manual negative into an orphaned overlap.
+			// Automatic coverage is excluded here and reconciled in this same
+			// transaction below.
+			var protectedOverlap int
+			_ = tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM samples WHERE session_id=? AND label_ordinal=0
+				   AND state IN ('pending','provisional','proposed','reviewed')
+				   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
+				   AND NOT (state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
+				sessionID, prevMs, anchorMs, NegativeCoverageAlgorithm).Scan(&protectedOverlap)
+			if protectedOverlap > 0 {
+				if !p.curStart.Valid || !p.curEnd.Valid {
+					// No active current interval to heal; leave it pending rather
+					// than inventing a conflicting proposal.
+					continue
+				}
+				var currentOverlap int
+				_ = tx.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM samples WHERE session_id=? AND label_ordinal=0
+					   AND state IN ('pending','provisional','proposed','reviewed')
+					   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
+					   AND NOT (state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
+					sessionID, p.curStart.Int64, p.curEnd.Int64, NegativeCoverageAlgorithm).Scan(&currentOverlap)
+				if currentOverlap == 0 {
+					// Keep the existing non-overlapping positive; never move it
+					// over a protected negative.
+					continue
+				}
+				return fmt.Errorf("%w: existing positive overlaps a protected negative", ErrRepairConflict)
+			}
+			// Idempotency: skip samples whose current and automatic boundaries
+			// already match the timeline-derived interval.
+			if p.curStart.Valid && p.curEnd.Valid && p.curStart.Int64 == prevMs && p.curEnd.Int64 == anchorMs &&
+				p.autoStart.Valid && p.autoEnd.Valid && p.autoStart.Int64 == prevMs && p.autoEnd.Int64 == anchorMs {
+				continue
+			}
+			nv, err := nextAnnotationVersion(tx, p.id)
+			if err != nil {
+				return err
+			}
+			var curNeg, curNote, curLabel string
+			if err := tx.QueryRowContext(ctx,
+				`SELECT COALESCE(negative_class,''), COALESCE(note,''), COALESCE(corrected_label,'') FROM samples WHERE id=?`,
+				p.id).Scan(&curNeg, &curNote, &curLabel); err != nil {
+				return err
+			}
+			newState := "proposed"
+			newProc := versionSafeProcessing(p.processing)
+			autoStartAfter, autoEndAfter := nullAny(p.autoStart), nullAny(p.autoEnd)
+			if !p.autoStart.Valid {
+				autoStartAfter = prevMs
+			}
+			if !p.autoEnd.Valid {
+				autoEndAfter = anchorMs
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE samples SET start_ms=?, end_ms=?, start_source='event_anchor', end_source='event_anchor',
+				 auto_start_ms=COALESCE(auto_start_ms,?), auto_end_ms=COALESCE(auto_end_ms,?),
+				 attempt_start_ms=?, attempt_end_ms=?, state=?, processing_state=?, version=?, updated_at_ms=?
+				 WHERE id=?`,
+				prevMs, anchorMs, prevMs, anchorMs, prevMs, anchorMs, newState, newProc, nv, NowMs(), p.id); err != nil {
+				return err
+			}
+			if _, err := tx.ExecContext(ctx,
+				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, note, source, created_at_ms)
+				 VALUES(?,?,?,?,?,?,?,?,?)`,
+				ids.New("svs"), p.id, nv, prevMs, anchorMs, newState, "boundary reconciliation", "reconciliation", NowMs()); err != nil {
+				return err
+			}
+			undoEntries = append(undoEntries, map[string]any{"id": p.id, "start": nullAny(p.curStart), "end": nullAny(p.curEnd),
+				"state": p.state, "negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel, "editSource": p.editSource,
+				"autoStart": nullAny(p.autoStart), "autoEnd": nullAny(p.autoEnd),
+				"attemptStart": nullAny(p.attemptStart), "attemptEnd": nullAny(p.attemptEnd),
+				"startSource": p.startSource, "endSource": p.endSource, "processingState": p.processing})
+			redoEntries = append(redoEntries, map[string]any{"id": p.id, "start": prevMs, "end": anchorMs,
+				"state": newState, "negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel, "editSource": p.editSource,
+				"autoStart": autoStartAfter, "autoEnd": autoEndAfter,
+				"attemptStart": prevMs, "attemptEnd": anchorMs,
+				"startSource": "event_anchor", "endSource": "event_anchor", "processingState": newProc})
+			changedIDs = append(changedIDs, p.id)
+			repaired++
+		}
+
+		var coverageRows int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM samples WHERE session_id=? AND algorithm_version=?`, sessionID, NegativeCoverageAlgorithm).Scan(&coverageRows); err != nil {
+			return err
+		}
+		if coverageRows > 0 {
+			_, covUndo, covRedo, err := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{})
+			if err != nil && !errors.Is(err, ErrNotFound) {
+				return err
+			}
+			undoEntries = append(undoEntries, covUndo...)
+			redoEntries = append(redoEntries, covRedo...)
+		}
+		// Final safety gate: never report success while any active annotations
+		// still overlap (including existing protected conflicts and equal-time
+		// anchors). Returning an error rolls the whole transaction back.
+		var overlaps int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM samples a JOIN samples b
+			   ON a.session_id=b.session_id AND a.id<b.id
+			 WHERE a.session_id=? AND a.state IN ('pending','provisional','proposed','reviewed')
+			   AND b.state IN ('pending','provisional','proposed','reviewed')
+			   AND a.start_ms IS NOT NULL AND a.end_ms IS NOT NULL
+			   AND b.start_ms IS NOT NULL AND b.end_ms IS NOT NULL
+			   AND a.start_ms < b.end_ms AND a.end_ms > b.start_ms`, sessionID).Scan(&overlaps); err != nil {
+			return err
+		}
+		if overlaps > 0 {
+			return fmt.Errorf("%w: %d active annotation overlap(s) remain", ErrRepairConflict, overlaps)
+		}
+		if len(undoEntries) > 0 {
+			payload := map[string]any{"changed": changedIDs, "repaired": repaired}
+			if err := s.recordOperationTx(ctx, tx, sessionID, "repair_boundaries", payload, undoEntries, redoEntries); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		return 0, err
-	}
-	type pair struct{ id, anchor string }
-	var pairs []pair
-	for rows.Next() {
-		var p pair
-		if err := rows.Scan(&p.id, &p.anchor); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		pairs = append(pairs, p)
-	}
-	rows.Close()
-	var sourceMs int64
-	_ = s.db.QueryRowContext(ctx,
-		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-		sessionID).Scan(&sourceMs)
-	repaired := 0
-	exclude := func(sampleID, reason string) {
-		_, _ = s.db.ExecContext(ctx,
-			`UPDATE samples SET state='invalid', note=?, version=version+1, updated_at_ms=? WHERE id=?`,
-			reason, NowMs(), sampleID)
-		_, _ = s.db.ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, sampleID)
-		repaired++
-	}
-	for _, p := range pairs {
-		var anchorMs, prevMs int64
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT COALESCE(client_media_ms,0) FROM events WHERE id=?`, p.anchor).Scan(&anchorMs); err != nil || anchorMs <= 0 {
-			exclude(p.id, "legacy record without a trustworthy timeline anchor")
-			continue
-		}
-		_ = s.db.QueryRowContext(ctx,
-			`SELECT COALESCE(MAX(client_media_ms),0) FROM events
-			 WHERE session_id=? AND client_media_ms IS NOT NULL AND client_media_ms < ?
-			   AND type IN ('next','repetition_done','error','label_dismissed')`,
-			sessionID, anchorMs).Scan(&prevMs)
-		if sourceMs > 0 && prevMs > sourceMs {
-			exclude(p.id, "timeline continues past the captured media; footage does not exist for this repetition")
-			continue
-		}
-		if sourceMs > 0 && anchorMs > sourceMs {
-			anchorMs = sourceMs
-		}
-		if prevMs >= anchorMs || anchorMs-prevMs < 200 {
-			exclude(p.id, "timeline interval is empty or inverted")
-			continue
-		}
-		// Idempotency: skip samples whose current and automatic boundaries already
-		// match the timeline-derived interval.
-		var curStart, curEnd, autoStart, autoEnd sql.NullInt64
-		_ = s.db.QueryRowContext(ctx,
-			`SELECT start_ms, end_ms, auto_start_ms, auto_end_ms FROM samples WHERE id=?`, p.id).
-			Scan(&curStart, &curEnd, &autoStart, &autoEnd)
-		if curStart.Valid && curEnd.Valid && curStart.Int64 == prevMs && curEnd.Int64 == anchorMs &&
-			autoStart.Valid && autoEnd.Valid && autoStart.Int64 == prevMs && autoEnd.Int64 == anchorMs {
-			continue
-		}
-		res, err := s.db.ExecContext(ctx,
-			`UPDATE samples SET start_ms=?, end_ms=?, start_source='event_anchor', end_source='event_anchor',
-			 auto_start_ms=COALESCE(auto_start_ms,?), auto_end_ms=COALESCE(auto_end_ms,?),
-			 attempt_start_ms=?, attempt_end_ms=?,
-			 state=CASE WHEN state='pending' THEN 'proposed' ELSE 'proposed' END, version=version+1, updated_at_ms=?
-			 WHERE id=?`,
-			prevMs, anchorMs, prevMs, anchorMs, prevMs, anchorMs, NowMs(), p.id)
-		var newVer int
-		_ = s.db.QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, p.id).Scan(&newVer)
-		if _, err := s.db.ExecContext(ctx,
-			`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, note, source, created_at_ms)
-			 VALUES(?,?,?,?,?,?,?,?,?)`,
-			ids.New("svs"), p.id, newVer, prevMs, anchorMs, "proposed", "boundary reconciliation", "reconciliation", NowMs()); err != nil {
-			return 0, err
-		}
-		if err != nil {
-			return repaired, err
-		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			repaired++
-			_, _ = s.db.ExecContext(ctx, `DELETE FROM media_assets WHERE sample_id=? AND kind='clip'`, p.id)
-		}
 	}
 	s.Audit(ctx, "samples.repair_boundaries", "session", sessionID, map[string]any{"repaired": repaired})
 	return repaired, nil

@@ -546,6 +546,8 @@ func TestStage7PersistenceAcrossReopen(t *testing.T) {
 func TestStage7TransactionSafety(t *testing.T) {
 	st, sample := editorFixture(t)
 	ctx := context.Background()
+	var beforeOps int
+	st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM session_operations WHERE session_id=?`, sample.SessionID).Scan(&beforeOps)
 	before, _ := st.GetSample(ctx, sample.ID)
 	// Stale expectedVersion: no mutation, no revision, no operation
 	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: 1, StartMs: ptrInt64(500), EndMs: ptrInt64(1900)}); err != store.ErrVersionConflict {
@@ -557,8 +559,8 @@ func TestStage7TransactionSafety(t *testing.T) {
 	}
 	var ops int
 	st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM session_operations WHERE session_id=?`, sample.SessionID).Scan(&ops)
-	if ops != 0 {
-		t.Fatalf("stale edit created %d operations", ops)
+	if ops != beforeOps {
+		t.Fatalf("stale edit created %d operations (before=%d)", ops-beforeOps, beforeOps)
 	}
 	// Invalid interval (overlap): transaction must roll back entirely
 	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: after.Version, StartMs: ptrInt64(900), EndMs: ptrInt64(1000)}); err == nil {

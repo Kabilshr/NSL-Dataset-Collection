@@ -32,6 +32,7 @@ type thumbHarness struct {
 	t             *testing.T
 	st            *store.Store
 	root          string
+	volumeID      string
 	sessionID     string
 	sampleID      string
 	sourceRel     string
@@ -122,7 +123,7 @@ func newThumbHarness(t *testing.T) *thumbHarness {
 	ts := httptest.NewServer(mux)
 	t.Cleanup(func() { ts.Close(); _ = st.Close() })
 	return &thumbHarness{
-		t: t, st: st, root: vol.RootPath, sessionID: detail.ID, sampleID: sampleID,
+		t: t, st: st, root: vol.RootPath, volumeID: vol.ID, sessionID: detail.ID, sampleID: sampleID,
 		sourceRel: sourceRel, sourcePath: sourcePath,
 		participantID: p.ID, vocabImportID: imp.ID,
 		srv: ts, client: ts.Client(), host: host,
@@ -162,6 +163,20 @@ func stubThumbRenderer(t *testing.T, body []byte, err error) func() []thumbCall 
 		return out
 	}
 	return snapshot
+}
+
+func (h *thumbHarness) postJSON(path, body string) *http.Response {
+	h.t.Helper()
+	req, err := http.NewRequest("POST", h.srv.URL+path, strings.NewReader(body))
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := h.client.Do(req)
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return resp
 }
 
 func (h *thumbHarness) get(path string, headers map[string]string) *http.Response {
@@ -252,6 +267,9 @@ func TestExplorerThumbnailSampleAndSession(t *testing.T) {
 	}
 	if ct := header.Get("Content-Type"); ct != "image/jpeg" {
 		t.Fatalf("content type %q", ct)
+	}
+	if got := header.Get("Cache-Control"); got != "private, no-store" {
+		t.Fatalf("derived imagery must not be browser-cached: %q", got)
 	}
 	if header.Get("X-NSL-Thumbnail-From") != "source-recording" {
 		t.Fatalf("source provenance missing: %v", header)
@@ -590,4 +608,458 @@ func TestExplorerThumbnailRenderRealSource(t *testing.T) {
 	if len(raw) < 2 || raw[0] != 0xFF || raw[1] != 0xD8 {
 		t.Fatalf("not a JPEG: %x", raw[:2])
 	}
+}
+
+func writeThumbCacheFile(t *testing.T, dir, name string, size int, modified time.Time) string {
+	t.Helper()
+	full := filepath.Join(dir, name)
+	if err := os.WriteFile(full, make([]byte, size), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(full, modified, modified); err != nil {
+		t.Fatal(err)
+	}
+	return full
+}
+
+func TestExplorerThumbnailCacheCleanupRetention(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cache", "explorer-thumbs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	writeThumbCacheFile(t, dir, "a-1-1000.jpg", 100, now.Add(-48*time.Hour)) // over TTL
+	writeThumbCacheFile(t, dir, "b-2-2000.jpg", 100, now.Add(-12*time.Hour))
+	writeThumbCacheFile(t, dir, "c-3-3000.jpg", 100, now.Add(-2*time.Hour))
+	writeThumbCacheFile(t, dir, "d-4-4000.jpg", 100, now.Add(-time.Hour))
+	writeThumbCacheFile(t, dir, "f-5-5000.jpg", 100, now.Add(-30*time.Minute))
+	writeThumbCacheFile(t, dir, "e-6-6000.jpg", 100, now.Add(-5*time.Minute))
+	writeThumbCacheFile(t, dir, "crashed.deadbeef.part.jpg", 10, now.Add(-2*time.Hour))
+	writeThumbCacheFile(t, dir, "inflight.cafebabe.part.jpg", 10, now.Add(-5*time.Minute))
+	notes := writeThumbCacheFile(t, dir, "notes.txt", 10, now.Add(-72*time.Hour))
+	subdir := filepath.Join(dir, "subdir")
+	if err := os.Mkdir(subdir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "outside.jpg")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "link.jpg")
+	if err := os.Symlink(outside, link); err != nil {
+		t.Fatal(err)
+	}
+
+	limits := explorerThumbnailCacheLimits{
+		MaxAge: 24 * time.Hour, TempMaxAge: time.Hour,
+		MaxEntries: 3, MaxBytes: 1 << 20, ScanLimit: 128,
+	}
+	if removed := cleanupExplorerThumbnailCache(root, now, limits); removed != 5 {
+		t.Fatalf("removed=%d want 5 (aged entry, aged temp, symlink, two over count)", removed)
+	}
+	remaining, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, e := range remaining {
+		names[e.Name()] = true
+	}
+	for _, want := range []string{"d-4-4000.jpg", "f-5-5000.jpg", "e-6-6000.jpg", "inflight.cafebabe.part.jpg", "notes.txt", "subdir"} {
+		if !names[want] {
+			t.Fatalf("missing retained entry %q in %v", want, names)
+		}
+	}
+	for _, gone := range []string{"a-1-1000.jpg", "b-2-2000.jpg", "c-3-3000.jpg", "crashed.deadbeef.part.jpg", "link.jpg"} {
+		if names[gone] {
+			t.Fatalf("entry %q was not removed: %v", gone, names)
+		}
+	}
+	if names["notes.txt"] == false {
+		t.Fatalf("non-JPEG file was removed")
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("symlink target was modified: %v", err)
+	}
+	if info, err := os.Stat(notes); err != nil || !info.Mode().IsRegular() {
+		t.Fatalf("non-JPEG entry changed: %v", err)
+	}
+}
+
+func TestExplorerThumbnailCacheCleanupByteBound(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "cache", "explorer-thumbs")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	writeThumbCacheFile(t, dir, "a-1-1.jpg", 500, now.Add(-4*time.Minute))
+	writeThumbCacheFile(t, dir, "b-2-2.jpg", 500, now.Add(-3*time.Minute))
+	writeThumbCacheFile(t, dir, "c-3-3.jpg", 500, now.Add(-2*time.Minute))
+	writeThumbCacheFile(t, dir, "d-4-4.jpg", 500, now.Add(-time.Minute))
+	limits := explorerThumbnailCacheLimits{
+		MaxAge: time.Hour, TempMaxAge: time.Hour,
+		MaxEntries: 10, MaxBytes: 1200, ScanLimit: 128,
+	}
+	if removed := cleanupExplorerThumbnailCache(root, now, limits); removed != 2 {
+		t.Fatalf("removed=%d want 2", removed)
+	}
+	remaining, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(remaining) != 2 || remaining[0].Name() != "c-3-3.jpg" || remaining[1].Name() != "d-4-4.jpg" {
+		t.Fatalf("remaining=%v want c,d", remaining)
+	}
+}
+
+func TestExplorerThumbnailCacheCleanupRefusesLinkedCacheDir(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "keep.jpg")
+	if err := os.WriteFile(outsideFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "cache"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "cache", "explorer-thumbs")); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	if removed := cleanupExplorerThumbnailCache(root, now, explorerThumbnailDefaultLimits); removed != 0 {
+		t.Fatalf("cleanup removed %d entries through a linked cache directory", removed)
+	}
+	if _, err := os.Stat(outsideFile); err != nil {
+		t.Fatalf("outside file was removed: %v", err)
+	}
+}
+
+func TestExplorerThumbnailExpiredCacheRegenerates(t *testing.T) {
+	h := newThumbHarness(t)
+	calls := stubThumbRenderer(t, thumbFakeJPEG, nil)
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("first status %d", status)
+	}
+	files := thumbCacheFiles(t, h.root)
+	if len(files) != 1 {
+		t.Fatalf("cache files: %v", files)
+	}
+	full := filepath.Join(h.root, "cache", "explorer-thumbs", files[0])
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(full, old, old); err != nil {
+		t.Fatal(err)
+	}
+	// The request path throttles scans; reset the per-volume gate to exercise
+	// the call site deterministically.
+	explorerThumbnailCleanupGate.mu.Lock()
+	explorerThumbnailCleanupGate.last[h.root] = time.Time{}
+	explorerThumbnailCleanupGate.mu.Unlock()
+
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("second status %d", status)
+	}
+	if got := calls(); len(got) != 2 {
+		t.Fatalf("expired cache was served instead of regenerated: calls=%d", len(got))
+	}
+}
+
+func TestExplorerThumbnailCancelsWhenRecordingStarts(t *testing.T) {
+	h := newThumbHarness(t)
+	started := make(chan struct{})
+	previous := explorerThumbnailRender
+	explorerThumbnailRender = func(ctx context.Context, _ media.Tool, _, _ string, _ int64, _ int) error {
+		close(started)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	t.Cleanup(func() { explorerThumbnailRender = previous })
+
+	type result struct {
+		status int
+		body   string
+	}
+	done := make(chan result, 1)
+	go func() {
+		resp := h.get(h.sampleURL(), nil)
+		raw, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		done <- result{status: resp.StatusCode, body: string(raw)}
+	}()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("renderer never started")
+	}
+	h.startOtherRecording(t)
+	select {
+	case got := <-done:
+		if got.status != http.StatusConflict || !strings.Contains(got.body, "recording started") {
+			t.Fatalf("cancelled generation status=%d body=%s", got.status, got.body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("in-flight generation was not cancelled after recording started")
+	}
+	if files := thumbCacheFiles(t, h.root); len(files) != 0 {
+		t.Fatalf("cancelled generation published cache: %v", files)
+	}
+}
+
+type thumbClearResult struct {
+	VolumeID  string `json:"volumeId"`
+	Removed   int    `json:"removed"`
+	Scanned   int    `json:"scanned"`
+	Failed    int    `json:"failed"`
+	Truncated bool   `json:"truncated"`
+	Note      string `json:"note"`
+}
+
+func (h *thumbHarness) clearCache(t *testing.T, body string) (int, thumbClearResult) {
+	t.Helper()
+	resp := h.postJSON("/api/v1/explorer/thumbnail-cache/clear", body)
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out thumbClearResult
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("clear response %q: %v", raw, err)
+		}
+	}
+	return resp.StatusCode, out
+}
+
+func TestExplorerThumbnailCacheClearExplicitPOST(t *testing.T) {
+	h := newThumbHarness(t)
+	stubThumbRenderer(t, thumbFakeJPEG, nil)
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("seed thumbnail status %d", status)
+	}
+	cacheDir := filepath.Join(h.root, "cache", "explorer-thumbs")
+	if files := thumbCacheFiles(t, h.root); len(files) != 1 {
+		t.Fatalf("seed cache files: %v", files)
+	}
+	// Derived temporary, an unrelated non-JPEG in the same cache directory, a
+	// cache-internal symlink, and a different cache namespace.
+	writeThumbCacheFile(t, cacheDir, "crashed.deadbeef.part.jpg", 8, time.Now())
+	keep := writeThumbCacheFile(t, cacheDir, "operator-note.txt", 8, time.Now())
+	outsideDir := t.TempDir()
+	outside := filepath.Join(outsideDir, "outside.jpg")
+	if err := os.WriteFile(outside, []byte("outside"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(cacheDir, "linked.jpg")); err != nil {
+		t.Fatal(err)
+	}
+	otherCache := filepath.Join(h.root, "cache", "thumbs", "keep.jpg")
+	if err := os.MkdirAll(filepath.Dir(otherCache), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherCache, []byte("other"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Another registered volume must not be touched.
+	otherRoot := t.TempDir()
+	if _, err := h.st.CreateVolume(context.Background(), "secondary", otherRoot, "local"); err != nil {
+		t.Fatal(err)
+	}
+	otherVolumeThumb := filepath.Join(otherRoot, "cache", "explorer-thumbs", "other.jpg")
+	if err := os.MkdirAll(filepath.Dir(otherVolumeThumb), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(otherVolumeThumb, thumbFakeJPEG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// GET is not the explicit action and must not clear anything.
+	if status, _, _ := h.status("/api/v1/explorer/thumbnail-cache/clear"); status != http.StatusMethodNotAllowed {
+		t.Fatalf("GET clear status %d", status)
+	}
+	if files := thumbCacheFiles(t, h.root); len(files) != 4 {
+		t.Fatalf("GET clear changed cache: %v", files)
+	}
+
+	status, out := h.clearCache(t, `{"volumeId":"`+h.volumeID+`"}`)
+	if status != http.StatusOK {
+		t.Fatalf("clear status %d", status)
+	}
+	if out.VolumeID != h.volumeID || out.Removed != 3 || out.Failed != 0 || out.Truncated {
+		t.Fatalf("clear result: %+v", out)
+	}
+	remaining := thumbCacheFiles(t, h.root)
+	if len(remaining) != 1 || remaining[0] != "operator-note.txt" {
+		t.Fatalf("cache after clear: %v", remaining)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("non-JPEG cache entry was removed: %v", err)
+	}
+	if _, err := os.Stat(outside); err != nil {
+		t.Fatalf("symlink target was touched: %v", err)
+	}
+	if _, err := os.Stat(otherCache); err != nil {
+		t.Fatalf("other cache namespace was touched: %v", err)
+	}
+	if _, err := os.Stat(otherVolumeThumb); err != nil {
+		t.Fatalf("another volume's cache was touched: %v", err)
+	}
+	if _, err := os.Stat(h.sourcePath); err != nil {
+		t.Fatalf("source recording was touched: %v", err)
+	}
+
+	// Explicit volume validation.
+	for _, tc := range []struct {
+		body string
+		want int
+	}{
+		{`{}`, http.StatusBadRequest},
+		{`{"volumeId":""}`, http.StatusBadRequest},
+		{`{"volumeId":"../../etc"}`, http.StatusBadRequest},
+		{`{"volumeId":"vol_missing"}`, http.StatusNotFound},
+	} {
+		if status, _ := h.clearCache(t, tc.body); status != tc.want {
+			t.Fatalf("body %s: status %d want %d", tc.body, status, tc.want)
+		}
+	}
+}
+
+func TestExplorerThumbnailCacheClearRefusesLinkedCache(t *testing.T) {
+	h := newThumbHarness(t)
+	stubThumbRenderer(t, thumbFakeJPEG, nil)
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("seed thumbnail status %d", status)
+	}
+	cacheDir := filepath.Join(h.root, "cache", "explorer-thumbs")
+	if err := os.RemoveAll(cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+	outsideFile := filepath.Join(outside, "keep.jpg")
+	if err := os.WriteFile(outsideFile, thumbFakeJPEG, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, cacheDir); err != nil {
+		t.Fatal(err)
+	}
+	status, out := h.clearCache(t, `{"volumeId":"`+h.volumeID+`"}`)
+	if status != http.StatusConflict || out.Removed != 0 {
+		t.Fatalf("linked cache clear: status=%d result=%+v", status, out)
+	}
+	if _, err := os.Stat(outsideFile); err != nil {
+		t.Fatalf("outside file was removed through linked cache: %v", err)
+	}
+	if _, err := os.Stat(h.sourcePath); err != nil {
+		t.Fatalf("source recording was touched: %v", err)
+	}
+}
+
+func TestExplorerThumbnailCacheClearBusy(t *testing.T) {
+	h := newThumbHarness(t)
+	stubThumbRenderer(t, thumbFakeJPEG, nil)
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("seed thumbnail status %d", status)
+	}
+	explorerThumbnailSem <- struct{}{}
+	status, _ := h.clearCache(t, `{"volumeId":"`+h.volumeID+`"}`)
+	<-explorerThumbnailSem
+	if status != http.StatusConflict {
+		t.Fatalf("busy clear status %d", status)
+	}
+	if files := thumbCacheFiles(t, h.root); len(files) != 1 {
+		t.Fatalf("busy clear changed cache: %v", files)
+	}
+}
+
+func TestExplorerThumbnailCacheClearBoundedRetry(t *testing.T) {
+	root := t.TempDir()
+	cacheDir := filepath.Join(root, "cache", "explorer-thumbs")
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	writeThumbCacheFile(t, cacheDir, "a-1-1.jpg", 16, now)
+	writeThumbCacheFile(t, cacheDir, "b-2-2.jpg", 16, now)
+	writeThumbCacheFile(t, cacheDir, "c-3-3.jpg", 16, now)
+	keep := writeThumbCacheFile(t, cacheDir, "keep.txt", 8, now)
+	removed, scanned, failed, truncated, err := clearExplorerThumbnailCache(root, 2)
+	if err != nil || removed != 2 || scanned != 2 || failed != 0 || !truncated {
+		t.Fatalf("bounded clear: removed=%d scanned=%d failed=%d truncated=%v err=%v", removed, scanned, failed, truncated, err)
+	}
+	if files := thumbCacheFiles(t, root); len(files) != 2 {
+		t.Fatalf("bounded clear left %v", files)
+	}
+	removed, scanned, failed, truncated, err = clearExplorerThumbnailCache(root, 2)
+	if err != nil || removed != 1 || scanned != 2 || failed != 0 || truncated {
+		t.Fatalf("retry clear: removed=%d scanned=%d failed=%d truncated=%v err=%v", removed, scanned, failed, truncated, err)
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("non-JPEG entry was removed: %v", err)
+	}
+}
+
+func TestExplorerThumbnailCleanupSkipsWhileRecording(t *testing.T) {
+	h := newThumbHarness(t)
+	calls := stubThumbRenderer(t, thumbFakeJPEG, nil)
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("seed thumbnail status %d", status)
+	}
+	files := thumbCacheFiles(t, h.root)
+	if len(files) != 1 {
+		t.Fatalf("seed cache files: %v", files)
+	}
+	old := time.Now().Add(-30 * 24 * time.Hour)
+	if err := os.Chtimes(filepath.Join(h.root, "cache", "explorer-thumbs", files[0]), old, old); err != nil {
+		t.Fatal(err)
+	}
+	resetThumbCleanupGate(h.root)
+
+	other := h.startOtherRecording(t)
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("cached thumbnail during recording status %d", status)
+	}
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("cache hit during recording rendered again: %d", len(got))
+	}
+	if files := thumbCacheFiles(t, h.root); len(files) != 1 {
+		t.Fatalf("retention cleanup ran during recording: %v", files)
+	}
+
+	h.setSessionState(t, other, "completed")
+	resetThumbCleanupGate(h.root)
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("post-recording status %d", status)
+	}
+	if got := calls(); len(got) != 2 {
+		t.Fatalf("expired still was not regenerated after recording: calls=%d", len(got))
+	}
+}
+
+func TestExplorerThumbnailCacheClearRefusedDuringRecording(t *testing.T) {
+	h := newThumbHarness(t)
+	stubThumbRenderer(t, thumbFakeJPEG, nil)
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("seed thumbnail status %d", status)
+	}
+	other := h.startOtherRecording(t)
+	status, out := h.clearCache(t, `{"volumeId":"`+h.volumeID+`"}`)
+	if status != http.StatusConflict || out.Removed != 0 {
+		t.Fatalf("clear during recording: status=%d result=%+v", status, out)
+	}
+	if files := thumbCacheFiles(t, h.root); len(files) != 1 {
+		t.Fatalf("clear during recording changed cache: %v", files)
+	}
+	h.setSessionState(t, other, "completed")
+	status, out = h.clearCache(t, `{"volumeId":"`+h.volumeID+`"}`)
+	if status != http.StatusOK || out.Removed != 1 {
+		t.Fatalf("clear after recording: status=%d result=%+v", status, out)
+	}
+}
+
+func resetThumbCleanupGate(root string) {
+	explorerThumbnailCleanupGate.mu.Lock()
+	explorerThumbnailCleanupGate.last[root] = time.Time{}
+	explorerThumbnailCleanupGate.mu.Unlock()
 }

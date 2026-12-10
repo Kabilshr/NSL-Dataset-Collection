@@ -269,7 +269,7 @@ function SampleEditor({ sample, onSaved }: { sample: SampleDetail; onSaved: (nex
           className="button danger"
           disabled={busy}
           onClick={() => {
-            const choice = window.prompt("Negative class (idle, transition, button_reach, unrelated_movement, no_signer, other)", "other");
+            const choice = window.prompt("Negative class (idle, transition, button_reach, unrelated_movement, no_signer, other, unknown)", "other");
             if (choice) void save("invalid", choice.trim().toLowerCase().replace(/\s+/g, "_") as NegativeClass);
           }}
         >
