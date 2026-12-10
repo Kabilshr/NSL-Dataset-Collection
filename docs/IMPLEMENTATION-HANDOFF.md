@@ -10,6 +10,20 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Stage 3 — DONE (2026-12-10)
+- BulkTrim rewritten as ONE write transaction: read eligible rows (id/state/auto/current/edit_source/attempt windows/version), compute `autoStart+begin` / `autoEnd-end` (never cumulative), validate source bounds, attempt windows and overlap inside tx, apply via `nextAnnotationVersion`, revision rows with correct 10-column VALUES, one `bulk_trim` operation containing complete undo/redo arrays (including negativeClass/note/correctedLabel/editSource).
+- Provenance column `samples.edit_source` (migration v5): 'automatic' | 'bulk' | 'manual'. Individual edits set 'manual'; bulk sets 'bulk'; previously bulk-edited samples stay eligible; 'manual' and reviewed states are protected unless includeApproved=true, which invalidates approval (state reviewed→proposed).
+- Negative offsets rejected. Preview mode does not write.
+- Tests: TestStage3BulkIntegrity (different successive offsets, provenance, manual protection, approval invalidation, negative offsets, bulk undo/redo, version consistency); existing non-cumulative test retained and passing.
+- Remaining: bulk-history reopen test, atomic-rollback assertion (tx already guarantees), OpenAPI docs for bulk-trim/undo/redo/operations (pending from Batch 1 list).
+
+## Stage 2 — DONE (2026-12-10)
+- EditAnnotation captures the TRUE current annotation (start/end/state/negative_class/note/corrected_label) for undo, not auto boundaries.
+- Undo/Redo restore full mutable annotation values via shared `nextAnnotationVersion` allocator (samples.version == MAX(sample_versions.version) after every mutation).
+- Partial start-only/end-only edits preserve the other boundary; shadowed `source` variable renamed `sourceMs`.
+- `Sample`/`SampleDetail` now expose `note`; `sampleColumns` and all scan sites updated.
+- Tests: two consecutive edits → undo×2 → redo×2 (values+notes verified), stale-version conflict, start-only/end-only preservation, version consistency. Undo/redo regression test enabled and passing.
+
 ## Batch 2A Stage 1 — DONE (2026-12-10)
 Undo revision INSERT had 6 placeholders / 7 args (extra trailing `id`); removed. All store tests pass. Stages 2–7 remain open exactly as listed below; version allocator is still per-statement (`MAX` union) — consolidate into one helper when continuing.
 

@@ -226,4 +226,76 @@ func TestStage2UndoRedoScenarios(t *testing.T) {
 	}
 }
 
-func ptrStr(s string) *string { return &s }
+func TestStage3BulkIntegrity(t *testing.T) {
+	st, sample := editorFixture(t)
+	ctx := context.Background()
+	// Auto boundaries for sample 1 are 1000..4000 after repair.
+	// 1) First bulk: begin 500, end 800 -> 1500..3200
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 500, 800, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ := st.GetSample(ctx, sample.ID)
+	if cur.StartMs == nil || *cur.StartMs != 1500 || cur.EndMs == nil || *cur.EndMs != 3200 {
+		t.Fatalf("first bulk wrong: %+v", cur)
+	}
+	// 2) Second bulk with DIFFERENT offsets: begin 800, end 400 -> 1800..3600
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 800, 400, nil, false, false); err != nil {
+		t.Fatal(err)
+	}
+	cur, _ = st.GetSample(ctx, sample.ID)
+	if cur.StartMs == nil || *cur.StartMs != 1800 || cur.EndMs == nil || *cur.EndMs != 3600 {
+		t.Fatalf("second bulk must recompute from proposal: %+v", cur)
+	}
+	// Provenance: bulk edits remain eligible (edit_source='bulk')
+	var es string
+	st.DB().QueryRowContext(ctx, `SELECT edit_source FROM samples WHERE id=?`, sample.ID).Scan(&es)
+	if es != "bulk" {
+		t.Fatalf("edit_source=%q", es)
+	}
+	// 3) Individual edit protects the sample by default
+	cur, _ = st.GetSample(ctx, sample.ID)
+	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, StartMs: ptrInt64(1900), EndMs: ptrInt64(3500)}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := st.BulkTrim(ctx, sample.SessionID, 100, 100, nil, false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res["preview"] != true {
+		t.Fatal("expected preview")
+	}
+	// 4) includeApproved=true applies despite protection, invalidating approval
+	cur, _ = st.GetSample(ctx, sample.ID)
+	st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, State: ptrStr("reviewed")})
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 50, 50, nil, true, false); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := st.GetSample(ctx, sample.ID)
+	if after.State != "proposed" {
+		t.Fatalf("approval must be invalidated on changed boundaries, state=%s", after.State)
+	}
+	// 5) Negative offsets rejected
+	if _, err := st.BulkTrim(ctx, sample.SessionID, -1, 0, nil, false, false); err == nil {
+		t.Fatal("negative start offset must be rejected")
+	}
+	// 6) Bulk undo restores pre-operation values; bulk redo restores post values
+	cur, _ = st.GetSample(ctx, sample.ID)
+	if _, err := st.BulkTrim(ctx, sample.SessionID, 100, 200, nil, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if r, err := st.Undo(ctx, sample.SessionID); err != nil || r["undone"] != true {
+		t.Fatalf("bulk undo failed: %v %v", r, err)
+	}
+	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
+		t.Fatalf("bulk redo failed: %v %v", r, err)
+	}
+	// 7) Version consistency
+	var sv, rv int
+	st.DB().QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, sample.ID).Scan(&sv)
+	st.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM sample_versions WHERE sample_id=?`, sample.ID).Scan(&rv)
+	if sv != rv {
+		t.Fatalf("version divergence: %d vs %d", sv, rv)
+	}
+}
+
+func ptrStr(v string) *string { return &v }

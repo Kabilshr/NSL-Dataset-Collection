@@ -316,137 +316,159 @@ func (s *Store) CorrectLabel(ctx context.Context, sampleID, signID string, expec
 // BulkTrim applies absolute trim offsets to the automatic proposal boundaries.
 // preview=true returns the affected/protected counts without writing.
 func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, endOffsetMs int64, selectedIDs []string, includeApproved, preview bool) (map[string]any, error) {
-	rows, err := s.db.QueryContext(ctx,
-		`SELECT id, state, auto_start_ms, auto_end_ms, start_ms, end_ms FROM samples
-		 WHERE session_id=? AND label_ordinal>0 AND state NOT IN ('invalid','skipped')`, sessionID)
-	if err != nil {
-		return nil, err
+	if startOffsetMs < 0 || endOffsetMs < 0 {
+		return nil, fmt.Errorf("%w: negative removal offsets", ErrInvalidBoundary)
 	}
-	type row struct {
-		id, state                  string
-		aStart, aEnd, cStart, cEnd sql.NullInt64
-	}
-	var candidates []row
-	for rows.Next() {
-		var r row
-		if err := rows.Scan(&r.id, &r.state, &r.aStart, &r.aEnd, &r.cStart, &r.cEnd); err != nil {
-			rows.Close()
-			return nil, err
+	var result map[string]any
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		rows, err := tx.QueryContext(ctx,
+			`SELECT id, state, auto_start_ms, auto_end_ms, start_ms, end_ms, edit_source, attempt_start_ms, attempt_end_ms, version
+			 FROM samples
+			 WHERE session_id=? AND label_ordinal>0 AND state NOT IN ('invalid','skipped')`, sessionID)
+		if err != nil {
+			return err
 		}
-		if len(selectedIDs) > 0 {
-			match := false
-			for _, id := range selectedIDs {
-				if id == r.id {
-					match = true
+		type row struct {
+			id, state, editSource      string
+			aStart, aEnd, cStart, cEnd sql.NullInt64
+			atStart, atEnd             sql.NullInt64
+			version                    int
+		}
+		var candidates []row
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.id, &r.state, &r.aStart, &r.aEnd, &r.cStart, &r.cEnd, &r.editSource, &r.atStart, &r.atEnd, &r.version); err != nil {
+				rows.Close()
+				return err
+			}
+			if len(selectedIDs) > 0 {
+				match := false
+				for _, id := range selectedIDs {
+					if id == r.id {
+						match = true
+					}
+				}
+				if !match {
+					continue
 				}
 			}
-			if !match {
+			candidates = append(candidates, r)
+		}
+		rows.Close()
+		var sourceMs int64
+		_ = tx.QueryRowContext(ctx,
+			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
+			sessionID).Scan(&sourceMs)
+
+		affected := []map[string]any{}
+		protected := []map[string]any{}
+		skipped := []map[string]any{}
+		var undoEntries, redoEntries []any
+		for _, r := range candidates {
+			if !r.aStart.Valid || !r.aEnd.Valid {
+				skipped = append(skipped, map[string]any{"id": r.id, "reason": "no automatic proposal boundaries"})
 				continue
 			}
+			manuallyEdited := r.editSource == "manual"
+			if r.state == "reviewed" && !includeApproved {
+				protected = append(protected, map[string]any{"id": r.id, "reason": "approved"})
+				continue
+			}
+			if manuallyEdited && !includeApproved {
+				protected = append(protected, map[string]any{"id": r.id, "reason": "individually edited"})
+				continue
+			}
+			newStart := r.aStart.Int64 + startOffsetMs
+			newEnd := r.aEnd.Int64 - endOffsetMs
+			if newEnd <= newStart || newStart < 0 || (sourceMs > 0 && newEnd > sourceMs) {
+				skipped = append(skipped, map[string]any{"id": r.id, "reason": fmt.Sprintf("invalid resulting interval %d-%d", newStart, newEnd)})
+				continue
+			}
+			if r.atStart.Valid && newStart < r.atStart.Int64 {
+				skipped = append(skipped, map[string]any{"id": r.id, "reason": "start precedes attempt window"})
+				continue
+			}
+			if r.atEnd.Valid && newEnd > r.atEnd.Int64 {
+				skipped = append(skipped, map[string]any{"id": r.id, "reason": "end exceeds attempt window"})
+				continue
+			}
+			var n int
+			_ = tx.QueryRowContext(ctx,
+				`SELECT COUNT(*) FROM samples WHERE session_id=? AND id<>? AND state IN ('pending','provisional','proposed','reviewed')
+				 AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms`,
+				sessionID, r.id, newStart, newEnd).Scan(&n)
+			if n > 0 {
+				skipped = append(skipped, map[string]any{"id": r.id, "reason": "would overlap an active sample"})
+				continue
+			}
+			// Before snapshot (actual current values).
+			var us, ue any
+			if r.cStart.Valid {
+				us = r.cStart.Int64
+			}
+			if r.cEnd.Valid {
+				ue = r.cEnd.Int64
+			}
+			var neg, note, label string
+			_ = tx.QueryRowContext(ctx, `SELECT negative_class, note, corrected_label FROM samples WHERE id=?`, r.id).Scan(&neg, &note, &label)
+			undoEntries = append(undoEntries, map[string]any{"id": r.id, "start": us, "end": ue,
+				"state": r.state, "negativeClass": neg, "note": note, "correctedLabel": label, "editSource": r.editSource})
+			affected = append(affected, map[string]any{"id": r.id, "start": newStart, "end": newEnd})
+			redoEntries = append(redoEntries, map[string]any{"id": r.id, "start": newStart, "end": newEnd,
+				"state": r.state, "negativeClass": neg, "note": note, "correctedLabel": label, "editSource": "bulk"})
 		}
-		candidates = append(candidates, r)
-	}
-	rows.Close()
-	if candidates == nil {
-		candidates = []row{}
-	}
-	source, _ := s.SourceDuration(ctx, sessionID)
-	affected, protected, skipped := []map[string]any{}, []map[string]any{}, []map[string]any{}
-	for _, r := range candidates {
-		if !r.aStart.Valid || !r.aEnd.Valid {
-			skipped = append(skipped, map[string]any{"id": r.id, "reason": "no automatic proposal boundaries"})
-			continue
+		if preview {
+			result = map[string]any{"preview": true, "startOffsetMs": startOffsetMs, "endOffsetMs": endOffsetMs,
+				"affected": affected, "protected": protected, "skipped": skipped}
+			return nil
 		}
-		if r.state == "reviewed" && !includeApproved {
-			protected = append(protected, map[string]any{"id": r.id, "reason": "approved"})
-			continue
-		}
-		manual := r.aStart.Valid && r.cStart.Valid && (r.aStart.Int64 != r.cStart.Int64 || r.aEnd.Int64 != r.cEnd.Int64)
-		if manual && !includeApproved {
-			protected = append(protected, map[string]any{"id": r.id, "reason": "individually edited"})
-			continue
-		}
-		newStart := r.aStart.Int64 + startOffsetMs
-		newEnd := r.aEnd.Int64 - endOffsetMs
-		if newStart < 0 || newEnd <= newStart || (source > 0 && newEnd > source) {
-			skipped = append(skipped, map[string]any{"id": r.id, "reason": fmt.Sprintf("invalid resulting interval %d-%d", newStart, newEnd)})
-			continue
-		}
-		affected = append(affected, map[string]any{"id": r.id, "start": newStart, "end": newEnd})
-	}
-	result := map[string]any{
-		"startOffsetMs": startOffsetMs, "endOffsetMs": endOffsetMs,
-		"affected": affected, "protected": protected, "skipped": skipped,
-	}
-	if preview {
-		result["preview"] = true
-		return result, nil
-	}
-	err = s.tx(ctx, func(tx *sql.Tx) error {
 		for _, a := range affected {
 			id, _ := a["id"].(string)
 			ns, _ := a["start"].(int64)
 			ne, _ := a["end"].(int64)
-			var version int
-			if err := tx.QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, id).Scan(&version); err != nil {
+			var oldState string
+			newState := ""
+			_ = tx.QueryRowContext(ctx, `SELECT state FROM samples WHERE id=?`, id).Scan(&oldState)
+			newState = oldState
+			if oldState == "reviewed" {
+				newState = "proposed" // approval invalidated by changed boundaries
+			}
+			nv, verr := nextAnnotationVersion(tx, id)
+			if verr != nil {
+				return verr
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE samples SET start_ms=?, end_ms=?, state=?, edit_source='bulk', version=?, updated_at_ms=? WHERE id=?`,
+				ns, ne, newState, nv, NowMs(), id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE samples SET start_ms=?, end_ms=?, version=version+1, updated_at_ms=? WHERE id=?`,
-				ns, ne, NowMs(), id); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx,
-				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, note, source, created_at_ms)
-				 SELECT ?, id, version, ?, ?, state, 'bulk trim (absolute offsets from automatic proposal)', 'bulk', ?
-				 FROM samples WHERE id=?`, ids.New("svs"), ns, ne, NowMs(), id)
-			if err != nil {
+				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
+				 VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				ids.New("svs"), id, nv, ns, ne, "", "bulk trim (absolute offsets from automatic proposal)", "bulk", NowMs(), NowMs()); err != nil {
 				return err
 			}
 		}
 		if len(affected) > 0 {
-			var payload, undo []any
-			for _, a := range affected {
-				id, _ := a["id"].(string)
-				var v int
-				_ = tx.QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, id).Scan(&v)
-				payload = append(payload, map[string]any{"id": id, "version": v + 1})
-			}
-			for _, a := range affected {
-				id, _ := a["id"].(string)
-				var prevStart, prevEnd sql.NullInt64
-				_ = tx.QueryRowContext(ctx, `SELECT start_ms, end_ms FROM samples WHERE id=?`, id).Scan(&prevStart, &prevEnd)
-				var us, ue any
-				if prevStart.Valid {
-					v := prevStart.Int64
-					us = v
-				}
-				if prevEnd.Valid {
-					v := prevEnd.Int64
-					ue = v
-				}
-				undo = append(undo, map[string]any{"id": id, "start": us, "end": ue})
-			}
-			pj, _ := json.Marshal(payload)
-			uj, _ := json.Marshal(undo)
-			now := NowMs()
+			pj, _ := json.Marshal(affected)
+			uj, _ := json.Marshal(undoEntries)
+			rj, _ := json.Marshal(redoEntries)
 			if _, err := tx.ExecContext(ctx, `INSERT INTO session_ops_cursor(session_id, position) VALUES(?,0) ON CONFLICT(session_id) DO UPDATE SET position=position+1`, sessionID); err != nil {
 				return err
 			}
 			var position int
 			_ = tx.QueryRowContext(ctx, `SELECT position FROM session_ops_cursor WHERE session_id=?`, sessionID).Scan(&position)
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO session_operations(id, session_id, seq, kind, payload_json, undo_json, created_at_ms) VALUES(?,?,?,'bulk_trim',?,?,?)`,
-				ids.New("op"), sessionID, position, string(pj), string(uj), now); err != nil {
+				`INSERT INTO session_operations(id, session_id, seq, kind, payload_json, undo_json, redo_json, created_at_ms) VALUES(?,?,?,'bulk_trim',?,?,?,?)`,
+				ids.New("op"), sessionID, position, string(pj), string(uj), string(rj), NowMs()); err != nil {
 				return err
 			}
 		}
+		result = map[string]any{"startOffsetMs": startOffsetMs, "endOffsetMs": endOffsetMs,
+			"affected": affected, "protected": protected, "skipped": skipped}
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
-	return result, nil
+	return result, err
 }
 
 // Undo reverts the most recent applied operation using its stored prior values.
