@@ -10,6 +10,15 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Stages 13–14 — activity + negatives: DONE (2026-12-10)
+- Activity API: `GET /sessions/{id}/activity?from&to&buckets` derives left/right/arms/face movement at 250 ms buckets from the EXISTING features-v1 artifact (no MediaPipe re-run), normalizes per channel by p95, caches in memory by feature mtime, returns null for untracked buckets (never zero), and downsamples for the visible zoom.
+- Timeline activity strip: collapsible, four channel toggles, SVG polylines aligned with thumbnails/ruler/intervals/playhead, tracking gaps rendered as grey bands; collapsed by default; legend states it is normalized movement, not sign confidence.
+- Negative annotations: `POST /sessions/{id}/negatives` creates a proposed negative with class taxonomy (idle/transition/button_reach/unrelated_movement/no_signer/other), validating source bounds, positive duration, overlap with ANY active annotation (positive or negative), and rejected-attempt protection (error events); uses shared revision allocator, revision row, operation history (undo → invalid, redo → proposed), never enqueues clip jobs.
+- Candidate suggestions: `GET /sessions/{id}/negative-candidates` returns conservative, NON-persisted idle intervals (≥1.5 s, both hands low/untracked, no overlap, no rejected attempt); capped at 20; explicitly documented as suggestions only.
+- UI: "+ Negative" in the action bar opens a compact panel with mark-in/out at playhead, class select, note, create (disabled until a valid range), and a suggestions list with "Use range". Negative samples then edit through the existing inspector/undo/timeline like any annotation.
+- Browser: activity strip shows 4 paths + legend on NSL01; negative panel opens with create disabled until in/out; zero console errors; clip jobs unchanged at 107.
+- Note: real NSL01 yielded 0 idle suggestions (continuous footage) — expected conservative behaviour.
+
 ## Stages 9–12 — editor workspace: DONE (2026-12-10)
 - New `ReviewEditor` route (`#/review/<sessionId>`): 42px header (back, participant, progress, save state, shortcuts), 220px sample sidebar (search, state/class filters, multi-select, virtualized-by-scroll list), center SourcePreview, 250px inspector (start/end/note, label correction + restore, reset, save), 190px timeline, 52px bottom action bar (prev/next, undo/redo, bulk, use proposal, reject, approve & next). Viewport-filling grid, independent scrolling, no page scroll.
 - Timeline: source-relative ruler, cached JPEG thumbnail track (40 tiles default; 20/40/80/160), interval lane with state colors + labels, click-to-seek, draggable start/end/move handles on the active sample (draft preview, commit on release), zoom fit/in/out/sample, playhead. Drags update local draft immediately, persist once on release with expectedVersion.

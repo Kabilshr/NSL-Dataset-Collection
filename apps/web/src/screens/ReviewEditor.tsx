@@ -4,6 +4,8 @@ import { errorMessage } from "../api/client";
 import { SourcePreview, type SourcePreviewHandle } from "../components/SourcePreview";
 import { Timeline } from "../components/Timeline";
 import { BulkTrimPanel } from "../components/BulkTrimPanel";
+import { ActivityTrack, type ActivityPoints } from "../components/ActivityTrack";
+import { NegativePanel } from "../components/NegativePanel";
 import { useApp } from "../state/AppProvider";
 
 type SaveState = "idle" | "saving" | "saved" | "failed";
@@ -43,6 +45,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const [zoom, setZoom] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [thumbCount, setThumbCount] = useState(40);
   const [showBulk, setShowBulk] = useState(false);
+  const [showNegative, setShowNegative] = useState(false);
+  const [showActivity, setShowActivity] = useState(false);
+  const [activity, setActivity] = useState<ActivityPoints>([]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [labelChoice, setLabelChoice] = useState("");
 
@@ -287,6 +292,18 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     return [...map.entries()];
   }, [samples]);
 
+  useEffect(() => {
+    if (!showActivity || zoom.end <= zoom.start) return () => undefined;
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      api
+        .sessionActivity(sessionId, zoom.start, zoom.end, 240)
+        .then((r) => { if (!cancelled) setActivity(r.points); })
+        .catch(() => { if (!cancelled) setActivity([]); });
+    }, 200);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [api, sessionId, showActivity, zoom]);
+
   const loadThumbs = useCallback(async (count: number) => {
     const response = await api.sessionThumbs(sessionId, count);
     return response.tiles;
@@ -434,6 +451,23 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         onThumbCountChange={setThumbCount}
       />
 
+      <ActivityTrack points={activity} zoom={zoom.end > zoom.start ? zoom : { start: 0, end: Math.max(1000, durationMs) }} expanded={showActivity} onToggle={() => setShowActivity((v) => !v)} />
+
+      {showNegative ? (
+        <NegativePanel
+          api={api}
+          sessionId={sessionId}
+          playheadMs={playheadMs}
+          onCreated={(created) => {
+            setShowNegative(false);
+            setSamples((list) => [...list, created as unknown as Sample]);
+            void selectSample(created.id);
+            notify("Negative annotation created (proposed)", "success");
+          }}
+          onClose={() => setShowNegative(false)}
+        />
+      ) : null}
+
       {showBulk ? (
         <BulkTrimPanel
           api={api}
@@ -460,6 +494,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           <button type="button" className="button small" onClick={() => void undo()}>Undo</button>
           <button type="button" className="button small" onClick={() => void redo()}>Redo</button>
           <button type="button" className="button small" onClick={() => setShowBulk(true)}>Bulk trim…</button>
+          <button type="button" className="button small" onClick={() => setShowNegative(true)}>+ Negative</button>
         </div>
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className="button small" onClick={() => setDraft((d) => ({ ...d, start: String(active?.autoStartMs ?? ""), end: String(active?.autoEndMs ?? "") }))} disabled={!active?.autoStartMs}>

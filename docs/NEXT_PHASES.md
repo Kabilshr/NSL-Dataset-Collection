@@ -27,8 +27,8 @@ Automated verification passing does not imply physical-device validation; that d
 | 4 Individual editing | Pending | No FFmpeg during editing; autosave new revisions. |
 | 5 Bulk trim | Passed (UI + backend) | Double-ended slider, separate include flags, preview. |
 | 6 Autosave + undo/redo | Pending | Operation history as revisions; refresh-safe. |
-| 7 Activity track | Next batch | Reuse features-v1 artifact; missing data ≠ inactivity. |
-| 8 Negative annotation | Pending | Suggestions only; explicit approval required. |
+| 7 Activity track | Passed | Activity API + collapsible strip with gaps. | Reuse features-v1 artifact; missing data ≠ inactivity. |
+| 8 Negative annotation | Passed (manual + suggestions) | Manual creation validated; suggestions non-persisted. |
 | 9 Keyboard review | Pending | Mappings in contract; approve-advance after save. |
 | 10 Deferred processing | Pending | Explicit Process action; version-snapshot jobs. |
 | 11 Landmarks + export | Pending | Export approved+valid+ready-current-version only. |

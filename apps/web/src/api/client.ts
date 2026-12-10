@@ -327,6 +327,15 @@ export function createApiClient(options: ApiClientOptions = {}) {
       request<{ undone: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/undo`, { method: "POST" }),
     redo: (sessionId: string) =>
       request<{ redone: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/redo`, { method: "POST" }),
+    sessionActivity: (sessionId: string, from: number, to: number, buckets: number) =>
+      request<{ algorithm: string; fromMs: number; toMs: number; bucketMs: number;
+        points: Array<{ tMs: number; left: number | null; right: number | null; arms: number | null; face: number | null }> }>(
+        `/sessions/${encodeURIComponent(sessionId)}/activity?from=${Math.round(from)}&to=${Math.round(to)}&buckets=${buckets}`),
+    createNegative: (sessionId: string, input: { startMs: number; endMs: number; negativeClass: string; note?: string }) =>
+      request<SampleDetail>(`/sessions/${encodeURIComponent(sessionId)}/negatives`, jsonInit("POST", input)),
+    negativeCandidates: (sessionId: string) =>
+      request<{ algorithm: string; suggestions: Array<{ startMs: number; endMs: number; negativeClass: string; confidence: number; reason: string }> }>(
+        `/sessions/${encodeURIComponent(sessionId)}/negative-candidates`),
     sessionThumbs: (sessionId: string, count: number) =>
       request<{ tiles: Array<{ tMs: number; url: string }>; ready: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/thumbs?count=${count}`),
     listSampleVersions: (sampleId: string) =>
