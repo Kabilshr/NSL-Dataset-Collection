@@ -2,7 +2,7 @@ import { describe, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type { ExplorerQuery } from "../api/explorer";
 import { ExplorerView, type ExplorerViewProps } from "./ExplorerScreen";
-import { normalizeExplorerPage } from "../explorer/model";
+import { normalizeExplorerExportFiles, normalizeExplorerPage } from "../explorer/model";
 
 const query: ExplorerQuery = { category: "positive", group: "sign", limit: 50, offset: 0 };
 const noop = () => undefined;
@@ -22,10 +22,17 @@ function renderView(props: Partial<ExplorerViewProps> = {}): string {
       onGroup={noop}
       onSearch={noop}
       onSort={noop}
+      onFilter={noop}
       onOpenFolder={noop}
       onClearFolder={noop}
       onPage={noop}
       onRetry={noop}
+      exportFiles={null}
+      exportFilesLoading={false}
+      exportFilesLoadingMore={false}
+      exportFilesError={null}
+      onExportFilesRetry={noop}
+      onExportFilesMore={noop}
       {...props}
     />,
   );
@@ -45,6 +52,59 @@ describe("Dataset Explorer view", () => {
     expect(html).toContain("No files for this selection.");
     // No manual refresh control; only failure retries exist.
     expect(html).not.toContain("Refresh");
+  });
+
+  it("renders compact filters only for categories that can honour them", () => {
+    const empty = (category: ExplorerQuery["category"]) =>
+      normalizeExplorerPage({ items: [], total: 0 }, { ...query, category });
+
+    const positive = renderView({ page: empty("positive") });
+    expect(positive).toContain('aria-label="Filters"');
+    expect(positive).toContain("Participant");
+    expect(positive).toContain("Review");
+    expect(positive).toContain("Processing");
+    expect(positive).not.toContain("Negative class");
+
+    const negative = renderView({ page: empty("negative"), query: { ...query, category: "negative" } });
+    expect(negative).toContain("Negative class");
+
+    const storage = renderView({ page: empty("storage"), query: { ...query, category: "storage" } });
+    expect(storage).toContain("Version");
+    expect(storage).toContain("Volume");
+    // Storage rows are assets, not samples; missing clip/landmark status is not
+    // a truthful storage filter until the backend defines it.
+    expect(storage).not.toContain(">Video<");
+    expect(storage).not.toContain(">Landmarks<");
+
+    const exports = renderView({ page: empty("exports"), query: { ...query, category: "exports" } });
+    expect(exports).not.toContain('aria-label="Filters"');
+  });
+
+  it("offers only sorts the category supports", () => {
+    const page = normalizeExplorerPage({ items: [], total: 0 }, query);
+    const negative = renderView({ page, query: { ...query, category: "negative" } });
+    expect(negative).toContain("Duration, shortest");
+    expect(negative).toContain("Participant A–Z");
+    expect(negative).toContain("Repetition");
+
+    const exportsView = renderView({ page, query: { ...query, category: "exports" } });
+    expect(exportsView).not.toContain("Repetition");
+    expect(exportsView).not.toContain("Duration, shortest");
+  });
+
+  it("keeps active filters visible and offers a real clear action", () => {
+    const filtered: ExplorerQuery = {
+      ...query,
+      category: "negative",
+      participant: "NSL01",
+      negativeClass: "idle",
+      video: "current",
+      landmarks: "stale",
+    };
+    const html = renderView({ query: filtered, page: normalizeExplorerPage({ items: [], total: 0 }, filtered) });
+    expect(html).toContain('value="NSL01"');
+    expect(html).toContain("Clear filters");
+    expect(html).toContain('value="idle"');
   });
 
   it("exposes a list/grid switch that reflects the current layout", () => {
@@ -97,6 +157,60 @@ describe("Dataset Explorer view", () => {
     expect(html).not.toContain("<video");
   });
 
+  it("shows a glyph until a thumbnail is actually loaded, even with a URL", () => {
+    const page = normalizeExplorerPage(
+      {
+        items: [
+          {
+            id: "a",
+            name: "clip-v1.mp4",
+            available: true,
+            version: 2,
+            videoStatus: "stale",
+            landmarkStatus: "missing",
+            thumbnailUrl: "/api/v1/explorer/samples/sm_1/thumbnail",
+            url: "/api/v1/explorer/assets/a/media",
+            participantCode: "NSL01",
+          },
+        ],
+        total: 1,
+      },
+      query,
+    );
+    // Static rendering has no effects, so no request and no image may appear.
+    const html = renderView({ page, layout: "grid" });
+    expect(html).toContain("explorer-tile-icon");
+    expect(html).not.toContain("<img");
+
+    const list = renderView({ page, selectedId: "a" });
+    expect(list).toContain("<th>Version</th>");
+    expect(list).toContain("<th>Video</th>");
+    expect(list).toContain("<th>Landmarks</th>");
+    expect(list).toContain(">Stale<");
+    expect(list).toContain(">Missing<");
+    expect(list).toContain("Source frame near the interval midpoint; not the processed clip.");
+  });
+
+  it("does not show a thumbnail for an unavailable item", () => {
+    const page = normalizeExplorerPage(
+      {
+        items: [
+          {
+            id: "b",
+            name: "missing.mp4",
+            available: false,
+            thumbnailUrl: "/api/v1/explorer/assets/b/thumb",
+          },
+        ],
+        total: 1,
+      },
+      query,
+    );
+    const html = renderView({ page, layout: "grid" });
+    expect(html).not.toContain("<img");
+    expect(html).toContain("explorer-tile-icon");
+  });
+
   it("keeps the selected item highlighted when switching layout", () => {
     const page = normalizeExplorerPage(
       { items: [{ id: "a", name: "clip.webm", state: "approved" }], total: 1 },
@@ -142,6 +256,30 @@ describe("Dataset Explorer view", () => {
     expect(html).toContain("Created");
     expect(html).toContain("Status");
     expect(html).toContain("Preview");
+  });
+
+  it("shows folder coverage only when the server provides a plan", () => {
+    const page = normalizeExplorerPage(
+      {
+        folders: [
+          {
+            key: "S1",
+            name: "House",
+            count: 4,
+            coverage: { items: 4, video: 3, landmarks: 2, complete: 2 },
+          },
+          { key: "S2", name: "Food", count: 2, sizeBytes: 4096 },
+        ],
+        items: [],
+        total: 0,
+      },
+      query,
+    );
+    const html = renderView({ page });
+    expect(html).toContain("2/4 registered pairs");
+    expect(html).toContain("video 3/4");
+    expect(html).toContain("landmarks 2/4");
+    expect(html).toContain("4.0 KiB");
   });
 
   it("omits data columns the page does not provide", () => {
@@ -236,6 +374,164 @@ describe("Dataset Explorer view", () => {
     expect(html).toContain("<th>Excluded</th>");
     expect(html).toContain('href="/api/v1/exports/exp_1/manifest"');
     expect(html).not.toContain("<video");
+  });
+
+  it("browses a frozen export snapshot and marks missing files", () => {
+    const exportsQuery: ExplorerQuery = { ...query, category: "exports" };
+    const page = normalizeExplorerPage(
+      {
+        items: [
+          {
+            id: "exp_1",
+            name: "API set",
+            kind: "export",
+            exportId: "exp_1",
+            state: "succeeded",
+            manifestUrl: "/api/v1/exports/exp_1/manifest",
+          },
+        ],
+        total: 1,
+      },
+      exportsQuery,
+    );
+    const snapshot = normalizeExplorerExportFiles(
+      {
+        exportId: "exp_1",
+        name: "API set",
+        state: "succeeded",
+        clipCount: 2,
+        files: [
+          {
+            path: "clips/NSL01-v1.mp4",
+            kind: "clip",
+            present: true,
+            bytes: 2048,
+            participantCode: "NSL01",
+            signId: "S1",
+            repetitionIndex: 1,
+            url: "/api/v1/explorer/exports/exp_1/files/0",
+          },
+          {
+            path: "landmarks/NSL01-v1.jsonl",
+            kind: "landmarks",
+            present: false,
+            frames: 30,
+            previewUrl: "/api/v1/explorer/assets/land/preview",
+          },
+        ],
+      },
+      "exp_1",
+    );
+
+    const html = renderView({
+      page,
+      query: exportsQuery,
+      selectedId: "exp_1",
+      exportFiles: snapshot,
+    });
+    expect(html).toContain("Export snapshot");
+    expect(html).toContain("does not query or");
+    expect(html).toContain("clips/NSL01-v1.mp4");
+    expect(html).toContain("landmarks/NSL01-v1.jsonl");
+    expect(html).toContain("30 frames");
+    expect(html).toContain("Missing");
+    expect(html).toContain('title="clips/NSL01-v1.mp4"');
+  });
+
+  it("pages export files with an explicit load-more control", () => {
+    const exportsQuery: ExplorerQuery = { ...query, category: "exports" };
+    const page = normalizeExplorerPage(
+      { items: [{ id: "exp_1", name: "Export", exportId: "exp_1", kind: "export" }], total: 1 },
+      exportsQuery,
+    );
+    const snapshot = normalizeExplorerExportFiles(
+      {
+        exportId: "exp_1",
+        total: 3,
+        offset: 0,
+        limit: 2,
+        hasMore: true,
+        files: [{ path: "a.mp4", present: true }, { path: "b.mp4", present: true }],
+      },
+      "exp_1",
+    );
+    const html = renderView({ page, query: exportsQuery, selectedId: "exp_1", exportFiles: snapshot });
+    expect(html).toContain("2 of 3 files");
+    expect(html).toContain("Load more files");
+  });
+
+  it("shows manifest verification truthfully in the export snapshot", () => {
+    const exportsQuery: ExplorerQuery = { ...query, category: "exports" };
+    const page = normalizeExplorerPage(
+      { items: [{ id: "exp_1", name: "Export", exportId: "exp_1", kind: "export" }], total: 1 },
+      exportsQuery,
+    );
+    const unverified = normalizeExplorerExportFiles(
+      {
+        exportId: "exp_1",
+        manifestIntegrity: "unverified",
+        manifestNote: "manifest checksum was not recorded",
+        files: [],
+      },
+      "exp_1",
+    );
+    const unverifiedHtml = renderView({
+      page,
+      query: exportsQuery,
+      selectedId: "exp_1",
+      exportFiles: unverified,
+    });
+    expect(unverifiedHtml).toContain("Manifest unverified");
+    expect(unverifiedHtml).toContain("manifest checksum was not recorded");
+
+    const verified = normalizeExplorerExportFiles(
+      { exportId: "exp_1", manifestIntegrity: "verified", manifestSha256: "a".repeat(64), files: [] },
+      "exp_1",
+    );
+    const verifiedHtml = renderView({
+      page,
+      query: exportsQuery,
+      selectedId: "exp_1",
+      exportFiles: verified,
+    });
+    expect(verifiedHtml).toContain("Manifest verified against its registered checksum.");
+    expect(verifiedHtml).not.toContain("Manifest unverified");
+  });
+
+  it("never offers a landmark preview for a missing item", () => {
+    const page = normalizeExplorerPage(
+      {
+        items: [
+          {
+            id: "missing",
+            name: "missing.jsonl",
+            available: false,
+            previewUrl: "/api/v1/explorer/assets/missing/preview",
+          },
+        ],
+        total: 1,
+      },
+      query,
+    );
+    const html = renderView({ page, selectedId: "missing" });
+    expect(html).not.toContain('href="/api/v1/explorer/assets/missing/preview"');
+    expect(html).not.toContain("Landmark preview");
+  });
+
+  it("keeps export snapshot failures retryable and local", () => {
+    const exportsQuery: ExplorerQuery = { ...query, category: "exports" };
+    const page = normalizeExplorerPage(
+      { items: [{ id: "exp_1", name: "Export", exportId: "exp_1", kind: "export" }], total: 1 },
+      exportsQuery,
+    );
+    const html = renderView({
+      page,
+      query: exportsQuery,
+      selectedId: "exp_1",
+      exportFilesError: "Request failed with HTTP 500",
+    });
+    expect(html).toContain("Could not load the export snapshot");
+    expect(html).toContain("Retry");
   });
 
   it("shows kind and landmark preview links for mixed storage assets", () => {

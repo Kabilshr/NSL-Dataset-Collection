@@ -1,9 +1,10 @@
 # Phase tracker (stabilization cycle, 2026-12-07)
 
-Dataset Explorer: core inventory/UI and automated integration verified;
-researcher manual acceptance and physical storage checks remain pending.
-Grid thumbnails, comprehensive filters, historical discovery, export contents,
-current-version edge-case testing and large-inventory performance remain open.
+Dataset Explorer: source-frame thumbnails, metadata filters, registration coverage
+and manifest-backed export files implemented and synthetically exercised.
+Researcher acceptance and physical storage checks remain pending. Actual file
+availability and validation, unregistered history, target configuration, full
+storage accounting and large-inventory performance remain open.
 
 Statuses: Pending / In progress / Passed (automated) / Blocked / Requires physical verification.
 Automated verification passing does not imply physical-device validation; that distinction is recorded per phase.

@@ -107,6 +107,14 @@ var migrations = []struct {
 		CREATE INDEX IF NOT EXISTS idx_media_assets_sample ON media_assets(sample_id, kind);
 		CREATE INDEX IF NOT EXISTS idx_media_assets_kind ON media_assets(kind);
 	`},
+	// Version-aware inventory lookups also order by registration time to pick the
+	// newest current-version artifact. Extending the sample/kind index with
+	// created_at_ms removes the per-sample sort (and keeps correlated EXISTS
+	// probes index-only for their predicates).
+	{8, `
+		CREATE INDEX IF NOT EXISTS idx_media_assets_sample_kind_created
+			ON media_assets(sample_id, kind, created_at_ms);
+	`},
 }
 
 func (s *Store) migrate() error {

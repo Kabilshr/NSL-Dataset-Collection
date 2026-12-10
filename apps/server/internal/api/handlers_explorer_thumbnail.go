@@ -26,6 +26,13 @@ import (
 // (exactly one FFmpeg process for this surface), never queued, and published by
 // atomic rename into a cache on the session's own volume.
 
+// Cache privacy caveat: thumbnails are derived participant imagery. Entries are
+// published 0600 inside a 0700 directory (subject to the process umask and the
+// volume's own ownership/permissions), but they are NOT encrypted and remain
+// readable by any process running as the same OS user, by volume backups and by
+// anyone with direct access to the volume. They inherit the source recording's
+// consent and retention policy and must be removed together with the volume;
+// there is no per-thumbnail ACL or encryption.
 const (
 	explorerThumbnailWidth   = 320
 	explorerThumbnailTimeout = 20 * time.Second
@@ -151,6 +158,20 @@ func (s *Server) explorerThumbnailContext(w http.ResponseWriter, ctx context.Con
 	return root, asset, dur, true
 }
 
+// explorerThumbnailRecordingActive reports whether any session is in a state
+// that can still write source media. The check is global on purpose: a preview
+// request for a finished session must not spawn FFmpeg while another session is
+// being captured or finalized.
+func (s *Server) explorerThumbnailRecordingActive(ctx context.Context) (bool, error) {
+	var n int
+	err := s.App.Store.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM sessions WHERE state IN ('recording','paused','finalizing')`).Scan(&n)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
+}
+
 // explorerThumbnailSourceSettled blocks decoding while a recording can still
 // change on disk. The immutable source is registered by finalize, so the
 // transitional states are the only ones that must be refused.
@@ -193,6 +214,19 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusServiceUnavailable, "unavailable", "FFmpeg is not available for thumbnails", nil)
 		return
 	}
+	// Capture and finalize are latency-sensitive. A still may be decoded for any
+	// settled session, but once ANY session on this machine is recording,
+	// paused or finalizing, best-effort thumbnail work yields instead of
+	// competing for CPU and disk with the source being written.
+	active, err := s.explorerThumbnailRecordingActive(r.Context())
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal", "Unable to check recording activity", nil)
+		return
+	}
+	if active {
+		writeError(w, http.StatusConflict, "state_invalid", "a recording is in progress; thumbnail generation is paused", nil)
+		return
+	}
 	select {
 	case explorerThumbnailSem <- struct{}{}:
 		defer func() { <-explorerThumbnailSem }()
@@ -212,7 +246,7 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	cacheDir := filepath.Dir(cacheFull)
-	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
+	if err := os.MkdirAll(cacheDir, 0o700); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "Unable to prepare the thumbnail cache", nil)
 		return
 	}
@@ -245,6 +279,10 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusConflict, "state_invalid", "thumbnail generation produced no image", nil)
 		return
 	}
+	// Tighten before publish so the cache is not group/other readable even when
+	// the process umask is permissive. Best effort: the caveat above still
+	// applies because this is not encryption.
+	_ = os.Chmod(tmp, 0o600)
 	if err := os.Rename(tmp, cacheFull); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "Unable to publish the thumbnail", nil)
 		return

@@ -1269,7 +1269,17 @@ paths:
             `sampleCount` for exports.
           schema:
             type: string
-            enum: ["", name, name_desc, created, created_desc, size, size_desc]
+            enum: ["", name, name_desc, created, created_desc, size, size_desc, duration, duration_desc, participant, participant_desc, repetition, repetition_desc]
+        - { name: participant, in: query, schema: { type: string } }
+        - { name: session, in: query, schema: { type: string } }
+        - { name: sign, in: query, schema: { type: string } }
+        - { name: negativeClass, in: query, schema: { type: string } }
+        - { name: reviewState, in: query, schema: { type: string } }
+        - { name: processingState, in: query, schema: { type: string } }
+        - { name: assetVersion, in: query, description: Current annotation version, schema: { type: integer, minimum: 1, maximum: 9999999 } }
+        - { name: video, in: query, description: Registered clip status, schema: { type: string, enum: [current, stale, present, missing] } }
+        - { name: landmarks, in: query, description: Registered landmark status, schema: { type: string, enum: [current, stale, present, missing] } }
+        - { name: volume, in: query, schema: { type: string } }
       responses:
         "200":
           description: inventory page
@@ -1967,6 +1977,18 @@ components:
         count:
           type: integer
           description: Number of items linked to this folder (membership count).
+        sizeBytes:
+          type: integer
+          format: int64
+          description: Registered bytes only, excluding unregistered files and caches.
+        coverage:
+          type: object
+          description: Current-version registrations, not proof of file availability or validation.
+          properties:
+            items: { type: integer }
+            video: { type: integer }
+            landmarks: { type: integer }
+            complete: { type: integer }
 
     ExplorerItem:
       type: object
@@ -2034,6 +2056,20 @@ components:
         previewUrl:
           type: string
           description: Bounded JSONL preview endpoint for landmark/feature assets.
+        thumbnailUrl:
+          type: string
+          description: Source midpoint frame, not a processed clip.
+        videoStatus:
+          type: string
+          enum: [current, stale, missing]
+          description: Registration version status; does not establish file accessibility or validation.
+        landmarkStatus:
+          type: string
+          enum: [current, stale, missing]
+          description: Registration version status; does not establish file accessibility or validation.
+        assetVersion:
+          type: integer
+          description: Version parsed from the registered artifact name, if present.
         available:
           type: boolean
           description: Whether a relevant asset is registered; the file or its volume may still be unavailable.

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -28,16 +29,18 @@ import (
 var thumbFakeJPEG = []byte{0xFF, 0xD8, 0xFF, 0xE0, 'N', 'S', 'L', 0xFF, 0xD9}
 
 type thumbHarness struct {
-	t          *testing.T
-	st         *store.Store
-	root       string
-	sessionID  string
-	sampleID   string
-	sourceRel  string
-	sourcePath string
-	srv        *httptest.Server
-	client     *http.Client
-	host       *Server
+	t             *testing.T
+	st            *store.Store
+	root          string
+	sessionID     string
+	sampleID      string
+	sourceRel     string
+	sourcePath    string
+	participantID string
+	vocabImportID string
+	srv           *httptest.Server
+	client        *http.Client
+	host          *Server
 }
 
 func thumbPtr(v int64) *int64 { return &v }
@@ -120,7 +123,9 @@ func newThumbHarness(t *testing.T) *thumbHarness {
 	t.Cleanup(func() { ts.Close(); _ = st.Close() })
 	return &thumbHarness{
 		t: t, st: st, root: vol.RootPath, sessionID: detail.ID, sampleID: sampleID,
-		sourceRel: sourceRel, sourcePath: sourcePath, srv: ts, client: ts.Client(), host: host,
+		sourceRel: sourceRel, sourcePath: sourcePath,
+		participantID: p.ID, vocabImportID: imp.ID,
+		srv: ts, client: ts.Client(), host: host,
 	}
 }
 
@@ -184,6 +189,30 @@ func (h *thumbHarness) status(path string) (int, string, http.Header) {
 		h.t.Fatal(err)
 	}
 	return resp.StatusCode, string(raw), resp.Header
+}
+
+// startOtherRecording creates a second session in the recording state. It has
+// no source asset and is never the target of the thumbnail request.
+func (h *thumbHarness) startOtherRecording(t *testing.T) string {
+	t.Helper()
+	ctx := context.Background()
+	detail, _, err := h.st.CreateSession(ctx, store.SessionCreateInput{
+		ParticipantID: h.participantID, VocabularyImportID: h.vocabImportID, TargetRepetitions: 1,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.st.StartSession(ctx, detail.ID); err != nil {
+		t.Fatal(err)
+	}
+	return detail.ID
+}
+
+func (h *thumbHarness) setSessionState(t *testing.T, sessionID, state string) {
+	t.Helper()
+	if _, err := h.st.DB().Exec(`UPDATE sessions SET state=? WHERE id=?`, state, sessionID); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func (h *thumbHarness) sampleURL() string {
@@ -259,6 +288,22 @@ func TestExplorerThumbnailSampleAndSession(t *testing.T) {
 	cached := thumbCacheFiles(t, h.root)
 	if len(cached) != 1 || !strings.HasSuffix(cached[0], "-3000.jpg") {
 		t.Fatalf("cache files: %v", cached)
+	}
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(filepath.Join(h.root, "cache", "explorer-thumbs"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if dirInfo.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("cache directory is group/other accessible: %v", dirInfo.Mode().Perm())
+		}
+		fileInfo, err := os.Stat(filepath.Join(h.root, "cache", "explorer-thumbs", cached[0]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fileInfo.Mode().Perm()&0o077 != 0 {
+			t.Fatalf("cached thumbnail is group/other accessible: %v", fileInfo.Mode().Perm())
+		}
 	}
 
 	// Cached stills are served without another FFmpeg invocation.
@@ -432,6 +477,57 @@ func TestExplorerThumbnailBusyAndNoQueue(t *testing.T) {
 	<-explorerThumbnailSem
 	if status != http.StatusOK {
 		t.Fatalf("cache hit while busy: status %d", status)
+	}
+}
+
+func TestExplorerThumbnailYieldsToAnyActiveRecording(t *testing.T) {
+	h := newThumbHarness(t)
+	calls := stubThumbRenderer(t, thumbFakeJPEG, nil)
+
+	other := h.startOtherRecording(t)
+	status, body, _ := h.status(h.sampleURL())
+	if status != http.StatusConflict {
+		t.Fatalf("active other session: status %d body %s", status, body)
+	}
+	if !strings.Contains(body, "recording is in progress") {
+		t.Fatalf("active other session: unexpected body %s", body)
+	}
+	if got := calls(); len(got) != 0 {
+		t.Fatalf("generation ran while another session recorded: %+v", got)
+	}
+	if files := thumbCacheFiles(t, h.root); len(files) != 0 {
+		t.Fatalf("refused request wrote cache: %v", files)
+	}
+
+	// The target guard still applies to the recording session itself.
+	if status, _, _ := h.status("/api/v1/explorer/sessions/" + other + "/thumbnail"); status != http.StatusConflict {
+		t.Fatalf("recording target status %d", status)
+	}
+
+	// Settle the other session, populate the cache, then let it record again:
+	// the cached still keeps being served because no FFmpeg is spawned.
+	h.setSessionState(t, other, "completed")
+	if status, body, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("settled status %d body %s", status, body)
+	}
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("render calls after settle: %d", len(got))
+	}
+	h.setSessionState(t, other, "recording")
+	if status, _, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("cached serve while recording: status %d", status)
+	}
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("cache hit spawned FFmpeg while recording: %d", len(got))
+	}
+	// A different, uncached still needs generation and is refused even though
+	// the target session itself is settled.
+	status, _, _ = h.status("/api/v1/explorer/sessions/" + h.sessionID + "/thumbnail")
+	if status != http.StatusConflict {
+		t.Fatalf("uncached still while another session records: status %d", status)
+	}
+	if got := calls(); len(got) != 1 {
+		t.Fatalf("global guard did not prevent FFmpeg: %d calls", len(got))
 	}
 }
 

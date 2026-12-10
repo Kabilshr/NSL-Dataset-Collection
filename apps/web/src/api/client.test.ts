@@ -132,26 +132,73 @@ describe("API client", () => {
     const api = createApiClient({ baseUrl: "/api/v1", fetchImpl });
 
     await api.getExplorer({
-      category: "positive",
+      category: "negative",
       group: "participant",
       key: "NSL 01",
       q: "घर",
+      participant: "NSL01",
+      session: "ses_1",
+      sign: "S1",
+      negativeClass: "idle",
+      reviewState: "reviewed",
+      processingState: "ready",
+      assetVersion: 2,
+      video: "current",
+      landmarks: "stale",
+      volume: "vol_1",
       limit: 50,
       offset: 100,
-      sort: "name",
+      sort: "duration",
     });
     const params = new URL(capturedUrl, "http://local").searchParams;
     expect(capturedUrl.startsWith("/api/v1/explorer?")).toBe(true);
-    expect(params.get("category")).toBe("positive");
+    expect(params.get("category")).toBe("negative");
     expect(params.get("group")).toBe("participant");
     expect(params.get("key")).toBe("NSL 01");
     expect(params.get("q")).toBe("घर");
-    expect(params.get("sort")).toBe("name");
+    expect(params.get("participant")).toBe("NSL01");
+    expect(params.get("session")).toBe("ses_1");
+    expect(params.get("sign")).toBe("S1");
+    expect(params.get("negativeClass")).toBe("idle");
+    expect(params.get("reviewState")).toBe("reviewed");
+    expect(params.get("processingState")).toBe("ready");
+    expect(params.get("assetVersion")).toBe("2");
+    expect(params.get("video")).toBe("current");
+    expect(params.get("landmarks")).toBe("stale");
+    expect(params.get("volume")).toBe("vol_1");
+    expect(params.get("sort")).toBe("duration");
     expect(params.get("limit")).toBe("50");
     expect(params.get("offset")).toBe("100");
 
     await api.getExplorer({ category: "originals", group: "sign" });
     expect(capturedUrl).toBe("/api/v1/explorer?category=originals&group=sign");
+  });
+
+  it("pages export snapshot files without touching the live inventory", async () => {
+    let capturedUrl = "";
+    const fetchImpl = (async (input: RequestInfo | URL) => {
+      capturedUrl = String(input);
+      return jsonResponse({
+        exportId: "exp_1",
+        total: 1,
+        hasMore: false,
+        manifestIntegrity: "verified",
+        manifestNote: "",
+        manifestSha256: "a".repeat(64),
+        computedManifestSha256: "a".repeat(64),
+        files: [],
+      });
+    }) as unknown as typeof fetch;
+    const api = createApiClient({ baseUrl: "/api/v1", fetchImpl });
+
+    const page = await api.getExplorerExportFiles("exp 1", { offset: 200, limit: 200 });
+    expect(capturedUrl).toBe(
+      "/api/v1/explorer/exports/exp%201/files?offset=200&limit=200",
+    );
+    expect(page.total).toBe(1);
+    expect(page.hasMore).toBe(false);
+    expect(page.manifestIntegrity).toBe("verified");
+    expect(page.manifestSha256).toBe("a".repeat(64));
   });
 
   it("exposes stable source, clip and manifest URLs", () => {

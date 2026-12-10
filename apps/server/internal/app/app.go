@@ -624,7 +624,7 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 	if err != nil {
 		return err
 	}
-	manifest := store.Manifest{DatasetID: exp.ID, FormatVersion: "manifest-v2", CreatedAtMs: store.NowMs(), Filters: exp.Filters, Clips: []store.ManifestClip{}}
+	manifest := store.Manifest{DatasetID: exp.ID, FormatVersion: "manifest-v3", CreatedAtMs: store.NowMs(), Filters: exp.Filters, Clips: []store.ManifestClip{}}
 	for _, ex := range excluded {
 		manifest.Excluded = append(manifest.Excluded, struct {
 			SampleID string `json:"sampleId"`
@@ -706,11 +706,18 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 			}
 			landRel = filepath.ToSlash(filepath.Join("landmarks", nameBase+".jsonl"))
 		}
-		sum := ""
+		clipSHA, landSHA := "", ""
 		if clipRel != "" {
-			sum, _ = fileSHA256(clipPathOut)
-		} else {
-			sum, _ = fileSHA256(filepath.Join(dirAbs, filepath.FromSlash(landRel)))
+			clipSHA, _ = fileSHA256(clipPathOut)
+		}
+		if landRel != "" {
+			landSHA, _ = fileSHA256(filepath.Join(dirAbs, filepath.FromSlash(landRel)))
+		}
+		// Keep sha256 meaningful for landmarks-only exports (legacy field) while
+		// recording the independent landmark hash for every manifest version.
+		sum := clipSHA
+		if sum == "" {
+			sum = landSHA
 		}
 		manifest.Clips = append(manifest.Clips, store.ManifestClip{
 			SampleID: row.ID, ParticipantCode: row.ParticipantCode,
@@ -722,6 +729,7 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 			RepetitionIndex: row.RepetitionIndex, NegativeClass: row.NegativeClass,
 			StartMs: *row.StartMs, EndMs: *row.EndMs, RelPath: clipRel, SHA256: sum,
 			AnnotationVersion: row.Version, LandmarkPath: landRel, LandmarkFrames: landFrames,
+			LandmarkSHA256:  landSHA,
 			ProcessingState: row.ProcessingState,
 		})
 		if err := a.Store.InsertExportItem(ctx, exp.ID, row.ID, pick(clipRel, landRel, ""), sum); err != nil {
@@ -757,9 +765,9 @@ func writeManifests(dir string, m store.Manifest) (string, error) {
 	}
 	csvFile.WriteString("\ufeff")
 	w := csv.NewWriter(csvFile)
-	_ = w.Write([]string{"sample_id", "participant_code", "sign_id", "label_ne", "label_en", "repetition", "negative_class", "start_ms", "end_ms", "relpath", "sha256"})
+	_ = w.Write([]string{"sample_id", "participant_code", "sign_id", "label_ne", "label_en", "repetition", "negative_class", "start_ms", "end_ms", "relpath", "sha256", "landmark_relpath", "landmark_sha256"})
 	for _, c := range m.Clips {
-		_ = w.Write([]string{c.SampleID, c.ParticipantCode, c.SignID, c.LabelNe, c.LabelEn, fmt.Sprint(c.RepetitionIndex), c.NegativeClass, fmt.Sprint(c.StartMs), fmt.Sprint(c.EndMs), c.RelPath, c.SHA256})
+		_ = w.Write([]string{c.SampleID, c.ParticipantCode, c.SignID, c.LabelNe, c.LabelEn, fmt.Sprint(c.RepetitionIndex), c.NegativeClass, fmt.Sprint(c.StartMs), fmt.Sprint(c.EndMs), c.RelPath, c.SHA256, c.LandmarkPath, c.LandmarkSHA256})
 	}
 	w.Flush()
 	csvFile.Sync()
@@ -769,13 +777,13 @@ func writeManifests(dir string, m store.Manifest) (string, error) {
 	defer f.Close()
 	sheet := "clips"
 	f.SetSheetName("Sheet1", sheet)
-	headers := []string{"sample_id", "participant_code", "sign_id", "label_ne", "label_en", "repetition", "negative_class", "start_ms", "end_ms", "relpath", "sha256"}
+	headers := []string{"sample_id", "participant_code", "sign_id", "label_ne", "label_en", "repetition", "negative_class", "start_ms", "end_ms", "relpath", "sha256", "landmark_relpath", "landmark_sha256"}
 	for i, h := range headers {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
 		f.SetCellValue(sheet, cell, h)
 	}
 	for r, c := range m.Clips {
-		vals := []any{c.SampleID, c.ParticipantCode, c.SignID, c.LabelNe, c.LabelEn, c.RepetitionIndex, c.NegativeClass, c.StartMs, c.EndMs, c.RelPath, c.SHA256}
+		vals := []any{c.SampleID, c.ParticipantCode, c.SignID, c.LabelNe, c.LabelEn, c.RepetitionIndex, c.NegativeClass, c.StartMs, c.EndMs, c.RelPath, c.SHA256, c.LandmarkPath, c.LandmarkSHA256}
 		for i, v := range vals {
 			cell, _ := excelize.CoordinatesToCellName(i+1, r+2)
 			f.SetCellValue(sheet, cell, v)
@@ -787,7 +795,12 @@ func writeManifests(dir string, m store.Manifest) (string, error) {
 
 	var checks strings.Builder
 	for _, c := range m.Clips {
-		checks.WriteString(c.SHA256 + "  " + filepath.ToSlash(c.RelPath) + "\n")
+		if c.RelPath != "" && c.SHA256 != "" {
+			checks.WriteString(c.SHA256 + "  " + filepath.ToSlash(c.RelPath) + "\n")
+		}
+		if c.LandmarkPath != "" && c.LandmarkSHA256 != "" {
+			checks.WriteString(c.LandmarkSHA256 + "  " + filepath.ToSlash(c.LandmarkPath) + "\n")
+		}
 	}
 	if err := os.WriteFile(filepath.Join(dir, "checksums.sha256"), []byte(checks.String()), 0o644); err != nil {
 		return "", err

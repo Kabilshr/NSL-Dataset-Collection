@@ -30,7 +30,7 @@ import type {
   Volume,
   EventInput,
 } from "@nsl/contracts";
-import type { ExplorerPage, ExplorerQuery } from "./explorer";
+import type { ExplorerExportFilesPage, ExplorerPage, ExplorerQuery } from "./explorer";
 
 const REQUEST_TIMEOUT_MS = 20_000;
 
@@ -381,9 +381,28 @@ export function createApiClient(options: ApiClientOptions = {}) {
           group: query.group,
           key: query.key,
           q: query.q,
+          participant: query.participant,
+          session: query.session,
+          sign: query.sign,
+          negativeClass: query.negativeClass,
+          reviewState: query.reviewState,
+          processingState: query.processingState,
+          assetVersion: query.assetVersion,
+          video: query.video,
+          landmarks: query.landmarks,
+          volume: query.volume,
           sort: query.sort,
           limit: query.limit,
           offset: query.offset,
+        })}`,
+      ),
+
+    /** Frozen files captured by one export; read-only and never regenerates clips. */
+    getExplorerExportFiles: (exportId: string, options?: { offset?: number; limit?: number }) =>
+      request<ExplorerExportFilesPage>(
+        `/explorer/exports/${encodeURIComponent(exportId)}/files${queryString({
+          offset: options?.offset,
+          limit: options?.limit,
         })}`,
       ),
 

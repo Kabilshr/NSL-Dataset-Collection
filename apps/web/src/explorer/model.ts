@@ -2,8 +2,10 @@ import {
   EXPLORER_CATEGORIES,
   EXPLORER_GROUPS,
   EXPLORER_SORTS,
+  type ExplorerAssetStatus,
   type ExplorerCategory,
   type ExplorerFolder,
+  type ExplorerFolderCoverage,
   type ExplorerGroup,
   type ExplorerPage,
   type ExplorerQuery,
@@ -64,14 +66,136 @@ export const GROUP_OPTIONS: ReadonlyArray<{ value: ExplorerGroup; label: string 
   { value: "category", label: "Category" },
 ];
 
-export const SORT_OPTIONS: ReadonlyArray<{ value: ExplorerSort | ""; label: string }> = [
-  { value: "created_desc", label: "Newest first" },
-  { value: "created", label: "Oldest first" },
-  { value: "name", label: "Name A–Z" },
-  { value: "name_desc", label: "Name Z–A" },
-  { value: "size", label: "Smallest first" },
-  { value: "size_desc", label: "Largest first" },
+export type ExplorerFilterKey =
+  | "participant"
+  | "session"
+  | "sign"
+  | "negativeClass"
+  | "reviewState"
+  | "processingState"
+  | "assetVersion"
+  | "video"
+  | "landmarks"
+  | "volume";
+
+export const EXPLORER_FILTER_KEYS: readonly ExplorerFilterKey[] = [
+  "participant",
+  "session",
+  "sign",
+  "negativeClass",
+  "reviewState",
+  "processingState",
+  "assetVersion",
+  "video",
+  "landmarks",
+  "volume",
 ];
+
+export type ExplorerFilterPatch = Partial<Pick<ExplorerQuery, ExplorerFilterKey>>;
+
+const SORT_LABELS: Record<ExplorerSort, string> = {
+  created_desc: "Newest first",
+  created: "Oldest first",
+  name: "Name A–Z",
+  name_desc: "Name Z–A",
+  size: "Smallest first",
+  size_desc: "Largest first",
+  duration: "Duration, shortest",
+  duration_desc: "Duration, longest",
+  participant: "Participant A–Z",
+  participant_desc: "Participant Z–A",
+  repetition: "Repetition, first",
+  repetition_desc: "Repetition, last",
+};
+
+const BASE_SORT_VALUES: readonly ExplorerSort[] = ["created_desc", "created", "name", "name_desc", "size", "size_desc"];
+
+/**
+ * Sort choices that the inventory can actually order for a category. Offering
+ * repetition for exports would be a control that silently does nothing, so
+ * unsupported sorts are not rendered.
+ */
+export function sortValuesForCategory(category: ExplorerCategory): ExplorerSort[] {
+  const values = [...BASE_SORT_VALUES];
+  if (category !== "exports") {
+    values.push("duration", "duration_desc", "participant", "participant_desc");
+  }
+  if (category === "positive" || category === "negative") {
+    values.push("repetition", "repetition_desc");
+  }
+  return values;
+}
+
+export function sortOptionsForCategory(
+  category: ExplorerCategory,
+): ReadonlyArray<{ value: ExplorerSort; label: string }> {
+  return sortValuesForCategory(category).map((value) => ({ value, label: SORT_LABELS[value] }));
+}
+
+export function sortAllowedForCategory(category: ExplorerCategory, sort: ExplorerSort | undefined): boolean {
+  return !sort || sortValuesForCategory(category).includes(sort);
+}
+
+/** Filters with a real effect for the selected category. */
+export function filterKeysForCategory(category: ExplorerCategory): ExplorerFilterKey[] {
+  switch (category) {
+    case "originals":
+      return ["participant", "volume"];
+    case "positive":
+      return ["participant", "session", "sign", "reviewState", "processingState", "video", "landmarks"];
+    case "negative":
+      return [
+        "participant",
+        "session",
+        "sign",
+        "negativeClass",
+        "reviewState",
+        "processingState",
+        "video",
+        "landmarks",
+      ];
+    case "storage":
+      // Storage rows are assets, not samples: a "missing clip/landmark" filter
+      // would describe a sample the row may not belong to. Keep the asset-scoped
+      // filters only until the backend defines storage-level status semantics.
+      return ["participant", "session", "sign", "assetVersion", "volume"];
+    case "exports":
+      return [];
+  }
+}
+
+export function clearedFilterPatch(): ExplorerFilterPatch {
+  return {
+    participant: undefined,
+    session: undefined,
+    sign: undefined,
+    negativeClass: undefined,
+    reviewState: undefined,
+    processingState: undefined,
+    assetVersion: undefined,
+    video: undefined,
+    landmarks: undefined,
+    volume: undefined,
+  };
+}
+
+export function hasActiveFilters(query: ExplorerQuery): boolean {
+  return EXPLORER_FILTER_KEYS.some((key) => {
+    const value = query[key];
+    return value !== undefined && value !== "";
+  });
+}
+
+/** Drops filters the new category cannot honour so a stale filter never empties the view silently. */
+export function clearUnsupportedFilters(query: ExplorerQuery, category: ExplorerCategory): ExplorerQuery {
+  const allowed = new Set<ExplorerFilterKey>(filterKeysForCategory(category));
+  const next: ExplorerQuery = { ...query, category };
+  for (const key of EXPLORER_FILTER_KEYS) {
+    if (!allowed.has(key)) next[key] = undefined;
+  }
+  if (!sortAllowedForCategory(category, next.sort)) next.sort = undefined;
+  return next;
+}
 
 /** Canonical item shape the UI renders; server aliases are folded in by `normalizeExplorerItem`. */
 export interface ExplorerItem {
@@ -85,6 +209,8 @@ export interface ExplorerItem {
   createdAtMs?: number;
   updatedAtMs?: number;
   durationMs?: number;
+  /** Landmark frame count for a landmark artifact. */
+  frames?: number;
   startMs?: number;
   endMs?: number;
   completedAtMs?: number;
@@ -98,9 +224,18 @@ export interface ExplorerItem {
   expectedSignId?: string;
   negativeClass?: string;
   repetitionIndex?: number;
+  /** Sample annotation version (`sm.version`). */
   version?: number;
+  /** Processed-asset version (`clip-vN.mp4`), when the server can derive it. */
+  assetVersion?: number;
+  /** Server verdict for the sample's clip: current, stale or missing. */
+  videoStatus?: ExplorerAssetStatus;
+  /** Server verdict for the sample's landmark file: current, stale or missing. */
+  landmarkStatus?: ExplorerAssetStatus;
   processingState?: string;
   state?: string;
+  volumeId?: string;
+  volumeName?: string;
   sha256?: string;
   mimeType?: string;
   url?: string;
@@ -132,6 +267,9 @@ export type ExplorerColumn =
   | "kind"
   | "session"
   | "duration"
+  | "version"
+  | "video"
+  | "landmarks"
   | "size"
   | "samples"
   | "excluded"
@@ -145,6 +283,9 @@ const COLUMN_ORDER: readonly ExplorerColumn[] = [
   "kind",
   "session",
   "duration",
+  "version",
+  "video",
+  "landmarks",
   "size",
   "samples",
   "excluded",
@@ -210,6 +351,13 @@ function toBoolean(value: unknown): boolean | undefined {
   if (value === 1 || value === "true" || value === "yes") return true;
   if (value === 0 || value === "false" || value === "no") return false;
   return undefined;
+}
+
+function assetStatusFrom(value: unknown): ExplorerAssetStatus | undefined {
+  const raw = text(value)?.toLowerCase();
+  return raw === "current" || raw === "stale" || raw === "present" || raw === "missing"
+    ? raw
+    : undefined;
 }
 
 function basename(path: string | undefined): string | undefined {
@@ -283,6 +431,9 @@ export function normalizeExplorerItem(value: unknown, index = 0): ExplorerItem {
     })();
   if (durationMs !== undefined) item.durationMs = durationMs;
 
+  const frames = firstNumber(raw, ["frames", "frameCount", "frame_count"]);
+  if (frames !== undefined) item.frames = frames;
+
   const participantCode = firstText(raw, [
     "participantCode",
     "participant_code",
@@ -324,6 +475,29 @@ export function normalizeExplorerItem(value: unknown, index = 0): ExplorerItem {
 
   const version = firstNumber(raw, ["version"]);
   if (version !== undefined) item.version = version;
+
+  const assetVersion = firstNumber(raw, [
+    "assetVersion",
+    "asset_version",
+    "mediaVersion",
+    "media_version",
+    "versionNumber",
+    "version_number",
+  ]);
+  if (assetVersion !== undefined) item.assetVersion = assetVersion;
+
+  // Status comes from the server's current-version check; a path pattern is
+  // not proof and is never inferred on the client.
+  const videoStatus = assetStatusFrom(raw["videoStatus"] ?? raw["video_status"]);
+  if (videoStatus) item.videoStatus = videoStatus;
+  const landmarkStatus = assetStatusFrom(raw["landmarkStatus"] ?? raw["landmark_status"]);
+  if (landmarkStatus) item.landmarkStatus = landmarkStatus;
+
+  const volumeId = firstText(raw, ["volumeId", "volume_id"]);
+  if (volumeId) item.volumeId = volumeId;
+
+  const volumeName = firstText(raw, ["volumeName", "volume_name", "volumeLabel", "volume_label"]);
+  if (volumeName) item.volumeName = volumeName;
 
   const processingState = firstText(raw, ["processingState", "processing_state"]);
   if (processingState) item.processingState = processingState;
@@ -408,6 +582,23 @@ export function normalizeExplorerItem(value: unknown, index = 0): ExplorerItem {
   return item;
 }
 
+function normalizeFolderCoverage(value: Record<string, unknown>): ExplorerFolderCoverage | undefined {
+  const source = isRecord(value["coverage"]) ? value["coverage"] : value;
+  const items = firstNumber(source, ["items", "count", "itemCount", "item_count"]);
+  const video = firstNumber(source, ["video", "videoCount", "video_count"]);
+  const landmarks = firstNumber(source, ["landmarks", "landmarkCount", "landmark_count"]);
+  const complete = firstNumber(source, ["complete", "completeCount", "complete_count"]);
+  if (video === undefined && landmarks === undefined && complete === undefined) return undefined;
+  // Coverage is only honest when the server actually checked current versions;
+  // an absent block stays absent instead of becoming 0/0.
+  return {
+    items: items ?? 0,
+    video: video ?? 0,
+    landmarks: landmarks ?? 0,
+    complete: complete ?? 0,
+  };
+}
+
 export function normalizeExplorerFolder(value: unknown, index = 0): ExplorerFolder | null {
   if (typeof value === "string") {
     const name = value.trim();
@@ -418,7 +609,12 @@ export function normalizeExplorerFolder(value: unknown, index = 0): ExplorerFold
     firstText(value, ["key", "id", "name", "path"]) ?? `folder-${index}`;
   const name = firstText(value, ["name", "label", "title", "key"]) ?? key;
   const count = firstNumber(value, ["count", "itemCount", "item_count", "items", "files", "total", "size"]) ?? 0;
-  return { key, name, count };
+  const folder: ExplorerFolder = { key, name, count };
+  const coverage = normalizeFolderCoverage(value);
+  if (coverage) folder.coverage = coverage;
+  const sizeBytes = firstNumber(value, ["sizeBytes", "size_bytes"]);
+  if (sizeBytes !== undefined) folder.sizeBytes = sizeBytes;
+  return folder;
 }
 
 export function normalizeExplorerPage(
@@ -435,6 +631,104 @@ export function normalizeExplorerPage(
   const offset = Math.max(0, toNumber(page?.offset) ?? query.offset ?? 0);
   const total = Math.max(0, toNumber(page?.total) ?? offset + items.length);
   return { folders, items, total, limit, offset };
+}
+
+export interface ExplorerExportSnapshot {
+  exportId: string;
+  name?: string;
+  state?: string;
+  clipCount?: number;
+  excludedCount?: number;
+  /** Total files recorded by the export, independent of the current page. */
+  total?: number;
+  offset: number;
+  limit?: number;
+  hasMore: boolean;
+  /** "verified" only when the manifest matches its registered checksum. */
+  manifestIntegrity?: "verified" | "unverified";
+  manifestNote?: string;
+  manifestSha256?: string;
+  computedManifestSha256?: string;
+  createdAtMs?: number;
+  files: ExplorerItem[];
+}
+
+/**
+ * Normalises the frozen export listing. The snapshot is distinct from the live
+ * inventory: a file marked `present: false` is shown as missing, never as a
+ * browsable asset, and an absent `present` field stays unknown.
+ */
+export function normalizeExplorerExportFiles(
+  payload: unknown,
+  exportId: string,
+): ExplorerExportSnapshot {
+  const raw = isRecord(payload) ? payload : {};
+  const filesRaw = Array.isArray(raw["files"]) ? raw["files"] : [];
+  const files = filesRaw.map((value, index) => {
+    const record = isRecord(value) ? value : {};
+    const item = normalizeExplorerItem(record, index);
+    const filePath = firstText(record, ["path", "relPath", "relpath"]);
+    const sampleId = firstText(record, ["sampleId", "sample_id"]);
+    item.id = filePath ?? sampleId ?? `file-${index}`;
+    item.name = basename(filePath) ?? item.name;
+    const present = toBoolean(record["present"] ?? record["exists"] ?? record["isPresent"]);
+    if (present !== undefined) item.available = present;
+    // The snapshot endpoint streams `url`; the same handler switches to an
+    // attachment with download=1.
+    if (item.url) {
+      item.downloadUrl = `${item.url}${item.url.includes("?") ? "&" : "?"}download=1`;
+    }
+    return item;
+  });
+
+  const offset = Math.max(0, firstNumber(raw, ["offset"]) ?? 0);
+  const total = firstNumber(raw, ["total", "count"]);
+  const declaredMore = toBoolean(raw["hasMore"] ?? raw["has_more"]);
+  const snapshot: ExplorerExportSnapshot = {
+    exportId: firstText(raw, ["exportId", "export_id"]) ?? exportId,
+    offset,
+    hasMore: declaredMore ?? (total !== undefined ? offset + files.length < total : false),
+    files,
+  };
+  const name = firstText(raw, ["name"]);
+  if (name) snapshot.name = name;
+  const state = firstText(raw, ["state", "status"]);
+  if (state) snapshot.state = state;
+  const clipCount = firstNumber(raw, ["clipCount", "clip_count"]);
+  if (clipCount !== undefined) snapshot.clipCount = clipCount;
+  const excludedCount = firstNumber(raw, ["excludedCount", "excluded_count"]);
+  if (excludedCount !== undefined) snapshot.excludedCount = excludedCount;
+  const limit = firstNumber(raw, ["limit"]);
+  if (limit !== undefined) snapshot.limit = limit;
+  if (total !== undefined) snapshot.total = total;
+  const integrity = firstText(raw, ["manifestIntegrity", "manifest_integrity"]);
+  if (integrity === "verified" || integrity === "unverified") snapshot.manifestIntegrity = integrity;
+  const manifestNote = firstText(raw, ["manifestNote", "manifest_note"]);
+  if (manifestNote) snapshot.manifestNote = manifestNote;
+  const manifestSha256 = firstText(raw, ["manifestSha256", "manifest_sha256"]);
+  if (manifestSha256) snapshot.manifestSha256 = manifestSha256;
+  const computedSha = firstText(raw, ["computedManifestSha256", "computed_manifest_sha256"]);
+  if (computedSha) snapshot.computedManifestSha256 = computedSha;
+  const createdAtMs = firstEpochMs(raw, ["createdAtMs", "created_at_ms"]);
+  if (createdAtMs !== undefined) snapshot.createdAtMs = createdAtMs;
+  return snapshot;
+}
+
+/**
+ * Appends a later export page to the loaded snapshot. Returns null when the
+ * page belongs to another export, so a late response can never leak files into
+ * the export the user is now looking at.
+ */
+export function mergeExplorerExportPage(
+  current: ExplorerExportSnapshot,
+  page: ExplorerExportSnapshot,
+): ExplorerExportSnapshot | null {
+  if (current.exportId !== page.exportId) return null;
+  const seen = new Set(current.files.map((file) => file.id));
+  return {
+    ...page,
+    files: [...current.files, ...page.files.filter((file) => !seen.has(file.id))],
+  };
 }
 
 const VIDEO_EXTENSIONS = [".mp4", ".webm", ".mov", ".mkv", ".m4v", ".avi"];
@@ -463,6 +757,9 @@ export function visibleColumns(items: readonly ExplorerItem[]): ExplorerColumn[]
     if (item.kind) kinds.add(item.kind);
     if (item.sessionId) present.add("session");
     if (item.durationMs !== undefined) present.add("duration");
+    if (item.version !== undefined || item.assetVersion !== undefined) present.add("version");
+    if (item.videoStatus) present.add("video");
+    if (item.landmarkStatus) present.add("landmarks");
     if (item.sizeBytes !== undefined) present.add("size");
     if (item.sampleCount !== undefined) present.add("samples");
     if (item.excludedCount !== undefined) present.add("excluded");
@@ -481,6 +778,16 @@ export function explorerQueryKey(query: ExplorerQuery): string {
     query.group,
     query.key ?? "",
     query.q ?? "",
+    query.participant ?? "",
+    query.session ?? "",
+    query.sign ?? "",
+    query.negativeClass ?? "",
+    query.reviewState ?? "",
+    query.processingState ?? "",
+    query.assetVersion ?? "",
+    query.video ?? "",
+    query.landmarks ?? "",
+    query.volume ?? "",
     query.limit ?? "",
     query.offset ?? "",
     query.sort ?? "",
@@ -501,6 +808,20 @@ function isGroup(value: string): value is ExplorerGroup {
 
 function isSort(value: string): value is ExplorerSort {
   return (EXPLORER_SORTS as readonly string[]).includes(value);
+}
+
+function assetVersionFromText(value: string | null): number | undefined {
+  const raw = text(value);
+  if (!raw || !/^[1-9]\d{0,6}$/.test(raw)) return undefined;
+  return Number(raw);
+}
+
+function filterParam(params: URLSearchParams, name: string): string | undefined {
+  return text(params.get(name));
+}
+
+function assetFilterParam(params: URLSearchParams, name: string): ExplorerAssetStatus | undefined {
+  return assetStatusFrom(params.get(name));
 }
 
 export function parseExplorerHash(hash: string): ExplorerQuery {
@@ -524,14 +845,38 @@ export function parseExplorerHash(hash: string): ExplorerQuery {
   const q = text(params.get("q"));
   if (q) query.q = q;
   const sort = params.get("sort");
-  if (sort && isSort(sort)) query.sort = sort;
+  if (sort && isSort(sort) && sortAllowedForCategory(query.category, sort)) query.sort = sort;
+
+  const participant = filterParam(params, "participant");
+  if (participant) query.participant = participant;
+  const session = filterParam(params, "session");
+  if (session) query.session = session;
+  const sign = filterParam(params, "sign");
+  if (sign) query.sign = sign;
+  const negativeClass = filterParam(params, "negativeClass");
+  if (negativeClass) query.negativeClass = negativeClass;
+  const reviewState = filterParam(params, "reviewState");
+  if (reviewState) query.reviewState = reviewState;
+  const processingState = filterParam(params, "processingState");
+  if (processingState) query.processingState = processingState;
+  const assetVersion = assetVersionFromText(params.get("assetVersion"));
+  if (assetVersion !== undefined) query.assetVersion = assetVersion;
+  const video = assetFilterParam(params, "video");
+  if (video) query.video = video;
+  const landmarks = assetFilterParam(params, "landmarks");
+  if (landmarks) query.landmarks = landmarks;
+  const volume = filterParam(params, "volume");
+  if (volume) query.volume = volume;
 
   const limit = toNumber(params.get("limit"));
   if (limit !== undefined) query.limit = Math.min(200, Math.max(1, Math.round(limit)));
   const offset = toNumber(params.get("offset"));
   if (offset !== undefined) query.offset = Math.max(0, Math.round(offset));
 
-  return query;
+  // A deep link may carry a filter the category cannot act on. Dropping it here
+  // is honest: the UI never silently applies a hidden filter the user cannot see
+  // or clear individually.
+  return clearUnsupportedFilters(query, query.category);
 }
 
 export function explorerHash(query: ExplorerQuery): string {
@@ -540,6 +885,16 @@ export function explorerHash(query: ExplorerQuery): string {
   params.set("group", query.group);
   if (query.key) params.set("key", query.key);
   if (query.q) params.set("q", query.q);
+  if (query.participant) params.set("participant", query.participant);
+  if (query.session) params.set("session", query.session);
+  if (query.sign) params.set("sign", query.sign);
+  if (query.negativeClass) params.set("negativeClass", query.negativeClass);
+  if (query.reviewState) params.set("reviewState", query.reviewState);
+  if (query.processingState) params.set("processingState", query.processingState);
+  if (query.assetVersion !== undefined) params.set("assetVersion", String(query.assetVersion));
+  if (query.video) params.set("video", query.video);
+  if (query.landmarks) params.set("landmarks", query.landmarks);
+  if (query.volume) params.set("volume", query.volume);
   if (query.sort) params.set("sort", query.sort);
   if (query.limit !== undefined && query.limit !== DEFAULT_EXPLORER_QUERY.limit) {
     params.set("limit", String(query.limit));

@@ -408,6 +408,7 @@ export interface ManifestClip {
   effectiveLabelEn?: string;
   annotationVersion?: number;
   landmarkPath?: string;
+  landmarkSha256?: string;
   landmarkFrames?: number;
   processingState?: string;
 }

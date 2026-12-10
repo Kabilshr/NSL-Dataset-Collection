@@ -1,5 +1,23 @@
 # Project state
 
+## Dataset Explorer refinement (automated; acceptance pending)
+- Added manifest-backed export files and source-midpoint thumbnails, SQL
+  inventory filters and sorts, registration coverage, and a sample/kind index.
+  Thumbnail files are derived identifiable imagery cached on the source volume;
+  cache retention and accounting still require a policy.
+- Synthetic Chromium exercised filtering, thumbnails, streaming and export
+  preview; this preceded the final retry and safety changes. `bun run test`
+  passed (121 web tests, Go, vet, contracts and typecheck); build passed.
+- Export validation now checks manifest containment and independently hashes
+  landmark files. Older combined exports lacking a landmark checksum are
+  reported invalid rather than presumed verified.
+- Synthetic metadata benchmark (42,000 samples, 70,700 assets, loopback):
+  positive/sign p50 746 ms; participant-filtered 46 ms; storage/sign 1,235 ms;
+  peak server RSS 38.6 MiB. This excludes media I/O and recording workloads.
+- Availability and coverage describe metadata registration, not validated
+  readable files; historical unregistered files, target configuration and full
+  storage accounting remain unfinished. Manual and physical checks remain pending.
+
 ## Dataset Explorer (automated integration; acceptance pending)
 - Read-only metadata-backed inventory and registered-asset streaming; no files
   moved and no clip-generation jobs created by browsing. Sample-scoped asset

@@ -234,6 +234,7 @@ type exportBrowserPreview struct {
 	FileBytes      int64             `json:"fileBytes"`
 	SampleID       string            `json:"sampleId"`
 	ManifestFrames int               `json:"manifestFrames"`
+	Integrity      string            `json:"manifestIntegrity"`
 }
 
 func (h *exportBrowser) decodePreview(query string) exportBrowserPreview {
@@ -311,6 +312,9 @@ func TestExplorerExportFilesList(t *testing.T) {
 	if clip.LabelNe != "नमस्ते" || clip.StartMs != 0 || clip.EndMs != 1200 || clip.SHA256 != "clipsha" {
 		t.Fatalf("clip labels/interval: %+v", clip)
 	}
+	if clip.Frames != 0 {
+		t.Fatalf("clip must not carry the landmark frame count: %+v", clip)
+	}
 	if !strings.Contains(clip.URL, "/file?path="+exportBrowserPath(exportBrowserClipPath)) {
 		t.Fatalf("clip url: %q", clip.URL)
 	}
@@ -325,6 +329,9 @@ func TestExplorerExportFilesList(t *testing.T) {
 	land := list.Files[landIdx]
 	if land.Kind != "landmarks" || !land.Present || land.Frames != 4 {
 		t.Fatalf("landmark entry: %+v", land)
+	}
+	if land.SHA256 != "" {
+		t.Fatalf("landmark must not carry the clip checksum: %+v", land)
 	}
 	if land.Bytes != int64(len(exportBrowserLandsBody)) {
 		t.Fatalf("landmark bytes=%d", land.Bytes)
@@ -431,6 +438,9 @@ func TestExplorerExportPreview(t *testing.T) {
 	}
 	if preview.SampleID != "smp_browse1" || preview.ManifestFrames != 4 {
 		t.Fatalf("preview manifest metadata: %+v", preview)
+	}
+	if preview.Integrity != "verified" {
+		t.Fatalf("preview integrity: %+v", preview)
 	}
 	if preview.FileBytes != int64(len(exportBrowserLandsBody)) {
 		t.Fatalf("preview file bytes %d", preview.FileBytes)
@@ -599,6 +609,160 @@ func TestExplorerExportManifestIntegrity(t *testing.T) {
 	h.refreshManifestSHA()
 	if list := h.decodeList(base + "/files"); list.Integrity != "verified" || list.ManifestNote != "" {
 		t.Fatalf("restored listing: %+v", list)
+	}
+}
+
+func TestExplorerExportRejectsSymlinkedDirectory(t *testing.T) {
+	h := newExportBrowser(t, "succeeded", true)
+	base := "/api/v1/explorer/exports/" + exportBrowserID
+
+	// An export directory replaced by a symlink to an unrelated directory must
+	// not become a browse root, even when the manifest inside it is internally
+	// consistent and its checksum is registered.
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outside, "clips"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "clips", "leak.mp4"), []byte("LEAKED-BYTES"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	leakManifest := map[string]any{
+		"datasetId":     exportBrowserID,
+		"formatVersion": "manifest-v2",
+		"clips": []map[string]any{{
+			"sampleId": "smp_leak", "participantCode": "SYN01", "signId": "S1",
+			"repetitionIndex": 1, "startMs": 0, "endMs": 1000,
+			"relpath": "clips/leak.mp4", "sha256": "leaksha",
+		}},
+	}
+	raw, err := json.MarshalIndent(leakManifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(outside, "manifest.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkRel := "exports/linked-out"
+	if err := os.Symlink(outside, filepath.Join(h.root, filepath.FromSlash(linkRel))); err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(raw)
+	if _, err := h.st.DB().Exec(`UPDATE exports SET relpath=?, manifest_sha256=? WHERE id=?`,
+		linkRel, hex.EncodeToString(sum[:]), exportBrowserID); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, suffix := range []string{
+		"/files",
+		"/file?path=clips%2Fleak.mp4",
+		"/file?path=manifest.json",
+		"/preview?path=clips%2Fleak.mp4",
+	} {
+		status, body := h.body(base + suffix)
+		if status != http.StatusConflict {
+			t.Fatalf("%s: status %d body %s", suffix, status, body)
+		}
+		if strings.Contains(body, "LEAKED") {
+			t.Fatalf("%s: leaked bytes from outside the volume", suffix)
+		}
+	}
+}
+
+func TestExplorerExportNeverServesActiveContentInline(t *testing.T) {
+	h := newExportBrowser(t, "succeeded", true)
+	base := "/api/v1/explorer/exports/" + exportBrowserID
+
+	active := map[string]string{
+		"clips/notes.html": "<html><script>globalThis.__pwned=1</script></html>",
+		"clips/icon.svg":   "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>globalThis.__pwned=1</script></svg>",
+		"clips/page.xhtml": "<html xmlns=\"http://www.w3.org/1999/xhtml\"><script>1</script></html>",
+		"clips/blob.bin":   "OPAQUE",
+	}
+	for rel, body := range active {
+		full := filepath.Join(h.dir, filepath.FromSlash(rel))
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clips := make([]map[string]any, 0, len(active))
+	for rel := range active {
+		clips = append(clips, map[string]any{
+			"sampleId": "smp_" + filepath.Base(rel), "participantCode": "SYN01", "signId": "S1",
+			"repetitionIndex": 1, "startMs": 0, "endMs": 1000, "relpath": rel, "sha256": "s",
+		})
+	}
+	clips = append(clips,
+		map[string]any{
+			"sampleId": "smp_browse1", "participantCode": "NSL01", "signId": "S1",
+			"repetitionIndex": 1, "startMs": 0, "endMs": 1200,
+			"relpath": exportBrowserClipPath, "sha256": "clipsha",
+			"landmarkPath": exportBrowserLandPath, "landmarkFrames": 4,
+		},
+	)
+	manifest := map[string]any{
+		"datasetId":     exportBrowserID,
+		"formatVersion": "manifest-v2",
+		"clips":         clips,
+	}
+	raw, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(h.dir, "manifest.json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// An unverified (legacy) registration is the weakest case: it must still
+	// never let a manifest name turn into same-origin active content.
+	h.setManifestSHA("")
+
+	list := h.decodeList(base + "/files")
+	if list.Integrity != "unverified" || list.Total < len(active) {
+		t.Fatalf("unverified listing: %+v", list)
+	}
+	for rel := range active {
+		resp := h.get(base+"/file?path="+exportBrowserPath(rel), nil)
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", rel, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != "application/octet-stream" {
+			t.Fatalf("%s: active content type %q", rel, ct)
+		}
+		cd := resp.Header.Get("Content-Disposition")
+		if !strings.Contains(cd, "attachment") {
+			t.Fatalf("%s: not forced to download: %q", rel, cd)
+		}
+		if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+			t.Fatalf("%s: sandbox CSP missing: %q", rel, csp)
+		}
+		if resp.Header.Get("X-Content-Type-Options") != "nosniff" {
+			t.Fatalf("%s: nosniff missing", rel)
+		}
+		if rel == "clips/page.xhtml" && !strings.Contains(string(body), "<html") {
+			t.Fatalf("bytes should still be downloadable: %q", body)
+		}
+	}
+
+	// The known-safe types stay inline; the sandbox header is still present.
+	for rel, want := range map[string]string{
+		"README.txt":          "text/plain; charset=utf-8",
+		exportBrowserClipPath: "video/mp4",
+		exportBrowserLandPath: "application/x-ndjson",
+		"manifest.json":       "application/json",
+		"checksums.sha256":    "text/plain; charset=utf-8",
+	} {
+		resp := h.get(base+"/file?path="+exportBrowserPath(rel), nil)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status %d", rel, resp.StatusCode)
+		}
+		if ct := resp.Header.Get("Content-Type"); ct != want {
+			t.Fatalf("%s: content type %q want %q", rel, ct, want)
+		}
+		if cd := resp.Header.Get("Content-Disposition"); cd != "" {
+			t.Fatalf("%s: safe type should be inline, got %q", rel, cd)
+		}
 	}
 }
 

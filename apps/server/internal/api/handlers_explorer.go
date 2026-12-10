@@ -7,6 +7,7 @@ import (
 	"errors"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -45,14 +46,33 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request) {
 		offset = n
 	}
 	limit := parseLimit(r, 50, 200)
+	assetVersion := 0
+	if raw := query.Get("assetVersion"); raw != "" {
+		var err error
+		assetVersion, err = strconv.Atoi(raw)
+		if err != nil || assetVersion < 1 || assetVersion > 9999999 {
+			writeError(w, http.StatusBadRequest, "bad_request", "assetVersion must be a positive integer", nil)
+			return
+		}
+	}
 	folders, items, total, err := s.App.Store.Explorer(ctx, store.ExplorerQuery{
-		Category: category,
-		Group:    group,
-		Key:      query.Get("key"),
-		Search:   query.Get("q"),
-		Sort:     query.Get("sort"),
-		Limit:    limit,
-		Offset:   offset,
+		Category:        category,
+		Group:           group,
+		Key:             query.Get("key"),
+		Search:          query.Get("q"),
+		Sort:            query.Get("sort"),
+		Limit:           limit,
+		Offset:          offset,
+		Participant:     query.Get("participant"),
+		Session:         query.Get("session"),
+		Sign:            query.Get("sign"),
+		NegativeClass:   query.Get("negativeClass"),
+		ReviewState:     query.Get("reviewState"),
+		ProcessingState: query.Get("processingState"),
+		AssetVersion:    assetVersion,
+		Video:           query.Get("video"),
+		Landmarks:       query.Get("landmarks"),
+		Volume:          query.Get("volume"),
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrExplorerQuery) {
@@ -61,6 +81,14 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request) {
 		}
 		writeError(w, http.StatusInternalServerError, "internal", "Unable to load the inventory", nil)
 		return
+	}
+	for i := range items {
+		item := &items[i]
+		if (category == "positive" || category == "negative") && item.SampleID != "" {
+			item.ThumbnailURL = "/api/v1/explorer/samples/" + url.PathEscape(item.SampleID) + "/thumbnail"
+		} else if category == "originals" && item.SessionID != "" {
+			item.ThumbnailURL = "/api/v1/explorer/sessions/" + url.PathEscape(item.SessionID) + "/thumbnail"
+		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"folders": folders,

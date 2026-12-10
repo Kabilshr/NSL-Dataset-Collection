@@ -131,9 +131,14 @@ func (s *Server) handleExplorerExportFiles(w http.ResponseWriter, r *http.Reques
 			item["repetitionIndex"] = c.RepetitionIndex
 			item["startMs"] = c.StartMs
 			item["endMs"] = c.EndMs
-			item["sha256"] = c.SHA256
-			item["frames"] = c.LandmarkFrames
+			// The manifest stores one checksum (the video) and one frame count
+			// (the landmark artifact). Publishing either on the other kind
+			// would misrepresent the file being browsed.
+			if entry.Kind == "clip" {
+				item["sha256"] = c.SHA256
+			}
 			if entry.Kind == "landmarks" {
+				item["frames"] = c.LandmarkFrames
 				item["previewUrl"] = ex.previewURL(entry.Path)
 			}
 		}
@@ -177,11 +182,16 @@ func (s *Server) handleExplorerExportFile(w http.ResponseWriter, r *http.Request
 		writeError(w, http.StatusNotFound, "not_found", "registered export file is missing", nil)
 		return
 	}
-	w.Header().Set("Content-Type", explorerExportMime(entry.Path))
+	contentType, inline := explorerExportMime(entry.Path)
+	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Defense in depth for anything a browser could treat as a document: the
+	// sandbox also neutralises script in HTML/SVG if a future allowlist entry
+	// were ever rendered inline.
+	w.Header().Set("Content-Security-Policy", "sandbox; default-src 'none'")
 	ex.setIntegrityHeaders(w)
-	if r.URL.Query().Get("download") == "1" {
+	if !inline || r.URL.Query().Get("download") == "1" {
 		if disp := mime.FormatMediaType("attachment", map[string]string{"filename": filepath.Base(full)}); disp != "" {
 			w.Header().Set("Content-Disposition", disp)
 		}
@@ -236,16 +246,17 @@ func (s *Server) handleExplorerExportPreview(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	out := map[string]any{
-		"exportId":     ex.Export.ID,
-		"path":         entry.Path,
-		"kind":         entry.Kind,
-		"offset":       offset,
-		"limit":        limit,
-		"frames":       frames,
-		"invalidLines": invalid,
-		"truncated":    truncated,
-		"fileBytes":    info.Size(),
-		"note":         note,
+		"exportId":          ex.Export.ID,
+		"path":              entry.Path,
+		"kind":              entry.Kind,
+		"offset":            offset,
+		"limit":             limit,
+		"frames":            frames,
+		"invalidLines":      invalid,
+		"truncated":         truncated,
+		"fileBytes":         info.Size(),
+		"note":              note,
+		"manifestIntegrity": ex.Integrity,
 	}
 	if c := entry.Clip; c != nil {
 		out["sampleId"] = c.SampleID
@@ -287,11 +298,31 @@ func (s *Server) openExplorerExport(w http.ResponseWriter, r *http.Request) (*ex
 		writeError(w, http.StatusConflict, "state_invalid", "export location is invalid", nil)
 		return nil, false
 	}
-	info, err := os.Stat(dir)
+	// The registration is trusted for the relative path, but the directory on
+	// disk can be replaced by a symlink. Resolve it and require the real
+	// directory to stay inside the volume root before any manifest entry is
+	// honoured; otherwise registeredFile's containment check would validate
+	// files against the link target instead of the volume.
+	realRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		writeError(w, http.StatusConflict, "state_invalid", "export volume is unavailable", nil)
+		return nil, false
+	}
+	realDir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		writeError(w, http.StatusConflict, "state_invalid", "export directory is missing", nil)
+		return nil, false
+	}
+	if realDir != realRoot && !strings.HasPrefix(realDir, realRoot+string(os.PathSeparator)) {
+		writeError(w, http.StatusConflict, "state_invalid", "export directory is outside the registered volume", nil)
+		return nil, false
+	}
+	info, err := os.Stat(realDir)
 	if err != nil || !info.IsDir() {
 		writeError(w, http.StatusConflict, "state_invalid", "export directory is missing", nil)
 		return nil, false
 	}
+	dir = realDir
 	manifest, manifestSHA, err := readExplorerExportManifest(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -457,27 +488,27 @@ func readExplorerExportManifest(dir string) (store.Manifest, string, error) {
 	return m, hex.EncodeToString(sum[:]), nil
 }
 
-// explorerExportMime pins the content type for the formats an export can
-// contain, falling back to the platform table and then to bytes.
-func explorerExportMime(rel string) string {
+// explorerExportMime pins exactly the types an export may render inline. The
+// platform MIME table is deliberately NOT consulted: a manifest entry (or an
+// unverified export) naming notes.html, icon.svg or payload.xhtml must not be
+// served as active same-origin content. Everything not on this list is served
+// as opaque bytes and forced to download.
+func explorerExportMime(rel string) (contentType string, inline bool) {
 	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".mp4":
-		return "video/mp4"
+		return "video/mp4", true
 	case ".webm":
-		return "video/webm"
+		return "video/webm", true
 	case ".jsonl":
-		return "application/x-ndjson"
+		return "application/x-ndjson", true
 	case ".json":
-		return "application/json"
+		return "application/json", true
 	case ".csv":
-		return "text/csv; charset=utf-8"
-	case ".xlsx":
-		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+		return "text/csv; charset=utf-8", true
 	case ".txt", ".sha256":
-		return "text/plain; charset=utf-8"
+		return "text/plain; charset=utf-8", true
+	case ".xlsx":
+		return "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", false
 	}
-	if t := mime.TypeByExtension(filepath.Ext(rel)); t != "" {
-		return t
-	}
-	return "application/octet-stream"
+	return "application/octet-stream", false
 }

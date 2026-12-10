@@ -322,6 +322,7 @@ type ManifestClip struct {
 	AnnotationVersion int    `json:"annotationVersion,omitempty"`
 	LandmarkPath      string `json:"landmarkPath,omitempty"`
 	LandmarkFrames    int    `json:"landmarkFrames,omitempty"`
+	LandmarkSHA256    string `json:"landmarkSha256,omitempty"`
 	ProcessingState   string `json:"processingState,omitempty"`
 	ParticipantCode   string `json:"participantCode"`
 	SignID            string `json:"signId"`

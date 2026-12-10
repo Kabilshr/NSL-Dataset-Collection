@@ -59,6 +59,7 @@ type ExplorerItem struct {
 	URL             string `json:"url,omitempty"`
 	DownloadURL     string `json:"downloadUrl,omitempty"`
 	PreviewURL      string `json:"previewUrl,omitempty"`
+	ThumbnailURL    string `json:"thumbnailUrl,omitempty"`
 	Available       *bool  `json:"available,omitempty"`
 	Note            string `json:"note,omitempty"`
 	ManifestURL     string `json:"manifestUrl,omitempty"`
@@ -68,6 +69,26 @@ type ExplorerItem struct {
 	StartMs         *int64 `json:"startMs,omitempty"`
 	EndMs           *int64 `json:"endMs,omitempty"`
 	CompletedAtMs   *int64 `json:"completedAtMs,omitempty"`
+
+	// Additive asset-version status. Values are current, stale or missing;
+	// stale means an artifact is registered for an older annotation version.
+	// Only sample-derived rows populate these fields.
+	VideoStatus    string `json:"videoStatus,omitempty"`
+	LandmarkStatus string `json:"landmarkStatus,omitempty"`
+
+	// AssetVersion is the -vN version carried by the selected artifact file. It
+	// is display metadata and does not prove the file is readable.
+	AssetVersion int `json:"assetVersion,omitempty"`
+}
+
+// ExplorerCoverage reports current-version asset coverage for a folder's member
+// samples. A member is counted as video/landmark covered only when a clip or
+// landmark file registered for that sample's current version exists.
+type ExplorerCoverage struct {
+	Items     int `json:"items"`
+	Video     int `json:"video"`
+	Landmarks int `json:"landmarks"`
+	Complete  int `json:"complete"`
 }
 
 // ExplorerFolder is one navigation group. Counts are membership counts: an item
@@ -76,9 +97,19 @@ type ExplorerFolder struct {
 	Key   string `json:"key"`
 	Name  string `json:"name"`
 	Count int    `json:"count"`
+
+	// Coverage is populated for sample categories only (positive/negative).
+	Coverage *ExplorerCoverage `json:"coverage,omitempty"`
+	// SizeBytes sums registered asset bytes for originals/storage folders where
+	// membership is one row per item. Sign folders omit it because a
+	// session-wide artifact can appear under several signs.
+	SizeBytes int64 `json:"sizeBytes,omitempty"`
 }
 
-// ExplorerQuery is a validated, read-only inventory request.
+// ExplorerQuery is a validated, read-only inventory request. Additive filters
+// are empty/zero when unset. AssetVersion is the sample annotation version
+// (0 means any); Video/Landmarks are "", "any", "present", "missing", "current"
+// or "stale" (the UI's boolean form is accepted too).
 type ExplorerQuery struct {
 	Category string
 	Group    string
@@ -87,6 +118,17 @@ type ExplorerQuery struct {
 	Sort     string
 	Limit    int
 	Offset   int
+
+	Participant     string
+	Session         string
+	Sign            string
+	NegativeClass   string
+	ReviewState     string
+	ProcessingState string
+	AssetVersion    int
+	Video           string
+	Landmarks       string
+	Volume          string
 }
 
 func ValidExplorerCategory(c string) bool { return explorerCategories[c] }
@@ -107,21 +149,57 @@ func likeArgs(pattern string, n int) []any {
 	return out
 }
 
-func explorerOrder(sort, created, name, size, id string) string {
-	dir := "DESC"
+// explorerSortCols names the expressions available to each category. Empty
+// expressions fall back to the registration time so an inapplicable sort can
+// never produce invalid SQL.
+type explorerSortCols struct {
+	created     string
+	name        string
+	size        string
+	duration    string
+	participant string
+	repetition  string
+	id          string
+}
+
+func explorerOrder(sort string, c explorerSortCols) string {
+	fallbackCreated := func(expr string) string {
+		if expr == "" {
+			return c.created
+		}
+		return expr
+	}
 	switch sort {
 	case "created":
-		return created + " ASC, " + id + " ASC"
+		return c.created + " ASC, " + c.id + " ASC"
 	case "name":
-		return "LOWER(" + name + ") ASC, " + id + " ASC"
+		return "LOWER(" + c.name + ") ASC, " + c.id + " ASC"
 	case "name_desc":
-		return "LOWER(" + name + ") DESC, " + id + " ASC"
+		return "LOWER(" + c.name + ") DESC, " + c.id + " ASC"
 	case "size":
-		return size + " ASC, " + id + " ASC"
+		return fallbackCreated(c.size) + " ASC, " + c.id + " ASC"
 	case "size_desc":
-		return size + " DESC, " + id + " ASC"
+		return fallbackCreated(c.size) + " DESC, " + c.id + " ASC"
+	case "duration":
+		return fallbackCreated(c.duration) + " ASC, " + c.id + " ASC"
+	case "duration_desc":
+		return fallbackCreated(c.duration) + " DESC, " + c.id + " ASC"
+	case "participant":
+		if c.participant == "" {
+			return c.created + " ASC, " + c.id + " ASC"
+		}
+		return "LOWER(" + c.participant + ") ASC, " + c.id + " ASC"
+	case "participant_desc":
+		if c.participant == "" {
+			return c.created + " DESC, " + c.id + " ASC"
+		}
+		return "LOWER(" + c.participant + ") DESC, " + c.id + " ASC"
+	case "repetition":
+		return fallbackCreated(c.repetition) + " ASC, " + c.id + " ASC"
+	case "repetition_desc":
+		return fallbackCreated(c.repetition) + " DESC, " + c.id + " ASC"
 	default:
-		return created + " " + dir + ", " + id + " ASC"
+		return c.created + " DESC, " + c.id + " ASC"
 	}
 }
 
@@ -133,6 +211,9 @@ func (s *Store) Explorer(ctx context.Context, in ExplorerQuery) ([]ExplorerFolde
 		return nil, nil, 0, fmt.Errorf("%w: unknown group %q", ErrExplorerQuery, in.Group)
 	}
 	q := in
+	if err := normalizeExplorerFilters(&q); err != nil {
+		return nil, nil, 0, err
+	}
 	if q.Limit <= 0 {
 		q.Limit = 50
 	}
@@ -174,6 +255,34 @@ func scanExplorerFolders(rows *sql.Rows) ([]ExplorerFolder, error) {
 	return out, rows.Err()
 }
 
+// scanExplorerFoldersCovered reads folders plus current-version asset coverage.
+func scanExplorerFoldersCovered(rows *sql.Rows) ([]ExplorerFolder, error) {
+	out := []ExplorerFolder{}
+	for rows.Next() {
+		var f ExplorerFolder
+		var video, landmarks, complete int
+		if err := rows.Scan(&f.Key, &f.Name, &f.Count, &video, &landmarks, &complete); err != nil {
+			return nil, err
+		}
+		f.Coverage = &ExplorerCoverage{Items: f.Count, Video: video, Landmarks: landmarks, Complete: complete}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
+// scanExplorerFoldersSized reads folders plus a summed registered byte size.
+func scanExplorerFoldersSized(rows *sql.Rows) ([]ExplorerFolder, error) {
+	out := []ExplorerFolder{}
+	for rows.Next() {
+		var f ExplorerFolder
+		if err := rows.Scan(&f.Key, &f.Name, &f.Count, &f.SizeBytes); err != nil {
+			return nil, err
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 // --- samples (positive / negative) -----------------------------------------
 
 const (
@@ -205,6 +314,24 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		LEFT JOIN session_labels sl ON sl.session_id=sm.session_id AND sl.ordinal=sm.label_ordinal`
 	where := []string{"sm.label_ordinal " + map[bool]string{true: "= 0", false: "> 0"}[negative]}
 	args := []any{}
+	if q.Participant != "" {
+		c, a := participantCond("p", q.Participant)
+		where = append(where, c)
+		args = append(args, a...)
+	}
+	if q.Session != "" {
+		where = append(where, "sm.session_id = ?")
+		args = append(args, q.Session)
+	}
+	if q.Volume != "" {
+		where = append(where, "s.volume_id = ?")
+		args = append(args, q.Volume)
+	}
+	// Filters are applied here, before COUNT and LIMIT/OFFSET, so total, pages
+	// and folders describe the same filtered inventory.
+	fc, fa := sampleFilterConds(q.filters(), "sm", "sl", true)
+	where = append(where, fc...)
+	args = append(args, fa...)
 	if q.Search != "" {
 		pat := likePattern(q.Search)
 		where = append(where, `(LOWER(p.code) LIKE ? ESCAPE '\' OR LOWER(COALESCE(sl.sign_id,'')) LIKE ? ESCAPE '\' OR
@@ -227,13 +354,23 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 	default: // sign
 		groupKey, groupName = sampleSignExpr, sampleFolderNameExpr
 	}
-	folderQ := `SELECT ` + groupKey + ` AS k, MIN(` + groupName + `) AS n, COUNT(*) AS c` + from +
-		` WHERE ` + baseWhere + ` GROUP BY k ORDER BY LOWER(n) ASC, k ASC`
+	// Coverage counts current-version artifacts only (a clip/landmark from an
+	// older annotation version is stale, not covered). It follows the unfiltered
+	// key semantics: folders stay stable while an item page is selected.
+	members := `SELECT ` + groupKey + ` AS k, ` + groupName + ` AS n,
+		CASE WHEN ` + sampleClipCurrentExpr("sm") + ` THEN 1 ELSE 0 END AS hv,
+		CASE WHEN ` + sampleLandmarkCurrentExpr("sm") + ` THEN 1 ELSE 0 END AS hl` + from + ` WHERE ` + baseWhere
+	folderQ := `WITH members AS (` + members + `)
+		SELECT k, MIN(n) AS n, COUNT(*) AS c,
+			COALESCE(SUM(hv),0) AS video,
+			COALESCE(SUM(hl),0) AS landmarks,
+			COALESCE(SUM(hv*hl),0) AS complete
+		FROM members GROUP BY k ORDER BY LOWER(n) ASC, k ASC`
 	rows, err := s.db.QueryContext(ctx, folderQ, args...)
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	folders, err := scanExplorerFolders(rows)
+	folders, err := scanExplorerFoldersCovered(rows)
 	rows.Close()
 	if err != nil {
 		return nil, nil, 0, err
@@ -269,13 +406,26 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		sm.repetition_index, sm.state, sm.start_ms, sm.end_ms, sm.version, sm.processing_state,
 		sm.created_at_ms, sm.updated_at_ms,
 		(SELECT id FROM media_assets WHERE sample_id=sm.id AND kind='clip'
-			AND relpath LIKE '%-v'||sm.version||'.mp4' ORDER BY created_at_ms DESC LIMIT 1),
+			AND relpath LIKE '%-v'||sm.version||'.mp4' ORDER BY created_at_ms DESC, id DESC LIMIT 1),
 		(SELECT bytes FROM media_assets WHERE sample_id=sm.id AND kind='clip'
-			AND relpath LIKE '%-v'||sm.version||'.mp4' ORDER BY created_at_ms DESC LIMIT 1),
+			AND relpath LIKE '%-v'||sm.version||'.mp4' ORDER BY created_at_ms DESC, id DESC LIMIT 1),
 		(SELECT id FROM media_assets WHERE sample_id=sm.id AND kind='landmarks'
-			AND relpath LIKE '%-v'||sm.version||'.jsonl' ORDER BY created_at_ms DESC LIMIT 1)`
-	order := explorerOrder(q.Sort, "sm.created_at_ms", sampleLabelExpr,
-		"(COALESCE(sm.end_ms,0)-COALESCE(sm.start_ms,0))", "sm.id")
+			AND relpath LIKE '%-v'||sm.version||'.jsonl' ORDER BY created_at_ms DESC, id DESC LIMIT 1),
+		` + sampleClipCurrentExpr("sm") + `,
+		` + sampleClipAnyExpr("sm") + `,
+		` + sampleLandmarkCurrentExpr("sm") + `,
+		` + sampleLandmarkAnyExpr("sm") + `,
+		(SELECT relpath FROM media_assets WHERE sample_id=sm.id AND kind='clip'
+			AND relpath LIKE '%-v'||sm.version||'.mp4' ORDER BY created_at_ms DESC, id DESC LIMIT 1),
+		(SELECT relpath FROM media_assets WHERE sample_id=sm.id AND kind='clip'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1),
+		(SELECT relpath FROM media_assets WHERE sample_id=sm.id AND kind='landmarks'
+			ORDER BY created_at_ms DESC, id DESC LIMIT 1)`
+	durationExpr := "(COALESCE(sm.end_ms,0)-COALESCE(sm.start_ms,0))"
+	order := explorerOrder(q.Sort, explorerSortCols{
+		created: "sm.created_at_ms", name: sampleLabelExpr, size: durationExpr, duration: durationExpr,
+		participant: "p.code", repetition: "sm.repetition_index", id: "sm.id",
+	})
 	itemQ := itemSelect + from + ` WHERE ` + itemWhere + ` ORDER BY ` + order + ` LIMIT ? OFFSET ?`
 	itemArgs = append(itemArgs, q.Limit, q.Offset)
 	rows, err = s.db.QueryContext(ctx, itemQ, itemArgs...)
@@ -289,11 +439,15 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		var clipID, landID sql.NullString
 		var clipBytes sql.NullInt64
 		var expectedSign string
+		var clipCurrent, clipAny, landCurrent, landAny int
+		var clipRel, landRel, currentClipRel sql.NullString
 		if err := rows.Scan(&it.ID, &it.SessionID, &it.ParticipantCode,
 			&expectedSign,
 			&it.SignID, &it.LabelNe, &it.LabelEn, &it.NegativeClass,
 			&it.RepetitionIndex, &it.State, &start, &end, &it.Version, &it.ProcessingState,
-			&it.CreatedAtMs, &updated, &clipID, &clipBytes, &landID); err != nil {
+			&it.CreatedAtMs, &updated, &clipID, &clipBytes, &landID,
+			&clipCurrent, &clipAny, &landCurrent, &landAny,
+			&currentClipRel, &clipRel, &landRel); err != nil {
 			rows.Close()
 			return nil, nil, 0, err
 		}
@@ -317,9 +471,17 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		if it.RepetitionIndex > 0 {
 			it.Name = fmt.Sprintf("%s · r%d", it.Name, it.RepetitionIndex)
 		}
-		available := false
+		it.VideoStatus = assetStatus(clipCurrent != 0, clipAny != 0)
+		it.LandmarkStatus = assetStatus(landCurrent != 0, landAny != 0)
+		if currentClipRel.Valid {
+			it.AssetVersion = assetVersionFromRel(currentClipRel.String)
+		} else if clipRel.Valid {
+			it.AssetVersion = assetVersionFromRel(clipRel.String)
+		}
+		if it.AssetVersion == 0 && landRel.Valid {
+			it.AssetVersion = assetVersionFromRel(landRel.String)
+		}
 		if clipID.Valid && clipID.String != "" {
-			available = true
 			it.MediaAssetID = clipID.String
 			it.URL = "/api/v1/explorer/assets/" + clipID.String + "/media"
 			it.DownloadURL = it.URL + "?download=1"
@@ -330,9 +492,13 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 			}
 		} else {
 			it.Available = boolPtr(false)
-			it.Note = "no current processed clip"
+			switch it.VideoStatus {
+			case "stale":
+				it.Note = "clip is registered for an older version"
+			default:
+				it.Note = "no current processed clip"
+			}
 		}
-		_ = available
 		if landID.Valid && landID.String != "" {
 			it.LandmarkAssetID = landID.String
 			it.PreviewURL = "/api/v1/explorer/assets/" + landID.String + "/preview"
@@ -351,6 +517,31 @@ func (s *Store) explorerOriginals(ctx context.Context, q ExplorerQuery) ([]Explo
 		JOIN participants p ON p.id=s.participant_id`
 	where := []string{"ma.kind='source'"}
 	args := []any{}
+	if q.Participant != "" {
+		c, a := participantCond("p", q.Participant)
+		where = append(where, c)
+		args = append(args, a...)
+	}
+	if q.Session != "" {
+		where = append(where, "s.id = ?")
+		args = append(args, q.Session)
+	}
+	if q.Volume != "" {
+		where = append(where, "s.volume_id = ?")
+		args = append(args, q.Volume)
+	}
+	// Originals are session-level; a sign filter follows the recorded labels so
+	// it agrees with sign folders even when no sample exists for the label.
+	if q.Sign != "" {
+		where = append(where, `EXISTS (SELECT 1 FROM session_labels slf WHERE slf.session_id=s.id
+			AND COALESCE(NULLIF(slf.sign_id,''),'unlabeled') = ?)`)
+		args = append(args, q.Sign)
+	}
+	// Other sample filters require at least one matching sample in the session.
+	if c, a := sessionSampleExistsCond(q.filters(), "s.id", false); c != "" {
+		where = append(where, c)
+		args = append(args, a...)
+	}
 	if q.Search != "" {
 		pat := likePattern(q.Search)
 		where = append(where, `(LOWER(p.code) LIKE ? ESCAPE '\' OR LOWER(ma.relpath) LIKE ? ESCAPE '\' OR
@@ -360,15 +551,16 @@ func (s *Store) explorerOriginals(ctx context.Context, q ExplorerQuery) ([]Explo
 	baseWhere := strings.Join(where, " AND ")
 
 	var folderQ string
-	switch q.Group {
-	case "sign":
+	if q.Group == "sign" {
+		// Size is omitted for sign folders: a session-level artifact is listed
+		// once per label, so summing bytes here would double count it.
 		folderQ = `SELECT COALESCE(NULLIF(sl.sign_id,''),'unlabeled') AS k,
 			MIN(COALESCE(sl.sign_id || CASE WHEN COALESCE(sl.label_ne,'')='' THEN '' ELSE ' · '||sl.label_ne END,
 				COALESCE(NULLIF(sl.label_ne,''),'Unlabeled'))) AS n,
-			COUNT(DISTINCT ma.id) AS c` + from + `
+			COUNT(DISTINCT ma.id) AS c, 0 AS b` + from + `
 			JOIN session_labels sl ON sl.session_id=s.id
 			WHERE ` + baseWhere + ` GROUP BY k ORDER BY LOWER(n) ASC, k ASC`
-	default:
+	} else {
 		var groupKey, groupName string
 		switch q.Group {
 		case "participant":
@@ -380,14 +572,14 @@ func (s *Store) explorerOriginals(ctx context.Context, q ExplorerQuery) ([]Explo
 			groupKey = "COALESCE(NULLIF(ma.format,''),'unknown')"
 			groupName = "COALESCE(NULLIF(ma.format,''),'unknown')"
 		}
-		folderQ = `SELECT ` + groupKey + ` AS k, ` + groupName + ` AS n, COUNT(*) AS c` + from +
+		folderQ = `SELECT ` + groupKey + ` AS k, ` + groupName + ` AS n, COUNT(*) AS c, COALESCE(SUM(ma.bytes),0) AS b` + from +
 			` WHERE ` + baseWhere + ` GROUP BY k ORDER BY LOWER(n) ASC, k ASC`
 	}
 	rows, err := s.db.QueryContext(ctx, folderQ, args...)
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	folders, err := scanExplorerFolders(rows)
+	folders, err := scanExplorerFoldersSized(rows)
 	rows.Close()
 	if err != nil {
 		return nil, nil, 0, err
@@ -421,8 +613,10 @@ func (s *Store) explorerOriginals(ctx context.Context, q ExplorerQuery) ([]Explo
 
 	itemQ := `SELECT ma.id, s.id, p.code, ma.relpath, ma.bytes, ma.sha256, ma.duration_ms,
 		ma.format, ma.created_at_ms, s.state` + from + ` WHERE ` + itemWhere +
-		` ORDER BY ` + explorerOrder(q.Sort, "ma.created_at_ms", "ma.relpath", "ma.bytes", "ma.id") +
-		` LIMIT ? OFFSET ?`
+		` ORDER BY ` + explorerOrder(q.Sort, explorerSortCols{
+		created: "ma.created_at_ms", name: "ma.relpath", size: "ma.bytes", duration: "ma.duration_ms",
+		participant: "p.code", id: "ma.id",
+	}) + ` LIMIT ? OFFSET ?`
 	itemArgs = append(itemArgs, q.Limit, q.Offset)
 	rows, err = s.db.QueryContext(ctx, itemQ, itemArgs...)
 	if err != nil {
@@ -465,6 +659,16 @@ const exportSignExpr = `CASE WHEN sm.label_ordinal=0 THEN COALESCE(NULLIF(sm.neg
 func (s *Store) explorerExports(ctx context.Context, q ExplorerQuery) ([]ExplorerFolder, []ExplorerItem, int, error) {
 	where := []string{"1=1"}
 	args := []any{}
+	if q.Volume != "" {
+		where = append(where, "e.volume_id = ?")
+		args = append(args, q.Volume)
+	}
+	// Sample-derived filters (including participant/session) match an export when
+	// at least one bundled sample matches.
+	if c, a := exportSampleExistsCond(q.filters(), "e.id"); c != "" {
+		where = append(where, c)
+		args = append(args, a...)
+	}
 	if q.Search != "" {
 		pat := likePattern(q.Search)
 		where = append(where, `(LOWER(e.name) LIKE ? ESCAPE '\' OR LOWER(e.state) LIKE ? ESCAPE '\' OR
@@ -544,8 +748,9 @@ func (s *Store) explorerExports(ctx context.Context, q ExplorerQuery) ([]Explore
 	itemQ := `SELECT e.id, e.name, e.state, e.relpath, e.sample_count, e.excluded_count,
 		e.manifest_sha256, e.created_at_ms, e.completed_at_ms, e.last_error
 		FROM exports e WHERE ` + itemWhere +
-		` ORDER BY ` + explorerOrder(q.Sort, "e.created_at_ms", "e.name", "e.sample_count", "e.id") +
-		` LIMIT ? OFFSET ?`
+		` ORDER BY ` + explorerOrder(q.Sort, explorerSortCols{
+		created: "e.created_at_ms", name: "e.name", size: "e.sample_count", id: "e.id",
+	}) + ` LIMIT ? OFFSET ?`
 	itemArgs = append(itemArgs, q.Limit, q.Offset)
 	rows, err = s.db.QueryContext(ctx, itemQ, itemArgs...)
 	if err != nil {
@@ -584,6 +789,33 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 		LEFT JOIN volumes v ON v.id=s.volume_id`
 	where := []string{"ma.kind IN ('source','clip','landmarks','features')"}
 	args := []any{}
+	if q.Participant != "" {
+		c, a := participantCond("p", q.Participant)
+		where = append(where, c)
+		args = append(args, a...)
+	}
+	if q.Session != "" {
+		where = append(where, "s.id = ?")
+		args = append(args, q.Session)
+	}
+	if q.Volume != "" {
+		where = append(where, "s.volume_id = ?")
+		args = append(args, q.Volume)
+	}
+	if q.Sign != "" {
+		where = append(where, storageSignCond())
+		args = append(args, q.Sign, q.Sign)
+	}
+	// Remaining sample filters: sample-derived assets follow their own sample;
+	// session-wide artifacts follow any matching sample in the session.
+	if c, a := storageSampleFilterConds(q.filters()); c != "" {
+		where = append(where, c)
+		args = append(args, a...)
+	}
+	if c, a := storageModalityConds(q.filters()); len(c) > 0 {
+		where = append(where, strings.Join(c, " AND "))
+		args = append(args, a...)
+	}
 	if q.Search != "" {
 		pat := likePattern(q.Search)
 		where = append(where, `(LOWER(p.code) LIKE ? ESCAPE '\' OR LOWER(ma.relpath) LIKE ? ESCAPE '\' OR
@@ -619,7 +851,7 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 			JOIN participants p ON p.id=s.participant_id
 			LEFT JOIN session_labels slk2 ON ma.sample_id IS NULL AND slk2.session_id=s.id
 			WHERE ` + baseWhere + `)
-			SELECT k, MIN(n) AS n, COUNT(DISTINCT item_id) AS c FROM members
+			SELECT k, MIN(n) AS n, COUNT(DISTINCT item_id) AS c, 0 AS b FROM members
 			GROUP BY k ORDER BY LOWER(n) ASC, k ASC`
 	} else {
 		var groupKey, groupName string
@@ -632,14 +864,15 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 		default:
 			groupKey, groupName = "ma.kind", "ma.kind"
 		}
-		folderQ = `SELECT ` + groupKey + ` AS k, ` + groupName + ` AS n, COUNT(*) AS c` + from +
+		folderQ = `SELECT ` + groupKey + ` AS k, ` + groupName + ` AS n, COUNT(*) AS c,
+			COALESCE(SUM(ma.bytes),0) AS b` + from +
 			` WHERE ` + baseWhere + ` GROUP BY k ORDER BY LOWER(n) ASC, k ASC`
 	}
 	rows, err := s.db.QueryContext(ctx, folderQ, args...)
 	if err != nil {
 		return nil, nil, 0, err
 	}
-	folders, err := scanExplorerFolders(rows)
+	folders, err := scanExplorerFoldersSized(rows)
 	rows.Close()
 	if err != nil {
 		return nil, nil, 0, err
@@ -655,16 +888,7 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 	case "category":
 		keyCond, keyArgs = "ma.kind = ?", []any{q.Key}
 	default:
-		keyCond = `((ma.sample_id IS NOT NULL AND
-			(SELECT CASE WHEN smk.label_ordinal=0 THEN COALESCE(NULLIF(smk.negative_class,''),'unlabeled')
-				WHEN smk.corrected_label<>'' THEN smk.corrected_label
-				ELSE COALESCE(slk.sign_id,'') END
-			 FROM samples smk LEFT JOIN session_labels slk
-				ON slk.session_id=smk.session_id AND slk.ordinal=smk.label_ordinal
-			 WHERE smk.id=ma.sample_id) = ?)
-			OR (ma.sample_id IS NULL AND EXISTS (SELECT 1 FROM session_labels slk2
-				WHERE slk2.session_id=s.id AND COALESCE(NULLIF(slk2.sign_id,''),'unlabeled') = ?)))`
-		keyArgs = []any{q.Key, q.Key}
+		keyCond, keyArgs = storageSignCond(), []any{q.Key, q.Key}
 	}
 	itemWhere := baseWhere
 	itemArgs := append([]any{}, args...)
@@ -678,15 +902,25 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 		return nil, nil, 0, err
 	}
 
+	itemFrom := from + `
+		LEFT JOIN samples sms ON sms.id=ma.sample_id
+		LEFT JOIN session_labels sls ON sls.session_id=sms.session_id AND sls.ordinal=sms.label_ordinal`
 	itemQ := `SELECT ma.id, s.id, p.code, ma.kind, ma.relpath, ma.bytes, ma.sha256, ma.duration_ms,
 		ma.format, ma.created_at_ms,
-		(SELECT COALESCE(NULLIF(smk.corrected_label,''), NULLIF(slk.sign_id,''), NULLIF(smk.negative_class,''))
-		 FROM samples smk LEFT JOIN session_labels slk
-			ON slk.session_id=smk.session_id AND slk.ordinal=smk.label_ordinal
-		 WHERE smk.id=ma.sample_id),
-		v.free_bytes` + from + ` WHERE ` + itemWhere +
-		` ORDER BY ` + explorerOrder(q.Sort, "ma.created_at_ms", "ma.relpath", "ma.bytes", "ma.id") +
-		` LIMIT ? OFFSET ?`
+		COALESCE(NULLIF(sms.corrected_label,''), NULLIF(sls.sign_id,''), NULLIF(sms.negative_class,'')),
+		v.free_bytes,
+		COALESCE(sms.id,''), COALESCE(sms.version,0), COALESCE(sms.repetition_index,0),
+		CASE WHEN ma.sample_id IS NULL THEN 0 ELSE ` + sampleClipCurrentExpr("sms") + ` END,
+		CASE WHEN ma.sample_id IS NULL THEN 0 ELSE ` + sampleClipAnyExpr("sms") + ` END,
+		CASE WHEN ma.sample_id IS NULL THEN 0 ELSE ` + sampleLandmarkCurrentExpr("sms") + ` END,
+		CASE WHEN ma.sample_id IS NULL THEN 0 ELSE ` + sampleLandmarkAnyExpr("sms") + ` END` + itemFrom +
+		` WHERE ` + itemWhere +
+		` ORDER BY ` + explorerOrder(q.Sort, explorerSortCols{
+		created: "ma.created_at_ms", name: "ma.relpath", size: "ma.bytes", duration: "ma.duration_ms",
+		participant: "p.code",
+		repetition:  "COALESCE((SELECT smr.repetition_index FROM samples smr WHERE smr.id=ma.sample_id), -1)",
+		id:          "ma.id",
+	}) + ` LIMIT ? OFFSET ?`
 	itemArgs = append(itemArgs, q.Limit, q.Offset)
 	rows, err = s.db.QueryContext(ctx, itemQ, itemArgs...)
 	if err != nil {
@@ -695,11 +929,15 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 	items := []ExplorerItem{}
 	for rows.Next() {
 		var it ExplorerItem
-		var rel, sha string
+		var rel, sha, sampleID string
 		var dur, free sql.NullInt64
 		var sign sql.NullString
+		var version, repetition int
+		var clipCurrent, clipAny, landCurrent, landAny int
 		if err := rows.Scan(&it.ID, &it.SessionID, &it.ParticipantCode, &it.Kind, &rel, &it.SizeBytes,
-			&sha, &dur, &it.Format, &it.CreatedAtMs, &sign, &free); err != nil {
+			&sha, &dur, &it.Format, &it.CreatedAtMs, &sign, &free,
+			&sampleID, &version, &repetition,
+			&clipCurrent, &clipAny, &landCurrent, &landAny); err != nil {
 			rows.Close()
 			return nil, nil, 0, err
 		}
@@ -709,6 +947,16 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 		it.FreeBytes = free.Int64
 		if sign.Valid {
 			it.SignID = sign.String
+		}
+		if sampleID != "" {
+			it.SampleID = sampleID
+			it.Version = version
+			it.RepetitionIndex = repetition
+			it.VideoStatus = assetStatus(clipCurrent != 0, clipAny != 0)
+			it.LandmarkStatus = assetStatus(landCurrent != 0, landAny != 0)
+		}
+		if it.Kind == "clip" || it.Kind == "landmarks" {
+			it.AssetVersion = assetVersionFromRel(rel)
 		}
 		it.Name = filepath.Base(rel)
 		it.MediaAssetID = it.ID

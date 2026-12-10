@@ -45,3 +45,12 @@ Storage inventory reflects registered assets, not complete on-disk usage:
 chunks, caches, exports and unregistered historical files are not included.
 Registration alone does not guarantee a disconnected volume or file is available.
 Pseudonymous video remains identifiable. Researcher acceptance is pending.
+Grid thumbnails are source frames, not processed clips; they are cached as
+derived identifiable imagery on the session volume. Completed export snapshots
+can be opened to inspect manifest-listed files; unverified manifests are marked.
+New exports include independent landmark checksums; older combined exports
+without one cannot pass checksum validation. New manifests use `manifest-v3`:
+CSV/XLSX add landmark path and checksum columns and the checksum list includes
+landmark files. Manifests without a registered checksum cannot pass validation.
+Validation checks the JSON manifest and asset bytes, not consistency of CSV,
+XLSX or `checksums.sha256` with the JSON manifest.

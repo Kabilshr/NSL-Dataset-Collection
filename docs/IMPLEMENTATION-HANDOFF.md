@@ -1,6 +1,12 @@
 # Implementation handoff — Review Editor Batch 1 (annotation foundation)
 
 ## Dataset Explorer (core integration; acceptance pending)
+Refinement adds bounded source-frame thumbnails, manifest-backed snapshot
+file access, SQL filters and version-registration coverage. Thumbnail cache
+contains identifiable derived images and is not included in registered-byte
+totals; retention/cleanup remains unresolved. Registration is not validation or
+proof of a readable file. Export snapshot manifests without registered checksums
+are explicitly unverified. Physical and researcher acceptance remain pending.
 The explorer is a read-only metadata view; it does not relocate recordings or
 create clips. Its storage category covers registered assets, not complete disk
 usage. Unregistered historical files are not automatically discovered or
