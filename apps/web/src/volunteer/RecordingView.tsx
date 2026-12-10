@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { SessionDetail, SessionLabel } from "@nsl/contracts";
 import { formatBytes, formatDuration } from "../lib/format";
 import { estimateRemainingMs, progressPercent, sessionPlan } from "../lib/session-math";
+import { LandmarkCanvas, LandmarkStatus, LandmarkToggle, useLandmarkGuide } from "./LandmarkControl";
 import { QualityWarningLine, useQualityMonitor } from "./QualityPanel";
 import type { VolunteerController } from "./useVolunteerSession";
 
@@ -10,12 +11,14 @@ export function RecordingView({ controller }: { controller: VolunteerController 
   const nextButtonRef = useRef<HTMLButtonElement | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [landmarksOn, setLandmarksOn] = useState(false);
   const attached = useRef<MediaStream | null>(null);
 
   const { detail, position, currentLabel, presentationLabel, restCue, recordedMs, samplesRecorded, snapshot, stream, engineState } =
     controller;
   const liveStream = stream ?? null;
   const quality = useQualityMonitor(videoRef, Boolean(liveStream));
+  const landmark = useLandmarkGuide(videoRef, landmarksOn && Boolean(liveStream));
 
   useEffect(() => {
     const video = videoRef.current;
@@ -48,8 +51,13 @@ export function RecordingView({ controller }: { controller: VolunteerController 
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
       const target = event.target as HTMLElement | null;
-      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT")) return;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) return;
       const key = event.key.toLowerCase();
+      // Space/Enter on a focused button must use the native button action only;
+      // otherwise the global shortcut would also fire (e.g. toggling the
+      // landmark guide while advancing a repetition).
+      const control = target?.closest?.("button, a, [role='button']");
+      if (control && (key === " " || key === "enter")) return;
       if (presentationLabel) {
         if (key === " " || key === "enter") {
           event.preventDefault();
@@ -84,6 +92,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
     <div className="volunteer">
       <div className="volunteer-stage">
         <video ref={videoRef} className="mirrored" muted playsInline autoPlay aria-label="Recording camera" />
+        <LandmarkCanvas canvasRef={landmark.canvasRef} enabled={landmarksOn && Boolean(liveStream)} />
 
         {currentLabel && !presentationLabel ? (
           <div className="rep-banner" role="status">
@@ -135,6 +144,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
 
         <div className="volunteer-side">
           <QualityWarningLine snapshot={quality} />
+          <LandmarkStatus status={landmark.status} reason={landmark.reason} enabled={landmarksOn} />
         </div>
 
         {degraded ? (
@@ -156,7 +166,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
 
         {presentationLabel ? (
           <div className="presentation-backdrop">
-            <div className="presentation">
+            <div className="presentation" role="dialog" aria-modal="true" aria-label="Sign presentation">
               <p className="presentation-kicker">
                 संकेत {presentationLabel.ordinal}/{labels.length} · Sign {presentationLabel.ordinal}/
                 {labels.length}
@@ -182,7 +192,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
 
         {confirmOpen ? (
           <div className="presentation-backdrop">
-            <div className="presentation">
+            <div className="presentation" role="dialog" aria-modal="true" aria-label="End session confirmation">
               <p className="presentation-ne" style={{ fontSize: 28 }} lang="en">
                 End the session early?
               </p>
@@ -204,6 +214,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
                 <button
                   type="button"
                   className="button primary"
+                  autoFocus
                   onClick={() => setConfirmOpen(false)}
                 >
                   जारी / Keep recording
@@ -233,6 +244,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
               <tr><th>Upload retry</th><td>{snapshot.retry ? `${snapshot.retry.attempt}/${snapshot.retry.maxAttempts}` : "—"}</td></tr>
               <tr><th>Recorded</th><td>{formatDuration(snapshot.recordedMs)}</td></tr>
               <tr><th>Quality</th><td>{quality.status}{quality.metrics.lastSampleAtMs ? ` · last sample ${new Date(quality.metrics.lastSampleAtMs).toLocaleTimeString()}` : ""}</td></tr>
+              <tr><th>Landmark guide</th><td>{landmarksOn ? `${landmark.status} · ${landmark.frames} frames` : "off"}</td></tr>
               <tr><th>Errors</th><td>{snapshot.errors.length === 0 ? "none" : snapshot.errors.slice(-3).map((e) => `${e.code}: ${e.message}`).join(" | ")}</td></tr>
             </tbody>
           </table>
@@ -240,13 +252,14 @@ export function RecordingView({ controller }: { controller: VolunteerController 
         </div>
       ) : null}
 
-      <div className="volunteer-controls">
+      <div className="volunteer-controls" style={{ flexWrap: "wrap" }}>
         <button
           ref={nextButtonRef}
           type="button"
           className="button primary next"
           onClick={controller.completeRepetition}
           disabled={!currentLabel || !recording || Boolean(presentationLabel) || controller.finishing}
+          aria-keyshortcuts="Space"
         >
           अर्को / Next <kbd>Space</kbd>
         </button>
@@ -256,6 +269,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
           onClick={controller.tryAgain}
           disabled={!currentLabel || !recording || Boolean(presentationLabel) || controller.finishing}
           title="B"
+          aria-keyshortcuts="B"
         >
           फेरि प्रयास / Try Again <kbd>B</kbd>
         </button>
@@ -264,14 +278,17 @@ export function RecordingView({ controller }: { controller: VolunteerController 
           className="button small"
           onClick={() => void controller.togglePause()}
           disabled={controller.finishing || (!recording && !paused)}
+          aria-keyshortcuts="V"
         >
           {pauseLabel} <kbd>V</kbd>
         </button>
+        <LandmarkToggle enabled={landmarksOn} onChange={setLandmarksOn} status={landmark.status} />
         <button
           type="button"
           className="button small danger"
           onClick={() => setConfirmOpen(true)}
           disabled={controller.finishing}
+          aria-keyshortcuts="E"
         >
           समाप्त / End <kbd>E</kbd>
         </button>

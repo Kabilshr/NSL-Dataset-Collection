@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "@nsl/contracts";
 import { cameraErrorMessage, listVideoDevices, openCamera, stopStream, type VideoDevice } from "../recording/browser";
+import { LandmarkCanvas, LandmarkStatus, LandmarkToggle, useLandmarkGuide } from "./LandmarkControl";
 import { QualityChecklist, useLightingCheck, useQualityMonitor } from "./QualityPanel";
 
 export function CameraPrep({
@@ -20,6 +21,7 @@ export function CameraPrep({
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [camerasChecked, setCamerasChecked] = useState(false);
+  const [landmarksOn, setLandmarksOn] = useState(false);
 
   async function attach(device?: string) {
     setError(null);
@@ -58,11 +60,13 @@ export function CameraPrep({
   const stream = streamRef.current;
   const quality = useQualityMonitor(videoRef, Boolean(stream));
   const lighting = useLightingCheck(videoRef, Boolean(stream));
+  const landmark = useLandmarkGuide(videoRef, landmarksOn && Boolean(stream));
 
   return (
     <div className="volunteer">
       <div className="volunteer-stage">
         <video ref={videoRef} className="mirrored" muted playsInline autoPlay aria-label="Camera check" />
+        <LandmarkCanvas canvasRef={landmark.canvasRef} enabled={landmarksOn && Boolean(stream)} />
         <div className="volunteer-topbar">
           <div className="overlay-card overlay-label">
             <span className="overlay-ne" lang="ne">
@@ -73,9 +77,12 @@ export function CameraPrep({
         </div>
       </div>
       <div className="volunteer-side">
-        <QualityChecklist snapshot={quality} videoRef={videoRef} lighting={lighting} />
+        <div id="camera-quality-checklist">
+          <QualityChecklist snapshot={quality} videoRef={videoRef} lighting={lighting} />
+        </div>
+        <LandmarkStatus status={landmark.status} reason={landmark.reason} enabled={landmarksOn} />
       </div>
-      <div className="volunteer-controls">
+      <div className="volunteer-controls" style={{ flexWrap: "wrap" }}>
         {devices.length > 1 ? (
           <select
             aria-label="Camera"
@@ -90,6 +97,7 @@ export function CameraPrep({
             ))}
           </select>
         ) : null}
+        <LandmarkToggle enabled={landmarksOn} onChange={setLandmarksOn} status={landmark.status} />
         <button type="button" className="button" onClick={onCancel} disabled={opening}>
           पछाडि / Back
         </button>
@@ -102,6 +110,7 @@ export function CameraPrep({
             onReady(streamRef.current);
           }}
           disabled={!streamRef.current || opening || quality.warning === "framing"}
+          aria-describedby="camera-quality-checklist"
         >
           सुरु / Start
         </button>
