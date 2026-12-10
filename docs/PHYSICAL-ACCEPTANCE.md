@@ -25,5 +25,7 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
 - Handedness assumes mirrored MediaPipe input (unmirrored cameras may swap L/R).
 - Live quality checks require locally fetched models; otherwise show unavailable.
 - Structural dataset validation ≠ sign-language correctness.
-- Viewport screenshot matrix (1280/1440/1512) not automated; verified at the live desktop viewport only.
+- Automated synthetic viewport evidence for 1280×800, 1440×900, 1512×982 and
+  1024×768 is recorded in [AUTOMATED-ACCEPTANCE.md](AUTOMATED-ACCEPTANCE.md).
+  Physical layout and researcher acceptance remain pending.
 - Pseudonymous facial footage is not anonymous.
