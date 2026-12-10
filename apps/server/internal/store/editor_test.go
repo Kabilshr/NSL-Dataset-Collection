@@ -133,7 +133,6 @@ func TestBulkTrimAbsoluteOffsetsNonCumulative(t *testing.T) {
 }
 
 func TestUndoRedoPersistAndTruncateRedo(t *testing.T) {
-	t.Skip("known bug: sample_versions version collision after reconciliation (see IMPLEMENTATION-HANDOFF.md); undo/redo persistence partially works")
 	st, sample := editorFixture(t)
 	ctx := context.Background()
 	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: sample.Version, StartMs: ptrInt64(2000), EndMs: ptrInt64(3500)}); err != nil {

@@ -21,7 +21,7 @@ Automated verification passing does not imply physical-device validation; that d
 | Phase | Status | Notes |
 | --- | --- | --- |
 | 0 Audit + contract | Passed | docs/REVIEW-EDITOR-CONTRACT.md locked; invariants chosen to preserve existing recording safeguards. |
-| 1 Versioned annotations | In progress | Existing schema adapts (samples/sample_versions/media_assets with version keys). |
+| 1 Versioned annotations | Passed (foundation; UI batches pending) | Existing schema adapts (samples/sample_versions/media_assets with version keys). |
 | 2 Source-based preview | Pending | Stream source with range seeking; no blob loading. |
 | 3 Workspace + timeline | Pending | Thumbnails disk-cached; activity track collapsible. |
 | 4 Individual editing | Pending | No FFmpeg during editing; autosave new revisions. |

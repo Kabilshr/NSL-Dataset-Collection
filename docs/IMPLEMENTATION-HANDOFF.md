@@ -43,7 +43,7 @@ un-skip the test.
 - `apps/server/internal/api/handlers_samples.go`, `server.go` (routes)
 - `apps/web/src/screens/ReviewScreen.tsx`, `docs/REVIEW-EDITOR-CONTRACT.md`
 
-## Batch 2A investigation record (2026-12-09/10) — NOT completed, reverted
+## Batch 2A investigation record (2026-12-09/10) — RESOLVED 2026-12-10
 
 Repro: `TestUndoRedoPersistAndTruncateRedo` fails at the Redo step with
 UNIQUE(sample_id, version). Evidence gathered:
@@ -68,5 +68,9 @@ Required fix order (one careful pass, statement-by-statement):
    and `UPDATE samples SET version=next`.
 3. Land migration v4 checkpoint SQL (drafted in this handoff's git history).
 4. Un-skip the test; add consecutive-undo/redo and restart-persistence tests.
-Attempted patch history: see `git reflog` around this commit; reverted to keep
-the suite green.
+FIX APPLIED 2026-12-10: Undo revision insert now writes the post-update
+`samples.version` (`SELECT ?, id, version, ...` mirroring Redo) instead of the
+double-bumped `version+1`; Redo already did. Migration v4 added in
+db.go: for any sample whose `samples.version > MAX(sample_versions.version)`, a
+truthful checkpoint revision is inserted (verified on local data: 30 checkpoints,
+revision rows 62→92, invariant restored). Test un-skipped and passing.

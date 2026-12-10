@@ -85,6 +85,13 @@ var migrations = []struct {
 			session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
 			position INTEGER NOT NULL DEFAULT 0
 		);
+	`},	{4, `
+		INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
+		SELECT 'svs_'||lower(hex(randomblob(8))), s.id, s.version, s.start_ms, s.end_ms, s.state, s.negative_class,
+		       'reconciliation checkpoint (version counter repair)', 'reconciliation', 0
+		FROM samples s
+		WHERE s.start_ms IS NOT NULL
+		  AND (SELECT COALESCE(MAX(version),0) FROM sample_versions sv WHERE sv.sample_id=s.id) < s.version;
 	`},
 }
 
