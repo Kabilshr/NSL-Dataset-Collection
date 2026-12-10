@@ -442,6 +442,143 @@ paths:
               schema: { $ref: "#/components/schemas/SessionDetail" }
         "409":
           $ref: "#/components/responses/Error"
+  /api/v1/samples/{sampleId}/shift:
+    post:
+      tags: [samples]
+      operationId: shiftSample
+      description: Shift both boundaries by deltaMs; duration preserved.
+      parameters: [{ $ref: "#/components/parameters/SampleId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [deltaMs, expectedVersion]
+              properties:
+                deltaMs: { type: integer, format: int64 }
+                expectedVersion: { type: integer }
+      responses:
+        "200": { $ref: "#/components/responses/SampleDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/samples/{sampleId}/reset:
+    post:
+      tags: [samples]
+      operationId: resetSample
+      description: Restore the stored automatic proposal boundaries.
+      parameters: [{ $ref: "#/components/parameters/SampleId" }]
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                expectedVersion: { type: integer }
+      responses:
+        "200": { $ref: "#/components/responses/SampleDetail" }
+        "400": { $ref: "#/components/responses/Error" }
+  /api/v1/samples/{sampleId}/label:
+    post:
+      tags: [samples]
+      operationId: correctSampleLabel
+      description: Correct the sign label; the expected label stays in provenance.
+      parameters: [{ $ref: "#/components/parameters/SampleId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [signId]
+              properties:
+                signId: { type: string }
+                expectedVersion: { type: integer }
+      responses:
+        "200": { $ref: "#/components/responses/SampleDetail" }
+  /api/v1/sessions/{sessionId}/bulk-trim:
+    post:
+      tags: [sessions]
+      operationId: bulkTrim
+      description: |
+        Apply absolute trim offsets to the automatic proposal boundaries of
+        eligible samples (never cumulative). preview=true returns affected,
+        protected and skipped samples without writing.
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                startOffsetMs: { type: integer, format: int64, default: 0 }
+                endOffsetMs: { type: integer, format: int64, default: 0 }
+                selectedIds: { type: array, items: { type: string } }
+                includeApproved: { type: boolean, default: false }
+                preview: { type: boolean, default: false }
+      responses:
+        "200": { $ref: "#/components/responses/BulkTrimResult" }
+  /api/v1/sessions/{sessionId}/undo:
+    post:
+      tags: [sessions]
+      operationId: undoOperations
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      responses:
+        "200":
+          description: undo result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  undone: { type: boolean }
+  /api/v1/sessions/{sessionId}/redo:
+    post:
+      tags: [sessions]
+      operationId: redoOperations
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      responses:
+        "200":
+          description: redo result
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  redone: { type: boolean }
+  /api/v1/sessions/{sessionId}/operations:
+    get:
+      tags: [sessions]
+      operationId: listOperations
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      responses:
+        "200":
+          description: persistent operation history
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  operations:
+                    type: array
+                    items: { type: object }
+  /api/v1/sessions/{sessionId}/repair-boundaries:
+    post:
+      tags: [sessions]
+      operationId: repairBoundaries
+      description: Recompute sample intervals from authoritative timeline events; excludes unrecoverable records.
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      responses:
+        "200":
+          description: repair summary
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  repaired: { type: integer }
+                  queuedClips: { type: integer }
   /api/v1/sessions/{sessionId}/recover:
     post:
       tags: [sessions]
@@ -916,6 +1053,21 @@ components:
       schema: { type: string }
 
   responses:
+    SampleDetail:
+      $ref: "#/components/schemas/SampleDetail"
+    BulkTrimResult:
+      type: object
+      properties:
+        preview: { type: boolean }
+        affected:
+          type: array
+          items: { type: object }
+        protected:
+          type: array
+          items: { type: object }
+        skipped:
+          type: array
+          items: { type: object }
     Error:
       description: structured error
       content:
