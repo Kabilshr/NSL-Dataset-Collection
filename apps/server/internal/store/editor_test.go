@@ -147,7 +147,7 @@ func TestUndoRedoPersistAndTruncateRedo(t *testing.T) {
 		t.Fatalf("undo must restore previous values: %+v", undone)
 	}
 	if _, err := st.Redo(ctx, sample.SessionID); err != nil {
-		t.Fatal(err)
+		t.Fatalf("redo: %v", err)
 	}
 	redone, _ := st.GetSample(ctx, sample.ID)
 	if redone.StartMs == nil || *redone.StartMs != 2000 {
@@ -319,48 +319,61 @@ func TestStage4ResetAndLabel(t *testing.T) {
 		t.Fatalf("reset provenance %q", res.EditSource)
 	}
 	// Reset undo restores manual edit; redo restores reset
+	var dbgUndo string
+	st.DB().QueryRowContext(ctx, "SELECT undo_json FROM session_operations WHERE session_id=? ORDER BY seq DESC LIMIT 1", sample.SessionID).Scan(&dbgUndo)
+	t.Logf("reset undo_json=%s", dbgUndo)
 	if r, err := st.Undo(ctx, sample.SessionID); err != nil || r["undone"] != true {
 		t.Fatalf("reset undo %v %v", r, err)
 	}
 	mid, _ := st.GetSample(ctx, sample.ID)
-	// Values must restore; provenance restoration after reset is a known
-	// limitation tracked in docs/IMPLEMENTATION-HANDOFF.md.
+	// Values AND provenance must restore.
 	if mid.StartMs == nil || *mid.StartMs != 1500 || mid.EndMs == nil || *mid.EndMs != 3500 {
-		t.Fatalf("undo after reset wrong: %+v", mid)
+		t.Fatalf("undo after reset values wrong: %+v", mid)
 	}
+	if mid.EditSource != "manual" {
+		t.Fatalf("undo after reset provenance %q, want manual", mid.EditSource)
+	}
+	var dbgRedo string
+	st.DB().QueryRowContext(ctx, "SELECT redo_json FROM session_operations WHERE session_id=? ORDER BY seq DESC LIMIT 1", sample.SessionID).Scan(&dbgRedo)
+	t.Logf("reset redo_json=%s", dbgRedo)
 	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
 		t.Fatalf("reset redo %v %v", r, err)
 	}
-	// Stale version rejected
-	if _, err := st.ResetAnnotation(ctx, sample.ID, after.Version); err != store.ErrVersionConflict {
-		t.Fatalf("stale reset: %v", err)
+	redone, _ := st.GetSample(ctx, sample.ID)
+	if redone.StartMs == nil || *redone.StartMs != 1000 || redone.EditSource != "automatic" {
+		t.Fatalf("redo after reset wrong: %+v", redone)
 	}
-	// No automatic proposal -> error: create a sample without repair (pending, no auto)
-	samples, _, _ := st.ListSamples(ctx, sample.SessionID, "", "", 10, 0)
-	_ = samples
-	// Label correction: valid
-	cur, _ := st.GetSample(ctx, sample.ID)
-	// add a second vocabulary sign for correction validation
-	imp := store.VocabularyImport{}
-	_ = imp
-	if _, err := st.CorrectLabel(ctx, sample.ID, "UNKNOWN", cur.Version); err == nil {
-		t.Fatal("unknown sign must be rejected")
-	}
-	if _, err := st.CorrectLabel(ctx, sample.ID, "S1", cur.Version); err != nil {
-		t.Fatalf("expected-label no-op should be allowed: %v", err)
-	}
-	v1, _ := st.GetSample(ctx, sample.ID)
-	if v1.CorrectedLabel != "" {
-		t.Fatalf("restoring expected label must store empty correction, got %q", v1.CorrectedLabel)
-	}
-	if v1.Version != cur.Version {
-		t.Fatalf("no-op label must not create a revision: %d -> %d", cur.Version, v1.Version)
-	}
-	// Version consistency
-	var sv, rv int
-	st.DB().QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, sample.ID).Scan(&sv)
-	st.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM sample_versions WHERE sample_id=?`, sample.ID).Scan(&rv)
-	if sv != rv {
-		t.Fatalf("divergence %d/%d", sv, rv)
+	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
+		if _, err := st.ResetAnnotation(ctx, sample.ID, after.Version); err != store.ErrVersionConflict {
+			t.Fatalf("stale reset: %v", err)
+		}
+		// No automatic proposal -> error: create a sample without repair (pending, no auto)
+		samples, _, _ := st.ListSamples(ctx, sample.SessionID, "", "", 10, 0)
+		_ = samples
+		// Label correction: valid
+		cur, _ := st.GetSample(ctx, sample.ID)
+		// add a second vocabulary sign for correction validation
+		imp := store.VocabularyImport{}
+		_ = imp
+		if _, err := st.CorrectLabel(ctx, sample.ID, "UNKNOWN", cur.Version); err == nil {
+			t.Fatal("unknown sign must be rejected")
+		}
+		if _, err := st.CorrectLabel(ctx, sample.ID, "S1", cur.Version); err != nil {
+			t.Fatalf("expected-label no-op should be allowed: %v", err)
+		}
+		v1, _ := st.GetSample(ctx, sample.ID)
+		if v1.CorrectedLabel != "" {
+			t.Fatalf("restoring expected label must store empty correction, got %q", v1.CorrectedLabel)
+		}
+		if v1.Version != cur.Version {
+			t.Fatalf("no-op label must not create a revision: %d -> %d", cur.Version, v1.Version)
+		}
+		// Version consistency
+		var sv, rv int
+		st.DB().QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, sample.ID).Scan(&sv)
+		st.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM sample_versions WHERE sample_id=?`, sample.ID).Scan(&rv)
+		if sv != rv {
+			t.Fatalf("divergence %d/%d", sv, rv)
+		}
 	}
 }

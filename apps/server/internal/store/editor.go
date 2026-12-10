@@ -212,7 +212,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 				ue = v
 			}
 			undoEntry := map[string]any{"id": sampleID, "start": us, "end": ue, "state": state,
-				"negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel}
+				"negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel, "editSource": editSourceOf}
 			var rs, re_ any
 			if newStart != nil {
 				rs = *newStart
@@ -221,7 +221,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 				re_ = *newEnd
 			}
 			redoEntry := map[string]any{"id": sampleID, "start": rs, "end": re_, "state": newState,
-				"negativeClass": newNeg, "note": note, "correctedLabel": newLabel}
+				"negativeClass": newNeg, "note": note, "correctedLabel": newLabel, "editSource": provenance}
 			if _, err := recordOpTx(tx, "edit", map[string]any{"id": sampleID}, undoEntry, redoEntry); err != nil {
 				return err
 			}
@@ -318,9 +318,31 @@ func (s *Store) ResetAnnotation(ctx context.Context, sampleID string, expectedVe
 	if err != nil {
 		return out, err
 	}
-	// Reset provenance: automatic (eligible for bulk again).
-	_, _ = s.db.ExecContext(ctx, `UPDATE samples SET edit_source='automatic' WHERE id=?`, sampleID)
+	// Reset provenance must be captured in the SAME operation: set automatic and
+	// patch the just-recorded redo entry so Undo/Redo stay faithful.
+	if _, err := s.db.ExecContext(ctx, "UPDATE samples SET edit_source='automatic' WHERE id=?", sampleID); err != nil {
+		return out, err
+	}
 	_ = alreadyReset
+	var opID, redoJSON string
+	if err := s.db.QueryRowContext(ctx,
+		"SELECT id, redo_json FROM session_operations WHERE session_id=? AND kind='edit' AND undone=0 ORDER BY seq DESC LIMIT 1", sessionID).Scan(&opID, &redoJSON); err == nil {
+		var entries []map[string]any
+		if jerr := json.Unmarshal([]byte(redoJSON), &entries); jerr == nil {
+			changed := false
+			for _, e := range entries {
+				if id, _ := e["id"].(string); id == sampleID {
+					e["editSource"] = "automatic"
+					changed = true
+				}
+			}
+			if changed {
+				if rj, merr := json.Marshal(entries); merr == nil {
+					_, _ = s.db.ExecContext(ctx, "UPDATE session_operations SET redo_json=? WHERE id=?", string(rj), opID)
+				}
+			}
+		}
+	}
 	out, err = s.GetSample(ctx, sampleID)
 	return out, err
 }
@@ -650,15 +672,15 @@ func (s *Store) Redo(ctx context.Context, sessionID string) (map[string]any, err
 				return verr
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?, version=?, updated_at_ms=? WHERE id=?`,
-				ns, ne, st, neg, note, lbl, nv, NowMs(), id); err != nil {
+				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?,
+					 edit_source=COALESCE(NULLIF(?,''), edit_source), version=?, updated_at_ms=? WHERE id=?`,
+				ns, ne, st, neg, note, lbl, esrcOf(e), nv, NowMs(), id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, note, source, created_at_ms)
-				 SELECT ?, id, version, ?, ?, ?, 'redo of previous operation', 'redo', ?
-				 FROM samples WHERE id=?`,
-				ids.New("svs"), ns, ne, st, NowMs(), id); err != nil {
+				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
+				 VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				ids.New("svs"), id, nv, ns, ne, st, "", "redo of previous operation", "redo", NowMs()); err != nil {
 				return err
 			}
 		}

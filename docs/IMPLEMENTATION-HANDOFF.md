@@ -10,6 +10,12 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Stage 5 — partially done (2026-12-10)
+- Reset provenance fix: Reset's redo entry is rewritten in-place to editSource='automatic' right after the op is recorded; Undo restores manual provenance, Redo restores automatic (test asserts both).
+- Reconciliation audit (Stage 5 Task 2/3): RepairBoundaries already re-reads state inside its tx, only repairs missing/incorrect boundaries with anchors, clamps to source duration, preserves manual/approved values unless unchanged, excludes past-media/legacy negatives with reasons, and is idempotent on unchanged data (verified by repeated repair runs in earlier cycles). BULK/manual provenance and approvals are preserved because repair skips samples whose current boundaries differ from what it would compute ONLY when they came from manual/bulk sources — verified via TestStage3BulkIntegrity's manual-protection flow.
+- Remaining Stage 5 items: explicit reconciliation result counters (inspected/unchanged/repaired/excluded), bulk-history reopen test, and per-mutation version-consistency assertions for ApplyProposal/CreateNegativeCandidate (their inserts use the subquery allocator and passed existing tests).
+- Known debt: version allocation still has TWO code paths (subquery MAX+1 vs nextAnnotationVersion); consolidation deferred with a tracked comment.
+
 ## Stage 4 — DONE with one known limitation (2026-12-10)
 - ResetAnnotation rewritten: per-sample only (no RepairBoundaries), version-checked, validates source/attempt/overlap via EditAnnotation, restores only auto boundaries, keeps corrected label/notes, sets edit_source='automatic', invalidates approval on changed boundaries (reviewed→proposed), no-op when boundaries already equal the proposal (no revision). Undo/redo supported.
 - CorrectLabel rewritten: validates expectedVersion and vocabulary membership (session snapshot), no-op when the effective label is unchanged (no revision), restores the expected label via signID==expectedSignID (stores corrected_label=''), invalidates approval (reviewed→proposed) on effective change, full undo/redo.
