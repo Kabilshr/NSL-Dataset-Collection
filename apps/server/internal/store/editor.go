@@ -115,15 +115,15 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		var (
 			curStart, curEnd, attemptStart, attemptEnd sql.NullInt64
 			state                                      string
-			version, prevVersion                       int
+			version                                    int
 			prevStart, prevEnd                         sql.NullInt64
+			curNeg, curNote, curLabel                  string
 		)
 		if err := tx.QueryRowContext(ctx,
-			`SELECT start_ms, end_ms, version, state, auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms FROM samples WHERE id=?`,
-			sampleID).Scan(&curStart, &curEnd, &version, &state, &prevStart, &prevEnd, &attemptStart, &attemptEnd); err != nil {
+			`SELECT start_ms, end_ms, version, state, auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms, negative_class, note, corrected_label FROM samples WHERE id=?`,
+			sampleID).Scan(&curStart, &curEnd, &version, &state, &prevStart, &prevEnd, &attemptStart, &attemptEnd, &curNeg, &curNote, &curLabel); err != nil {
 			return err
 		}
-		prevVersion = version
 		if in.ExpectedVersion != version {
 			return ErrVersionConflict
 		}
@@ -132,26 +132,25 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		}
 		var sessionID string
 		_ = tx.QueryRowContext(ctx, `SELECT session_id FROM samples WHERE id=?`, sampleID).Scan(&sessionID)
-		var sourceV sql.NullInt64
+		var sourceMsV sql.NullInt64
 		_ = tx.QueryRowContext(ctx,
 			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-			sessionID).Scan(&sourceV)
-		source := sourceV.Int64
+			sessionID).Scan(&sourceMsV)
+		sourceMs := sourceMsV.Int64
 
+		// Partial edits preserve the unspecified boundary.
 		newStart, newEnd := toNullInt64(curStart), toNullInt64(curEnd)
 		if in.StartMs != nil || in.EndMs != nil {
-			newStart = in.StartMs
-			if in.StartMs != nil && in.EndMs == nil && curEnd.Valid {
-				newEnd = &curEnd.Int64
+			if in.StartMs != nil {
+				newStart = in.StartMs
 			}
-			newEnd = in.EndMs
-			if in.EndMs != nil && in.StartMs == nil && curStart.Valid {
-				newStart = &curStart.Int64
+			if in.EndMs != nil {
+				newEnd = in.EndMs
 			}
 			if newStart == nil || newEnd == nil {
 				return ErrInvalidBoundary
 			}
-			if err := validateInterval(*newStart, *newEnd, source, attemptStart.Int64, attemptEnd.Int64, attemptStart.Valid); err != nil {
+			if err := validateInterval(*newStart, *newEnd, sourceMs, attemptStart.Int64, attemptEnd.Int64, attemptStart.Valid); err != nil {
 				return err
 			}
 			overlapping, err := s.overlaps(ctx, tx, sessionID, sampleID, *newStart, *newEnd)
@@ -171,6 +170,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		if in.State != nil {
 			newState = *in.State
 		}
+		newNeg, newLabel := curNeg, curLabel
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=COALESCE(?, negative_class), note=?,
 			 version=version+1, updated_at_ms=? WHERE id=?`,
@@ -190,15 +190,16 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		}
 		if in.StartMs != nil || in.EndMs != nil || in.Note != nil || in.State != nil || in.NegativeClass != nil {
 			var us, ue any
-			if prevStart.Valid {
-				v := prevStart.Int64
+			if curStart.Valid {
+				v := curStart.Int64
 				us = v
 			}
-			if prevEnd.Valid {
-				v := prevEnd.Int64
+			if curEnd.Valid {
+				v := curEnd.Int64
 				ue = v
 			}
-			undoEntry := map[string]any{"id": sampleID, "version": prevVersion, "start": us, "end": ue, "state": state}
+			undoEntry := map[string]any{"id": sampleID, "start": us, "end": ue, "state": state,
+				"negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel}
 			var rs, re_ any
 			if newStart != nil {
 				rs = *newStart
@@ -206,7 +207,8 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			if newEnd != nil {
 				re_ = *newEnd
 			}
-			redoEntry := map[string]any{"id": sampleID, "start": rs, "end": re_, "state": newState}
+			redoEntry := map[string]any{"id": sampleID, "start": rs, "end": re_, "state": newState,
+				"negativeClass": newNeg, "note": note, "correctedLabel": newLabel}
 			if _, err := recordOpTx(tx, "edit", map[string]any{"id": sampleID}, undoEntry, redoEntry); err != nil {
 				return err
 			}
@@ -218,6 +220,21 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		return SampleDetail{}, err
 	}
 	return s.GetSample(ctx, sampleID)
+}
+
+// nextAnnotationVersion allocates one shared revision counter:
+// MAX(sample_versions.version, samples.version)+1 for a sample.
+func nextAnnotationVersion(tx *sql.Tx, sampleID string) (int64, error) {
+	var v sql.NullInt64
+	err := tx.QueryRowContext(context.Background(),
+		`SELECT MAX(version) FROM (
+			SELECT (SELECT MAX(version) FROM sample_versions WHERE sample_id=?) AS version
+			UNION ALL SELECT version FROM samples WHERE id=?
+		)`, sampleID, sampleID).Scan(&v)
+	if err != nil || !v.Valid {
+		return 0, err
+	}
+	return v.Int64 + 1, nil
 }
 
 func deref(s *string) string {
@@ -464,15 +481,26 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 			if raw, ok := e["state"].(string); ok && raw != "" {
 				st = raw
 			}
+			neg, _ := e["negativeClass"].(string)
+			note, _ := e["note"].(string)
+			lbl, _ := e["correctedLabel"].(string)
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE samples SET start_ms=?, end_ms=?, state=?, version=version+1, updated_at_ms=? WHERE id=?`,
-				ns, ne, st, NowMs(), id); err != nil {
+				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?, version=version+1, updated_at_ms=? WHERE id=?`,
+				ns, ne, st, neg, note, lbl, NowMs(), id); err != nil {
 				return err
 			}
+			nv, verr := nextAnnotationVersion(tx, id)
+			if verr != nil {
+				return verr
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE samples SET version=? WHERE id=?`, nv, id); err != nil {
+				return verr
+			}
 			_, err = tx.ExecContext(ctx,
-				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, note, source, created_at_ms)
-				 SELECT ?, id, version, ?, ?, ?, 'undo of previous operation', 'undo', ?
-				 FROM samples WHERE id=?`, ids.New("svs"), id, ns, ne, st, NowMs())
+				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
+				 VALUES(?,?,?,?,?,?,?,?,?,?)`,
+				ids.New("svs"), id, nv, ns, ne, st, neg, note, lbl, NowMs())
 			if err != nil {
 				return err
 			}
@@ -517,9 +545,16 @@ func (s *Store) Redo(ctx context.Context, sessionID string) (map[string]any, err
 			if raw, ok := e["state"].(string); ok && raw != "" {
 				st = raw
 			}
+			neg, _ := e["negativeClass"].(string)
+			note, _ := e["note"].(string)
+			lbl, _ := e["correctedLabel"].(string)
+			nv, verr := nextAnnotationVersion(tx, id)
+			if verr != nil {
+				return verr
+			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE samples SET start_ms=?, end_ms=?, state=?, version=version+1, updated_at_ms=? WHERE id=?`,
-				ns, ne, st, NowMs(), id); err != nil {
+				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?, version=?, updated_at_ms=? WHERE id=?`,
+				ns, ne, st, neg, note, lbl, nv, NowMs(), id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx,

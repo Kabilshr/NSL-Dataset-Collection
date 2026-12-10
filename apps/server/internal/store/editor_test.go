@@ -162,3 +162,68 @@ func TestUndoRedoPersistAndTruncateRedo(t *testing.T) {
 		t.Fatalf("redo must be invalidated: %+v", out)
 	}
 }
+
+func TestStage2UndoRedoScenarios(t *testing.T) {
+	st, sample := editorFixture(t)
+	ctx := context.Background()
+	dir := t.TempDir()
+	_ = dir
+	// Edits: auto 1000-4000 (repair), edit1 1500-3500, edit2 2000-3000
+	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: sample.Version, StartMs: ptrInt64(1500), EndMs: ptrInt64(3500), Note: ptrStr("first")}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: 0, StartMs: ptrInt64(2000), EndMs: ptrInt64(3000), Note: ptrStr("second")}); err == nil {
+		t.Fatal("stale version must conflict")
+	}
+	cur, _ := st.GetSample(ctx, sample.ID)
+	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, StartMs: ptrInt64(2000), EndMs: ptrInt64(3000), Note: ptrStr("second")}); err != nil {
+		t.Fatal(err)
+	}
+	expect := func(start, end int64, note string) {
+		t.Helper()
+		got, _ := st.GetSample(ctx, sample.ID)
+		if got.StartMs == nil || *got.StartMs != start || got.EndMs == nil || *got.EndMs != end {
+			t.Fatalf("want %d-%d, got %+v", start, end, got)
+		}
+		if note != "" && got.Note != note {
+			t.Fatalf("note %q != %q", got.Note, note)
+		}
+	}
+	expect(2000, 3000, "second")
+	if r, err := st.Undo(ctx, sample.SessionID); err != nil || r["undone"] != true {
+		t.Fatalf("undo1 %v %v", r, err)
+	}
+	expect(1500, 3500, "first")
+	if r, err := st.Undo(ctx, sample.SessionID); err != nil || r["undone"] != true {
+		t.Fatalf("undo2 %v %v", r, err)
+	}
+	expect(1000, 4000, "")
+	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
+		t.Fatalf("redo1 %v %v", r, err)
+	}
+	expect(1500, 3500, "first")
+	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
+		t.Fatalf("redo2 %v %v", r, err)
+	}
+	expect(2000, 3000, "second")
+	// Start-only preserves end; end-only preserves start.
+	cur, _ = st.GetSample(ctx, sample.ID)
+	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, StartMs: ptrInt64(2200)}); err != nil {
+		t.Fatal(err)
+	}
+	expect(2200, 3000, "")
+	cur, _ = st.GetSample(ctx, sample.ID)
+	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, EndMs: ptrInt64(3100)}); err != nil {
+		t.Fatal(err)
+	}
+	expect(2200, 3100, "")
+	// Version consistency: samples.version == MAX(sample_versions.version)
+	var sv, rv int
+	st.DB().QueryRowContext(ctx, `SELECT version FROM samples WHERE id=?`, sample.ID).Scan(&sv)
+	st.DB().QueryRowContext(ctx, `SELECT COALESCE(MAX(version),0) FROM sample_versions WHERE sample_id=?`, sample.ID).Scan(&rv)
+	if sv != rv {
+		t.Fatalf("version divergence: sample=%d revisions=%d", sv, rv)
+	}
+}
+
+func ptrStr(s string) *string { return &s }

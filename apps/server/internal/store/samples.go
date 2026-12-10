@@ -15,7 +15,8 @@ var ErrVersionConflict = errors.New("sample version conflict")
 func (s *Store) sampleColumns() string {
 	return `sm.id, sm.session_id, sm.label_ordinal, COALESCE(sl.sign_id,''), COALESCE(sl.label_ne,''),
 		sm.repetition_index, sm.state, sm.start_ms, sm.end_ms, sm.start_source, sm.end_source,
-		sm.confidence, sm.uncertainty_ms, sm.negative_class, sm.version, sm.created_at_ms, sm.updated_at_ms`
+		sm.confidence, sm.uncertainty_ms, sm.negative_class, sm.version, sm.created_at_ms, sm.updated_at_ms,
+		sm.note`
 }
 
 func scanSample(sc interface{ Scan(...any) error }) (Sample, error) {
@@ -23,7 +24,7 @@ func scanSample(sc interface{ Scan(...any) error }) (Sample, error) {
 	var start, end, unc sql.NullInt64
 	var conf sql.NullFloat64
 	err := sc.Scan(&v.ID, &v.SessionID, &v.LabelOrdinal, &v.SignID, &v.LabelNe, &v.RepetitionIndex, &v.State,
-		&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs)
+		&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note)
 	if err != nil {
 		return v, err
 	}
@@ -79,6 +80,7 @@ func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) 
 		LEFT JOIN session_labels sl ON sl.session_id=sm.session_id AND sl.ordinal=sm.label_ordinal WHERE sm.id=?`
 	d := SampleDetail{Versions: []SampleVersion{}}
 	sm, err := scanSample(s.db.QueryRowContext(ctx, q, id))
+	d.Note = sm.Note
 	if err != nil {
 		return d, err
 	}
@@ -269,7 +271,7 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 		var start, end, unc sql.NullInt64
 		var conf sql.NullFloat64
 		if err := rows.Scan(&v.ID, &v.SessionID, &v.LabelOrdinal, &v.SignID, &v.LabelNe, &v.RepetitionIndex, &v.State,
-			&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs,
+			&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note,
 			&v.ParticipantID, &v.ParticipantCode, &v.LabelEn, &v.SourceRelPath); err != nil {
 			return nil, nil, err
 		}

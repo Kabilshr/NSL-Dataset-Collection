@@ -217,6 +217,7 @@ type Sample struct {
 	Confidence      *float64 `json:"confidence,omitempty"`
 	UncertaintyMs   *int64   `json:"uncertaintyMs,omitempty"`
 	NegativeClass   string   `json:"negativeClass,omitempty"`
+	Note            string   `json:"note,omitempty"`
 	Version         int      `json:"version"`
 	CreatedAtMs     int64    `json:"createdAtMs"`
 	UpdatedAtMs     int64    `json:"updatedAtMs"`
@@ -237,6 +238,7 @@ type SampleVersion struct {
 
 type SampleDetail struct {
 	Sample
+	Note            string `json:"note,omitempty"`
 	FeaturesPath    string          `json:"featuresPath,omitempty"`
 	FeaturesVersion string          `json:"featuresVersion,omitempty"`
 	Model           string          `json:"model,omitempty"`
