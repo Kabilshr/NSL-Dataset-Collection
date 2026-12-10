@@ -1,0 +1,38 @@
+# Workflows (final)
+
+## Start
+`bun run start` → http://localhost:8787. Ctrl+C stops cleanly.
+
+## Collection
+Collect → enter volunteer name → NSLxx ID is reserved and shown → write it on the external
+consent form → Start session. Volunteer: intro → camera check → sign presentation →
+recording (Next/Try Again/Pause/End, Space/B/V) → completion → Next volunteer.
+
+## Review editor
+Recordings → Review (or `#/review/<sessionId>`). One streamed source video; Edited interval /
+Original proposal / Full source modes. Timeline: click-to-seek, drag start/end/move handles
+(one revision per drag), zoom, thumbnail density. Inspector: timestamps, note, label correction,
+reset. Autosave on field blur; approval saves first. Shortcuts: Space, I/O, ←/→ (≈frame),
+Shift+←/→ (1 s), J/K, A, R, L, Cmd/Ctrl+Z, Cmd/Ctrl+Shift+Z, Esc.
+
+## Bulk trim
+“Bulk trim…” → one double-ended slider of absolute offsets from the automatic proposals; scopes
+filter/selected; approved and individually-edited samples protected unless explicitly included;
+preview shows affected/protected/skipped; apply is one undoable operation.
+
+## Negative annotation
+“+ Negative” → mark in/out at playhead (or pick a suggestion), choose class, create (proposed).
+Suggestions require tracked low-movement evidence and are never persisted or approved automatically.
+
+## Processing
+“Process…” → explicit only. Shows approved/ready/outdated/failed/queued counts; queues
+version-snapshot clip + landmark jobs (one FFmpeg at a time). Editing marks assets outdated;
+approval does not render. Landmarks are sliced from existing features (clip-relative tMs +
+sourceTMs), never re-inferred.
+
+## Export
+Exports → name, format (videos | landmarks | both), include negatives → Create. Only approved,
+current-version, processed assets are included; missing/outdated assets are excluded with
+reasons. “Validate” checks files, checksums, decode, durations, landmark frame counts, duplicate
+ids, effective labels and name leakage. Manifests: manifest.json/csv/xlsx + checksums.sha256;
+effective labels used, expected labels retained as provenance.

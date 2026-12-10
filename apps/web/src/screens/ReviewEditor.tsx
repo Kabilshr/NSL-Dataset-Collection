@@ -267,8 +267,23 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         case "r": void reject(); break;
         case "i": if (active) { setDraft((d) => ({ ...d, start: String(Math.round(playheadMs)) })); } break;
         case "o": if (active) { setDraft((d) => ({ ...d, end: String(Math.round(playheadMs)) })); } break;
-        case "l": break;
-        case "Escape": setShortcutsOpen(false); break;
+        case "l":
+          event.preventDefault();
+          previewRef.current?.toggleLoop(); break;
+        case "ArrowLeft":
+          event.preventDefault();
+          previewRef.current?.seekTo(Math.max(0, (previewRef.current?.positionMs() ?? 0) - (event.shiftKey ? 1000 : 33)));
+          break;
+        case "ArrowRight":
+          event.preventDefault();
+          previewRef.current?.seekTo((previewRef.current?.positionMs() ?? 0) + (event.shiftKey ? 1000 : 33));
+          break;
+        case "Escape":
+          setShortcutsOpen(false);
+          if (active) {
+            setDraft({ start: String(active.startMs ?? ""), end: String(active.endMs ?? ""), note: active.note ?? "" });
+          }
+          break;
         default: break;
       }
     };
@@ -398,11 +413,11 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               </div>
               <label className="field" style={{ marginBottom: 0 }}>
                 <span className="field-label">Start (ms)</span>
-                <input type="number" value={draft.start} onChange={(e) => setDraft({ ...draft, start: e.target.value })} />
+                <input type="number" value={draft.start} onChange={(e) => setDraft({ ...draft, start: e.target.value })} onBlur={() => void save()} />
               </label>
               <label className="field" style={{ marginBottom: 0 }}>
                 <span className="field-label">End (ms)</span>
-                <input type="number" value={draft.end} onChange={(e) => setDraft({ ...draft, end: e.target.value })} />
+                <input type="number" value={draft.end} onChange={(e) => setDraft({ ...draft, end: e.target.value })} onBlur={() => void save()} />
               </label>
               <div className="hint">
                 edited {fmt((Number(draft.end) || 0) - (Number(draft.start) || 0))} ·
@@ -423,10 +438,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               </button>
               <label className="field" style={{ marginBottom: 0 }}>
                 <span className="field-label">Note</span>
-                <textarea rows={2} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} />
+                <textarea rows={2} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} onBlur={() => void save()} />
               </label>
               <div className="row">
-                <button type="button" className="button small" onClick={() => void save()} disabled={saveState === "saving"}>Save</button>
+                <span className="hint">Changes save when you leave a field; approval saves first.</span>
                 <button type="button" className="button small" onClick={() => void reset()}>Reset bounds</button>
               </div>
             </>

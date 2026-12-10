@@ -53,10 +53,19 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 		}
 		suffix := fmt.Sprintf("-v%d.mp4", smp.Version)
 		if asset, aerr := s.App.Store.Asset(ctx, smp.SessionID, "clip", smp.ID); aerr == nil && strings.HasSuffix(asset.RelPath, suffix) {
-			// Clip ready but landmarks may be missing; only the landmark job is needed.
+			// Clip exists but landmarks matter independently: if features exist and
+			// the landmark asset is missing/outdated, queue only that job.
 			if _, lerr := s.App.Store.Asset(ctx, smp.SessionID, "landmarks", smp.ID); lerr != nil {
-				if smp.ProcessingState != "ready" {
-					_ = s.App.Store.SetProcessingState(ctx, smp.ID, "ready")
+				if _, ferr := s.App.Store.Asset(ctx, smp.SessionID, "features", ""); ferr == nil {
+					if _, qerr := s.App.Store.EnqueueJob(ctx, "extract_sample_landmarks",
+						fmt.Sprintf("landmarks:%s:v%d", smp.ID, smp.Version), map[string]any{
+							"sampleId": smp.ID, "version": smp.Version,
+						}); qerr == nil {
+						_ = s.App.Store.SetProcessingState(ctx, smp.ID, "queued")
+						ids = append(ids, smp.ID)
+						queued++
+					}
+					continue
 				}
 			}
 		}

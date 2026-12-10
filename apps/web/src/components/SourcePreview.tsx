@@ -26,6 +26,8 @@ export interface SourcePreviewHandle {
   togglePlay(): void;
   seekTo(ms: number): void;
   positionMs(): number;
+  toggleLoop(): void;
+  getLoop(): boolean;
 }
 
 type Status = "loading" | "ready" | "seeking" | "unavailable" | "decode-error" | "unsupported";
@@ -161,7 +163,9 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     togglePlay: () => void togglePlay(),
     seekTo: (ms: number) => seekTo(ms),
     positionMs: () => (videoRef.current ? videoRef.current.currentTime * 1000 : 0),
-  }), [seekTo]);
+    toggleLoop: () => setLoop(!loop),
+    getLoop: () => loop,
+  }), [seekTo, loop]);
 
   useEffect(() => {
     const video = videoRef.current;

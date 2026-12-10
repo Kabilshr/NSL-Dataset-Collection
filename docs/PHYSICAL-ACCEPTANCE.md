@@ -1,0 +1,25 @@
+# Physical acceptance checklist (researcher)
+
+Automated evidence exists for: ingest durability, ingestion/recovery, annotation revisions,
+bulk trim atomicity, approval invalidation, processing version safety, landmark slicing,
+export eligibility/validation, UI workspace (browser, desktop viewport), shortcuts.
+
+## Requires the physical device / camera
+- [ ] Camera permission in Chrome/Edge on the collection laptop.
+- [ ] Framing: face, both hands, upper body visible; lighting checklist all green.
+- [ ] 5-label × 2-repetition test recording; verify continuity across presentations.
+- [ ] Try Again on a wrong sign; confirm source contains it and accepted clip excludes it.
+- [ ] Review playback: seeking, interval looping, original comparison on the recorded file.
+- [ ] Process 1–2 approved samples; verify clip + landmark files; validate export.
+- [ ] 30-minute and 60-minute memory tests (record peak RSS for server and browser).
+- [ ] External drive: register, record, finalize, remount, re-check.
+- [ ] Offline: disconnect network after setup; collection/review/processing must work.
+- [ ] Real NSL boundary accuracy with consented, annotated recordings (not automated).
+
+## Known limitations
+- Safari/mp4 capture unverified and disabled.
+- Handedness assumes mirrored MediaPipe input (unmirrored cameras may swap L/R).
+- Live quality checks require locally fetched models; otherwise show unavailable.
+- Structural dataset validation ≠ sign-language correctness.
+- Viewport screenshot matrix (1280/1440/1512) not automated; verified at the live desktop viewport only.
+- Pseudonymous facial footage is not anonymous.

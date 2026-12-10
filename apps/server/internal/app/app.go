@@ -411,6 +411,14 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
 		return jobs.Permanent(fmt.Errorf("clip duration %dms does not match interval %dms", dur, want))
 	}
+	// Re-check eligibility after rendering: an edit during processing must not
+	// publish this asset as current.
+	latest, lerr := a.Store.GetSample(ctx, p.SampleID)
+	if lerr != nil || latest.Version != p.Version || (latest.State != "reviewed" && latest.State != "exported") {
+		_ = os.Remove(outAbs)
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		return jobs.Permanent(errors.New("annotation changed during processing"))
+	}
 	sum, hashErr := fileSHA256(outAbs)
 	if hashErr != nil {
 		return hashErr
@@ -468,6 +476,12 @@ func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
 	if err != nil {
 		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
 		return jobs.Permanent(err)
+	}
+	latest, lerr := a.Store.GetSample(ctx, p.SampleID)
+	if lerr != nil || latest.Version != p.Version {
+		_ = os.Remove(outAbs)
+		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		return jobs.Permanent(errors.New("annotation changed during landmark processing"))
 	}
 	sum, _ := fileSHA256(outAbs)
 	info, _ := os.Stat(outAbs)

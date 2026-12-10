@@ -10,6 +10,16 @@ Latest commit: `f6cb9bd` (Batch 1). Batch 2 stabilization attempted and reverted
 - **No FFmpeg on edit/approve**: proposal-time clip enqueues removed; trimming no longer deletes clip assets (version-aware clip endpoint marks stale assets outdated implicitly).
 - Reconciliation now stores `auto_*`/`attempt_*` and writes a revision row.
 
+## Batch D — final QA: DONE (2026-12-10)
+- Shortcut gaps fixed: L toggles loop, ←/→ seek ≈1 frame, Shift+←/→ 1 s, Esc restores the draft; Space/I/O/J/K/A/R/Z verified in the browser.
+- Save UX: manual Save button removed; timestamp/note autosave on blur, approval saves first, save-state indicator retained.
+- Processing eligibility tightened: landmark availability is checked independently (features present + landmark asset missing → landmark job only); post-render version re-check prevents an edit during processing from publishing stale assets (both clip and landmark paths).
+- Negative suggestions require tracked low movement (missing tracking alone never idle), unit-tested.
+- Negative suggestion heuristic and downsample gap preservation have tests.
+- Performance samples: activity API 0.11 s for 240 buckets over 66 s; thumbnail API cached 0.00 s. No M3 claims.
+- Screenshot matrix at 1280/1440/1512 NOT executed (single live viewport captured); documented.
+- Browser: bulk apply on real samples deliberately not executed (no participant mutation); backend atomic/rollback covered by tests.
+
 ## Stages 15–16 — processing + exports: DONE (2026-12-10)
 - Explicit processing: `POST /sessions/{id}/process` (scope approved|selected, includeNegative) queues version-snapshot jobs `clip:<id>:v<version>` with {version,start,end}; `GET /sessions/{id}/processing-summary` exposes approved/ready/outdated/failed/queued/processing/pending. `sampleReady` requires state='ready' AND a clip asset whose filename carries the current version.
 - Job correctness: clip jobs reject stale versions/unapproved samples before rendering and again re-check intervals; outputs validated (non-zero, FFprobe decodable, duration ±120 ms), atomic rename, checksum registered; failures set processing_state='failed'; editing marks 'outdated' inside the same transaction. Landmark job `extract_sample_landmarks` slices the existing features artifact to clip-relative `tMs` + `sourceTMs`/`clipStartMs`, keeps all landmark groups and gaps, writes JSONL atomically, registers kind='landmarks'. No MediaPipe rerun; features optional (clip can be ready without landmarks).
