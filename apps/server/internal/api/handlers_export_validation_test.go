@@ -122,6 +122,22 @@ type validationResult struct {
 	} `json:"issues"`
 }
 
+func TestValidateUnknownNegativeWithoutSignID(t *testing.T) {
+	f := newValidationFixture(t)
+	sum := f.writeFile("landmarks/negative.jsonl", "{\"tMs\":0}\n")
+	f.writeManifest(store.Manifest{
+		FormatVersion: "manifest-v2",
+		Clips: []store.ManifestClip{{
+			SampleID: "smp_negative", NegativeClass: "unknown",
+			LandmarkPath: "landmarks/negative.jsonl", LandmarkSHA256: sum, LandmarkFrames: 1,
+		}},
+	}, true)
+	status, result := f.validate()
+	if status != http.StatusOK || !result.Valid {
+		t.Fatalf("approved negative should validate without positive sign ID: status=%d result=%+v", status, result)
+	}
+}
+
 func (f *validationFixture) validate() (int, validationResult) {
 	f.t.Helper()
 	resp, err := http.Post(f.srv.URL+"/api/v1/exports/"+validationExportID+"/validate", "application/json", nil)

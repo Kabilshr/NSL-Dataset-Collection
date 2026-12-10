@@ -55,6 +55,9 @@ func (s *Server) handleValidateExport(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	m := ex.Manifest
+	for _, problem := range checkExportRepresentations(ex.Dir, m) {
+		add("dataset", problem)
+	}
 
 	seen := map[string]bool{}
 	checked := 0
@@ -64,7 +67,7 @@ func (s *Server) handleValidateExport(w http.ResponseWriter, r *http.Request) {
 			add(c.SampleID, "duplicate sample record")
 		}
 		seen[c.SampleID] = true
-		if c.EffectiveSignID == "" {
+		if c.EffectiveSignID == "" && c.NegativeClass == "" {
 			add(c.SampleID, "missing effective sign id")
 		}
 		if c.RelPath == "" && c.LandmarkPath == "" {
