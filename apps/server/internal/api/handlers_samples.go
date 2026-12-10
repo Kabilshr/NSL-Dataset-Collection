@@ -261,12 +261,13 @@ func (s *Server) handleBulkTrim(w http.ResponseWriter, r *http.Request) {
 		EndOffsetMs     int64    `json:"endOffsetMs"`
 		SelectedIDs     []string `json:"selectedIds"`
 		IncludeApproved bool     `json:"includeApproved"`
+		IncludeEdited   bool     `json:"includeEdited"`
 		Preview         bool     `json:"preview"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	result, err := s.App.Store.BulkTrim(r.Context(), pathID(r, "sessionId"), in.StartOffsetMs, in.EndOffsetMs, in.SelectedIDs, in.IncludeApproved, in.Preview)
+	result, err := s.App.Store.BulkTrim(r.Context(), pathID(r, "sessionId"), in.StartOffsetMs, in.EndOffsetMs, in.SelectedIDs, in.IncludeApproved, in.IncludeEdited, in.Preview)
 	if err != nil {
 		mapStoreError(w, err)
 		return

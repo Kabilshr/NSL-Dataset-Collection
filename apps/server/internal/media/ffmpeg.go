@@ -235,3 +235,46 @@ func truncate(s string, n int) string {
 	}
 	return s[:n] + "..."
 }
+
+// Thumbnails renders `count` evenly spaced JPEG tiles covering the whole source
+// into outDir (0001.jpg …). One FFmpeg invocation; low resolution, cached by the
+// caller. Returns the tile file names in order.
+func (t Tool) Thumbnails(ctx context.Context, src, outDir string, durationMs int64, count int) ([]string, error) {
+	if t.FFmpeg == "" {
+		return nil, errors.New("ffmpeg not available")
+	}
+	if count < 4 || count > 200 {
+		return nil, errors.New("thumbnail count out of range")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return nil, err
+	}
+	durSec := float64(durationMs) / 1000.0
+	if durSec <= 0 {
+		return nil, errors.New("unknown source duration")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	fps := float64(count) / durSec
+	args := []string{"-hide_banner", "-loglevel", "error", "-y",
+		"-i", src,
+		"-vf", fmt.Sprintf("fps=%.6f,scale=160:-2", fps),
+		"-frames:v", fmt.Sprintf("%d", count),
+		"-q:v", "6",
+		filepath.Join(outDir, "%04d.jpg")}
+	if out, err := exec.CommandContext(ctx, t.FFmpeg, args...).CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("thumbnail generation failed: %v: %s", err, truncate(string(out), 300))
+	}
+	names := make([]string, 0, count)
+	for i := 1; i <= count; i++ {
+		name := fmt.Sprintf("%04d.jpg", i)
+		if _, err := os.Stat(filepath.Join(outDir, name)); err != nil {
+			continue
+		}
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return nil, errors.New("thumbnail generation produced no tiles")
+	}
+	return names, nil
+}

@@ -111,6 +111,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/v1/sessions/{sessionId}/events", s.handleRecordEvent)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/timeline", s.handleTimeline)
 	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/source", s.handleSource)
+	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/thumbs", s.handleSessionThumbs)
+	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/thumbs/{count}/{file}", s.handleThumbFile)
 
 	mux.HandleFunc("GET /api/v1/samples", s.handleListSamples)
 	mux.HandleFunc("GET /api/v1/samples/{sampleId}", s.handleGetSample)

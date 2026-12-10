@@ -280,6 +280,8 @@ export interface Timeline {
 export interface Sample {
   expectedLabelEn?: string;
   correctedLabel?: string;
+  labelEn?: string;
+  note?: string;
   effectiveSignId?: string;
   effectiveLabelNe?: string;
   effectiveLabelEn?: string;

@@ -682,6 +682,47 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/Timeline" }
+  /api/v1/sessions/{sessionId}/thumbs:
+    get:
+      tags: [sessions]
+      operationId: sessionThumbs
+      description: Cached low-resolution timeline tiles derived from the immutable source (one bounded FFmpeg pass).
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - name: count
+          in: query
+          schema: { type: integer, enum: [20, 40, 80, 160] }
+      responses:
+        "200":
+          description: tile list (ready=false while generating)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ready: { type: boolean }
+                  tiles:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        tMs: { type: integer, format: int64 }
+                        url: { type: string }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/sessions/{sessionId}/thumbs/{count}/{file}:
+    get:
+      tags: [sessions]
+      operationId: sessionThumbFile
+      parameters:
+        - $ref: "#/components/parameters/SessionId"
+        - { name: count, in: path, required: true, schema: { type: integer } }
+        - { name: file, in: path, required: true, schema: { type: string } }
+      responses:
+        "200":
+          description: JPEG tile
+          content:
+            image/jpeg:
+              schema: { type: string, format: binary }
   /api/v1/sessions/{sessionId}/source:
     get:
       tags: [sessions]

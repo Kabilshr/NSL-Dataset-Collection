@@ -399,7 +399,7 @@ func (s *Store) CorrectLabel(ctx context.Context, sampleID, signID string, expec
 
 // BulkTrim applies absolute trim offsets to the automatic proposal boundaries.
 // preview=true returns the affected/protected counts without writing.
-func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, endOffsetMs int64, selectedIDs []string, includeApproved, preview bool) (map[string]any, error) {
+func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, endOffsetMs int64, selectedIDs []string, includeApproved, includeEdited, preview bool) (map[string]any, error) {
 	if startOffsetMs < 0 || endOffsetMs < 0 {
 		return nil, fmt.Errorf("%w: negative removal offsets", ErrInvalidBoundary)
 	}
@@ -458,7 +458,7 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 				protected = append(protected, map[string]any{"id": r.id, "reason": "approved"})
 				continue
 			}
-			if manuallyEdited && !includeApproved {
+			if manuallyEdited && !includeEdited {
 				protected = append(protected, map[string]any{"id": r.id, "reason": "individually edited"})
 				continue
 			}
