@@ -1340,6 +1340,63 @@ paths:
         "404":
           $ref: "#/components/responses/Error"
 
+  /api/v1/explorer/samples/{sampleId}/thumbnail:
+    get:
+      operationId: explorerSampleThumbnail
+      description: A bounded cached source-recording midpoint frame, not a processed clip.
+      parameters: [{ $ref: "#/components/parameters/SampleId" }]
+      responses:
+        "200":
+          description: JPEG source frame
+          content: { image/jpeg: { schema: { type: string, format: binary } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/explorer/sessions/{sessionId}/thumbnail:
+    get:
+      operationId: explorerSessionThumbnail
+      description: A bounded cached source-recording midpoint frame.
+      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      responses:
+        "200":
+          description: JPEG source frame
+          content: { image/jpeg: { schema: { type: string, format: binary } } }
+        "409": { $ref: "#/components/responses/Error" }
+        "503": { $ref: "#/components/responses/Error" }
+  /api/v1/explorer/exports/{exportId}/files:
+    get:
+      operationId: explorerExportFiles
+      description: Paginated, manifest-backed list of a completed export snapshot.
+      parameters:
+        - { name: exportId, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: Manifest-backed export files }
+        "409": { $ref: "#/components/responses/Error" }
+  /api/v1/explorer/exports/{exportId}/file:
+    get:
+      operationId: explorerExportFile
+      description: Stream a manifest-allowlisted export file.
+      parameters:
+        - { name: exportId, in: path, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: download, in: query, schema: { type: integer, enum: [1] } }
+      responses:
+        "200": { description: File stream }
+        "404": { $ref: "#/components/responses/Error" }
+  /api/v1/explorer/exports/{exportId}/preview:
+    get:
+      operationId: explorerExportLandmarkPreview
+      description: Bounded preview of a manifest-allowlisted landmark file.
+      parameters:
+        - { name: exportId, in: path, required: true, schema: { type: string } }
+        - { name: path, in: query, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500 } }
+        - { name: offset, in: query, schema: { type: integer, minimum: 0 } }
+      responses:
+        "200": { description: Bounded JSONL preview }
+        "404": { $ref: "#/components/responses/Error" }
+
 components:
   parameters:
     SessionId:
