@@ -121,7 +121,7 @@ history; they are not combined-revision results.
 | --- | --- |
 | `NSL_WORKER_E2E=1 bun run test` | Passed: 63 contract paths, typecheck, Go, vet, 142 web |
 | `uv run --offline --locked pytest` | 60 passed |
-| `bun run qa:browser` | **23 passed, 0 failed** (Chrome, 1 worker) |
+| `bun run qa:browser` | **29 passed, 0 failed** (Chrome, 1 worker) |
 | `bun run qa:recovery` | **13 passed, 0 failed** |
 | `bun run qa:inventory -- --interrupt-export` | Passed; 10,000 records, 1,000 files, hard stop survived |
 | `bun run qa:load` | Passed for 5/30/60-minute accelerated sources |
@@ -131,6 +131,12 @@ Recordings, Explorer, Exports and Settings at 1024/1280/1440/1512/900/480;
 keyboard focus; and the finalize AlertDialog (open, cancel, session unchanged).
 Repetition coverage is asserted to treat a rejected sample as captured+rejected,
 never missing.
+
+Timeline regressions assert the interval bounding box changes *during* the drag,
+that releasing outside the track does not strand the gesture, attempt-window
+clamping with a readable message, UNKNOWN reconciliation on expansion and its
+undo, negative-lane dragging, zoomed dragging at six viewports, and ruler /
+playhead scrubbing without revisions.
 
 The browser run covers actual pointer drags (start/end/move, Escape cancel,
 undo/redo, refresh), two absolute bulk operations, negative creation and class

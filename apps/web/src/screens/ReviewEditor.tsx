@@ -242,16 +242,20 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
   const persistDraft = useCallback(async (id: string, start: number, end: number) => {
     const target = samples.find((s) => s.id === id);
-    if (!target) return;
+    if (!target) return { ok: false, message: "This annotation is no longer loaded." };
     setSaveState("saving");
     try {
       const next = await api.updateSample(id, { expectedVersion: target.version, startMs: start, endMs: end } as never);
       mergeDetail(next);
       setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
       setSaveState("saved");
+      setError(null);
+      return { ok: true };
     } catch (err) {
+      const message = errorMessage(err);
       setSaveState("failed");
-      setError(errorMessage(err));
+      setError(message);
+      return { ok: false, message };
     }
   }, [api, mergeDetail, samples]);
 
@@ -593,7 +597,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         onSeek={(ms) => { setPlayheadMs(ms); setSeekRequest(ms); }}
         onSelect={toggleSelect}
         onDraftChange={(id, start, end) => { setDraft((d) => ({ ...d, start: String(start), end: String(end) })); void id; }}
-        onCommit={(id, start, end) => void persistDraft(id, start, end)}
+        onCommit={persistDraft}
         onThumbs={loadThumbs}
         thumbCount={thumbCount}
         onThumbCountChange={setThumbCount}

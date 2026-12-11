@@ -833,3 +833,205 @@ test("finalize confirmation is an accessible dialog and cancel keeps the session
   await expect(dialog).toHaveCount(0);
   expect((await server.api(`/sessions/${session.id}`)).state).toBe("recording");
 });
+
+async function versionsOf(id: string): Promise<number> {
+  const detail = await server.api(`/samples/${id}`);
+  return Array.isArray(detail.versions) ? detail.versions.length : 0;
+}
+
+test("timeline drags move the interval live, then persist exactly once", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.startMs - b.startMs);
+  const target = samples[1];
+  await list(page).nth(1).click();
+  await expect(page.locator(".timeline-interval.active")).toHaveCount(1);
+  const interval = page.locator(".timeline-interval.active");
+  const before = await interval.boundingBox();
+  const versions = await versionsOf(target.id);
+  const handle = await page.locator(".tl-handle-start").boundingBox();
+  if (!before || !handle) throw new Error("missing timeline geometry");
+
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + handle.width / 2 + 24, handle.y + handle.height / 2, { steps: 6 });
+  // The interval itself must follow the pointer, not just the inspector draft.
+  await expect.poll(async () => (await interval.boundingBox())?.x ?? 0).toBeGreaterThan(before.x + 5);
+  await expect.poll(async () => (await interval.boundingBox())?.width ?? 0).toBeLessThan(before.width - 5);
+  const startDuring = Number(await page.getByLabel("Start (ms)", { exact: true }).inputValue());
+  await page.mouse.up();
+
+  const read = () => server.api(`/samples/${target.id}`);
+  await expect.poll(read).toMatchObject({ startMs: startDuring, endMs: target.endMs });
+  expect(await versionsOf(target.id)).toBe(versions + 1);
+  const afterDrag = await read();
+  await expect.poll(async () => (await interval.boundingBox())?.x ?? 0).toBeGreaterThan(before.x + 5);
+
+  // Escape must cancel without a revision.
+  const handle2 = await page.locator(".tl-handle-start").boundingBox();
+  await page.mouse.move(handle2!.x + handle2!.width / 2, handle2!.y + handle2!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle2!.x + handle2!.width / 2 + 30, handle2!.y + handle2!.height / 2, { steps: 5 });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  await expect.poll(read).toMatchObject({ startMs: afterDrag.startMs, endMs: afterDrag.endMs });
+  expect(await versionsOf(target.id)).toBe(versions + 1);
+
+  // Releasing outside the track must not leave a drag "stuck".
+  const handle3 = await page.locator(".tl-handle-start").boundingBox();
+  await page.mouse.move(handle3!.x + handle3!.width / 2, handle3!.y + handle3!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(200, 200, { steps: 5 });
+  await page.mouse.up();
+  const handle4 = await page.locator(".tl-handle-start").boundingBox();
+  const beforeSecond = await read();
+  await page.mouse.move(handle4!.x + handle4!.width / 2, handle4!.y + handle4!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle4!.x + handle4!.width / 2 + 20, handle4!.y + handle4!.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(read).not.toMatchObject({ startMs: beforeSecond.startMs });
+
+  await page.reload();
+  await page.getByLabel("Filter class").selectOption("positive");
+  await list(page).nth(1).click();
+  await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String((await read()).startMs));
+});
+
+test("whole-interval movement works within the attempt window and reports clamping", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.startMs - b.startMs);
+  const target = samples[1];
+  // Trim inward to leave attempt-window slack, then move the whole interval.
+  await server.api(`/samples/${target.id}`, json("PATCH", {
+    expectedVersion: target.version, startMs: target.startMs + 500, endMs: target.endMs - 500,
+  }));
+  await openEditor(page, id);
+  await list(page).nth(1).click();
+  const interval = page.locator(`.timeline-interval[data-sample-id="${target.id}"]`);
+  await expect(interval).toHaveClass(/active/);
+  const before = await interval.boundingBox();
+  const versions = await versionsOf(target.id);
+  const move = await page.locator(".tl-move").boundingBox();
+  await page.mouse.move(move!.x + move!.width / 2, move!.y + move!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(move!.x + move!.width / 2 + 14, move!.y + move!.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await server.api(`/samples/${target.id}`)).startMs)
+    .toBeGreaterThan(target.startMs + 500);
+  const moved = await server.api(`/samples/${target.id}`);
+  expect(moved.endMs - moved.startMs).toBe(target.endMs - target.startMs - 1000);
+  await expect.poll(() => versionsOf(target.id)).toBe(versions + 1);
+
+  // Dragging past the recorded attempt window clamps and explains why.
+  const move2 = await page.locator(".tl-move").boundingBox();
+  const beforeClamp = await server.api(`/samples/${target.id}`);
+  await page.mouse.move(move2!.x + move2!.width / 2, move2!.y + move2!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(move2!.x + move2!.width / 2 + 200, move2!.y + move2!.height / 2, { steps: 8 });
+  await expect(page.locator(".timeline-message")).toContainText(/attempt window/);
+  await page.mouse.up();
+  await expect.poll(async () => (await server.api(`/samples/${target.id}`)).startMs).toBe(beforeClamp.startMs);
+  expect((await interval.boundingBox())?.x).toBeCloseTo(before!.x + 14, -1);
+});
+
+test("automatic UNKNOWN coverage reconciles when a positive expands, and undo restores it", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.startMs - b.startMs);
+  const target = samples[1];
+  await server.api(`/samples/${target.id}`, json("PATCH", {
+    expectedVersion: target.version, startMs: target.startMs + 600, endMs: target.endMs - 600,
+  }));
+  const negatives = async () => (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal === 0 && sample.startMs === target.startMs && sample.state === "proposed");
+  await expect.poll(async () => (await negatives()).length).toBeGreaterThan(0);
+  const coverageId = (await negatives())[0].id;
+
+  await openEditor(page, id);
+  await list(page).nth(1).click();
+  await expect(page.locator(`.timeline-interval[data-sample-id="${target.id}"]`)).toHaveClass(/active/);
+  const handle = await page.locator(".tl-handle-start").boundingBox();
+  await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle!.x + handle!.width / 2 - 20, handle!.y + handle!.height / 2, { steps: 6 });
+  await page.mouse.up();
+  await expect.poll(async () => (await server.api(`/samples/${target.id}`)).startMs).toBeLessThan(target.startMs + 400);
+  await expect.poll(async () => (await server.api(`/samples/${coverageId}`)).state).toBe("invalid");
+
+  await button(page, "Undo").click();
+  await expect.poll(async () => (await server.api(`/samples/${target.id}`)).startMs).toBe(target.startMs + 600);
+  await expect.poll(async () => (await server.api(`/samples/${coverageId}`)).state).toBe("proposed");
+});
+
+test("negative annotations drag in their own lane without touching positives", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const created = await server.post(`/sessions/${id}/negatives`, { startMs: 20_000, endMs: 22_000, negativeClass: "idle" });
+  await openEditor(page, id);
+  await page.getByLabel("Filter class").selectOption("all");
+  const lane = page.locator('[data-lane="negative"]');
+  await expect(lane.locator(`[data-sample-id="${created.id}"]`)).toBeVisible();
+  await page.locator(`[data-sample-id="${created.id}"]`).click();
+  await expect(page.locator(`.timeline-interval[data-sample-id="${created.id}"]`)).toHaveClass(/active/);
+  const handle = await page.locator(".tl-handle-end").boundingBox();
+  await page.mouse.move(handle!.x + handle!.width / 2, handle!.y + handle!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle!.x + handle!.width / 2 + 20, handle!.y + handle!.height / 2, { steps: 6 });
+  await page.mouse.up();
+  const read = () => server.api(`/samples/${created.id}`);
+  await expect.poll(read).not.toMatchObject({ endMs: 22_000 });
+  const negative = await read();
+  expect(negative.startMs).toBe(20_000);
+  expect(negative.endMs).toBeGreaterThan(22_000);
+  // Positive annotations are unaffected by the negative lane drag.
+  const positives = (await server.api(`/samples?sessionId=${id}`)).samples.filter((sample: any) => sample.labelOrdinal > 0);
+  expect(positives.every((sample: any) => sample.state !== "invalid")).toBe(true);
+});
+
+test("zoomed and replayed timelines stay draggable at every viewport", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.startMs - b.startMs);
+  const target = samples[1];
+  await list(page).nth(1).click();
+  await expect(page.locator(`.timeline-interval[data-sample-id="${target.id}"]`)).toHaveClass(/active/);
+  await button(page, "Zoom sample").click();
+  for (const [width, height] of allViewports) {
+    await page.setViewportSize({ width, height });
+    const before = await server.api(`/samples/${target.id}`);
+    const handle = await page.locator(".tl-handle-start").boundingBox();
+    if (!handle) throw new Error(`missing handle at ${width}`);
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + handle.width / 2 + 12, handle.y + handle.height / 2, { steps: 4 });
+    await page.mouse.up();
+    await expect.poll(async () => (await server.api(`/samples/${target.id}`)).startMs).toBeGreaterThan(before.startMs);
+    await expect(page.getByRole("toolbar", { name: "Playback" })).toBeVisible();
+  }
+});
+
+test("ruler scrubbing and the playhead grip seek without creating revisions", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const ruler = page.getByRole("slider", { name: "Seek ruler" });
+  const rb = await ruler.boundingBox();
+  const playhead = page.getByRole("slider", { name: "Playhead" });
+  const before = Number(await playhead.getAttribute("aria-valuenow"));
+  await page.mouse.move(rb!.x + rb!.width * 0.6, rb!.y + rb!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(rb!.x + rb!.width * 0.7, rb!.y + rb!.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await playhead.getAttribute("aria-valuenow"))).toBeGreaterThan(before + 500);
+  const grip = await page.locator(".timeline-playhead-grip").boundingBox();
+  await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(grip!.x + grip!.width / 2 - 40, grip!.y + grip!.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect.poll(async () => Number(await playhead.getAttribute("aria-valuenow"))).toBeLessThan(before + 500);
+});

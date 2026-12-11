@@ -1,5 +1,30 @@
 # Project state
 
+## Timeline dragging: researcher-observed failure fixed (2026-12-11)
+- Root causes (reproduced with real pointer events):
+  1. Intervals rendered only from persisted samples; `onDraftChange` updated the
+     inspector but never the timeline geometry, so a drag produced no visible
+     movement and was read as "not draggable".
+  2. Drag state was cleared only by pointer events on the timeline track. A
+     release outside it left a drag active forever, so every later drag was
+     ignored and stale moves mutated the wrong interval.
+  3. Whole-interval moves are bounded by the recorded attempt window; the
+     rejection was silent, so common moves snapped back without explanation.
+  4. Rejected/historical intervals were drawn full-height in the same lane as
+     active ones, which looked like forbidden overlaps. A read-only audit of the
+     real database found **0 active overlap pairs**; the apparent overlap was
+     historical rendering.
+- Fix: `components/timeline/useTimelineDrag` owns one coordinate system and drag
+  state, listens on `window` for move/up/cancel/blur, renders a live preview,
+  clamps to attempt/source bounds with a visible message, commits once on release
+  and surfaces backend conflicts. Timeline now has two compact lanes (signs /
+  no sign), striped non-interactive history bars, 14 px handles with keyboard
+  nudging, ruler scrubbing and a draggable playhead grip.
+- Regression: 6 new browser tests (live movement before release, release outside,
+  attempt clamp, UNKNOWN reconciliation + undo, negative-lane drag, zoomed drag
+  at six viewports, ruler/playhead); 29/29 browser tests pass.
+- Researcher manual drag acceptance remains pending for the next session.
+
 ## Shared component migration (2026-12-11)
 - Migrated Collect, Vocabulary, Recordings, Settings, Exports, Explorer and the
   volunteer flow to `components/ui` (Button, Input, Select, Checkbox, Table,

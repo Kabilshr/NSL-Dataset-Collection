@@ -27,6 +27,9 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
       interval and persisted offsets on the collection laptop.
 - [ ] Check every admin screen and the volunteer flow at the collection laptop
       width; confirm the shared controls, dialogs and tables remain usable.
+- [ ] Retest dragging on the collection laptop: both handles, whole interval,
+      release outside the track, zoomed, and a positive expanding into grey
+      UNKNOWN coverage. Researcher drag acceptance is still pending.
 - [ ] Resize the timeline and collapse both panels at 1024×768 and below; open
       the Sheet drawers on the tablet/phone widths used in the field.
 

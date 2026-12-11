@@ -39,6 +39,13 @@ Work through these points and report findings as `file:line` items. Fix or file 
 - [ ] Radix primitives are not mixed with an equivalent Base UI implementation for the same role.
 - [ ] Domain-only controls (timeline, playback, overlay) remain custom and are not replaced by generic widgets.
 
+## Timeline interaction
+- [ ] Dragging an interval or handle moves it visibly under the pointer before release.
+- [ ] Rejecting a drag outside the track leaves no stuck state; a second drag still works.
+- [ ] Attempt-window constraints show a readable message instead of a silent snap-back.
+- [ ] Positive and negative/UNKNOWN lanes are separate; historical bars are non-interactive.
+- [ ] Ruler scrubbing and the playhead grip seek without creating revisions.
+
 ## Function
 - [ ] Data comes from the API; loading, empty and error states exist for every async view.
 - [ ] Recording continuity: the camera stream never remounts on state changes; presentation overlay is a sibling of the video element.

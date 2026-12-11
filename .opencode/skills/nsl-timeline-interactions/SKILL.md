@@ -11,6 +11,9 @@ mutation, not a visual gesture.
 
 ## Non-negotiable invariants
 
+0. **The interval must move under the pointer.** Render the active interval
+   from the live drag preview, never only from persisted samples. A gesture that
+   changes the inspector draft but not the interval reads as "not draggable".
 1. **One revision per completed gesture.** Pointer down → move → up inside one
    gesture produces exactly one persisted edit. A cancelled gesture (Escape,
    pointer cancel, lost capture) produces none and restores the draft.
@@ -18,18 +21,31 @@ mutation, not a visual gesture.
    `samples` during pointer-up; the prop array is stale until the parent refetch.
    Keep the live `{start, end}` in the pointer ref (see `Timeline.tsx`
    `dragBounds`/`endDrag`).
-3. **Pointer capture.** Capture on the element that received `pointerdown`, and
-   ignore events whose `pointerId` differs. Release on up/cancel.
+3. **Window-level pointer ownership.** Observe `pointermove`/`pointerup`/
+   `pointercancel` on `window`, keyed by `pointerId`. Pointer capture on the
+   track is only a convenience: if `pointerup` happens outside the short track
+   (header, inspector, outside the window) and the drag state is not cleared,
+   every later drag is ignored and a stale drag mutates the wrong interval.
+   Clear on `pointerup`, `pointercancel`, `Escape` and window blur.
+4. **Clamp to the recorded attempt window and say so.** A whole-interval move
+   or handle drag is limited to `attemptStartMs…attemptEndMs` (source bounds for
+   negatives). When clamping occurs, show a visible message such as
+   "Limited to the recorded attempt window …". Never silently snap back.
 4. **Offsets stay absolute.** Bulk trim offsets are measured from the automatic
    proposal (`autoStartMs`/`autoEndMs`), never from the currently edited value and
    never cumulative across repeated applies.
-5. **Two handles, one track.** Beginning trim grows left→centre, ending trim
+5. **Lanes.** Render positives and negatives/UNKNOWN in two compact rows.
+   Rejected/skipped intervals are thin, striped, non-interactive history bars;
+   they must not look like active overlaps or intercept handles.
+6. **Two handles, one track.** Beginning trim grows left→centre, ending trim
    grows right→centre; the retained interval is between them. Never let one
    handle's drag mutate the other offset.
 6. **Number and handle share one state.** Numeric inputs, slider handles and the
    preview all read the same `beginMs`/`endMs` values. There is no second source
    of truth.
-7. **Keyboard parity.** Handles are `role="slider"` with `aria-valuemin/max/now`,
+7. **Ruler and playhead.** The ruler scrubs on pointer down and drag; the
+   playhead grip is a distinct draggable control. Neither creates revisions.
+8. **Keyboard parity.** Handles are `role="slider"` with `aria-valuemin/max/now`,
    arrow keys ±1 step, PageUp/PageDown ±10 steps, Home/End to the extremes, and
    `preventDefault` so the page does not scroll.
 8. **Protected intervals stay protected.** Overlap and rejected-attempt rules are
@@ -54,11 +70,16 @@ interactions stay custom.
 ## Test recipe (extend `scripts/qa/browser.spec.ts`)
 
 1. Drag each handle with real `page.mouse` events (not `dispatchEvent`).
-2. Assert the numeric input value equals the handle position before release.
+2. Assert the **interval bounding box** changes before `mouse.up` — this is the
+   regression that synthetic tests previously missed.
+2b. Release a drag outside the track, then start a second drag and assert it
+   still works (stale-drag guard).
+2c. Drag past the attempt window and assert the clamp message plus no revision.
 3. Assert exactly `version + 1` after release and the exact persisted
    `startMs`/`endMs` derived from the drag displacement.
 4. Press Escape mid-drag; assert no version change.
 5. Assert Undo restores the pre-drag bounds and Redo restores the committed ones.
+   Count revisions via the sample's `versions` length: exactly one per gesture.
 6. Reload and assert the committed bounds survive.
 7. For the bulk slider, drag both handles, assert both numeric fields, apply,
    assert per-sample offsets from `autoStartMs`/`autoEndMs`, then Undo/Redo.

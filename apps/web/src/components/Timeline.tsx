@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, useEffect } from "react";
 import type { Sample } from "@nsl/contracts";
 import { Button } from "./ui/button";
+import { useTimelineDrag, type CommitResult } from "./timeline/useTimelineDrag";
 
 export interface TimelineProps {
   sessionId: string;
@@ -16,13 +17,11 @@ export interface TimelineProps {
   onSeek(ms: number): void;
   onSelect(id: string, add: boolean): void;
   onDraftChange(id: string, start: number, end: number): void;
-  onCommit(id: string, start: number, end: number): void;
+  onCommit(id: string, start: number, end: number): Promise<CommitResult>;
   onThumbs(count: number): Promise<Array<{ tMs: number; url: string }>>;
   onThumbCountChange(count: number): void;
   thumbCount: number;
 }
-
-type DragKind = "start" | "end" | "move";
 
 function msToPct(ms: number, zoom: { start: number; end: number }): number {
   const span = Math.max(1, zoom.end - zoom.start);
@@ -35,27 +34,29 @@ function fmt(ms: number): string {
   return `${m}:${(s - m * 60).toFixed(2).padStart(5, "0")}`;
 }
 
+const historical = (sample: Sample) => sample.state === "invalid" || sample.state === "skipped";
+
 export function Timeline(props: TimelineProps) {
-  const { sessionId, heightPx = 190, durationMs, samples, selectedIds, activeId, playheadMs, zoom, onZoomChange, onSeek, onSelect, onDraftChange, onCommit, thumbCount, onThumbCountChange, onThumbs } = props;
+  const {
+    sessionId, heightPx = 190, durationMs, samples, selectedIds, activeId, playheadMs, zoom,
+    onZoomChange, onSeek, onSelect, onDraftChange, onCommit, thumbCount, onThumbCountChange, onThumbs,
+  } = props;
   const laneRef = useRef<HTMLDivElement | null>(null);
   const [tiles, setTiles] = useState<Array<{ tMs: number; url: string }>>([]);
   const [thumbsReady, setThumbsReady] = useState(false);
-  const dragRef = useRef<{ kind: DragKind; id: string; start0: number; end0: number; x0: number; pointerId: number } | null>(null);
 
-  useEffect(() => {
-    const cancel = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || !dragRef.current) return;
-      const drag = dragRef.current;
-      dragRef.current = null;
-      onDraftChange(drag.id, drag.start0, drag.end0);
-    };
-    window.addEventListener("keydown", cancel);
-    return () => window.removeEventListener("keydown", cancel);
-  }, [onDraftChange]);
+  const drag = useTimelineDrag({
+    laneRef,
+    zoom,
+    durationMs,
+    samples,
+    onPreview: onDraftChange,
+    onCommit,
+    onPlayhead: onSeek,
+  });
 
   const active = useMemo(() => samples.find((s) => s.id === activeId) ?? null, [samples, activeId]);
 
-  // Thumbnails: load for the zoom window; poll while generating.
   useEffect(() => {
     let cancelled = false;
     let timer = 0;
@@ -80,71 +81,26 @@ export function Timeline(props: TimelineProps) {
     };
   }, [sessionId, thumbCount, onThumbs]);
 
-  const visible = samples.filter((s) => {
-    if (s.startMs == null || s.endMs == null) return false;
-    return s.endMs >= zoom.start && s.startMs <= zoom.end;
+  const visible = samples.filter((sample) => {
+    if (sample.startMs == null || sample.endMs == null) return false;
+    return sample.endMs >= zoom.start && sample.startMs <= zoom.end;
   });
+  const positives = visible.filter((sample) => sample.labelOrdinal > 0);
+  const negatives = visible.filter((sample) => sample.labelOrdinal === 0);
 
-  function pctFromClientX(x: number): number {
-    const lane = laneRef.current;
-    if (!lane) return zoom.start;
-    const rect = lane.getBoundingClientRect();
-    const ratio = Math.min(1, Math.max(0, (x - rect.left) / rect.width));
-    return Math.round(zoom.start + ratio * (zoom.end - zoom.start));
-  }
-
-  function beginDrag(e: React.PointerEvent, kind: DragKind, sample: Sample) {
-    if (e.button !== 0 || dragRef.current || sample.startMs == null || sample.endMs == null) return;
-    e.preventDefault();
-    e.stopPropagation();
-    (e.target as Element).setPointerCapture?.(e.pointerId);
-    dragRef.current = { kind, id: sample.id, start0: sample.startMs, end0: sample.endMs, x0: e.clientX, pointerId: e.pointerId };
-  }
-
-  function dragBounds(e: React.PointerEvent) {
-    const d = dragRef.current;
-    if (!d || d.pointerId !== e.pointerId) return;
-    const delta = pctFromClientX(e.clientX) - pctFromClientX(d.x0);
-    const dur = d.end0 - d.start0;
-    let start = d.start0;
-    let end = d.end0;
-    if (d.kind === "start") start = Math.min(d.end0 - 100, Math.max(0, d.start0 + delta));
-    if (d.kind === "end") end = Math.max(d.start0 + 100, Math.min(durationMs, d.end0 + delta));
-    if (d.kind === "move") {
-      start = Math.max(0, Math.min(durationMs - dur, d.start0 + delta));
-      end = start + dur;
+  /** Geometry follows the live drag preview, so the interval moves while dragging. */
+  const boundsOf = (sample: Sample) => {
+    if (drag.preview && drag.preview.id === sample.id) {
+      return { start: drag.preview.start, end: drag.preview.end };
     }
-    return { ...d, start: Math.round(start), end: Math.round(end) };
-  }
+    return { start: sample.startMs!, end: sample.endMs! };
+  };
 
-  function moveDrag(e: React.PointerEvent) {
-    const bounds = dragBounds(e);
-    if (bounds) onDraftChange(bounds.id, bounds.start, bounds.end);
-  }
-
-  function endDrag(e: React.PointerEvent) {
-    const bounds = dragBounds(e);
-    if (!bounds) return;
-    dragRef.current = null;
-    onDraftChange(bounds.id, bounds.start, bounds.end);
-    if (bounds.start !== bounds.start0 || bounds.end !== bounds.end0) {
-      onCommit(bounds.id, bounds.start, bounds.end);
-    }
-  }
-
-  function cancelDrag(e: React.PointerEvent) {
-    const d = dragRef.current;
-    if (!d || d.pointerId !== e.pointerId) return;
-    dragRef.current = null;
-    onDraftChange(d.id, d.start0, d.end0);
-  }
-
-  const stateClass = (s: Sample) => {
-    if (s.state === "invalid") return "tl-invalid";
-    if (s.state === "skipped") return "tl-skipped";
-    if (s.labelOrdinal === 0) return s.state === "reviewed" ? "tl-neg-approved" : "tl-negative";
-    if (s.state === "reviewed") return "tl-approved";
-    if (s.state === "proposed" || s.state === "pending" || s.state === "provisional") return "tl-pending";
+  const stateClass = (sample: Sample) => {
+    if (sample.state === "invalid") return "tl-invalid";
+    if (sample.state === "skipped") return "tl-skipped";
+    if (sample.labelOrdinal === 0) return sample.state === "reviewed" ? "tl-neg-approved" : "tl-negative";
+    if (sample.state === "reviewed") return "tl-approved";
     return "tl-pending";
   };
 
@@ -155,6 +111,79 @@ export function Timeline(props: TimelineProps) {
     for (let t = Math.ceil(zoom.start / step) * step; t <= zoom.end; t += step) out.push(t);
     return out;
   }, [zoom]);
+
+  function seekAt(clientX: number) {
+    const rect = laneRef.current?.getBoundingClientRect();
+    if (!rect) return;
+    const ratio = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+    onSeek(Math.round(zoom.start + ratio * (zoom.end - zoom.start)));
+  }
+
+  function interval(sample: Sample) {
+    const { start, end } = boundsOf(sample);
+    const left = msToPct(start, zoom);
+    const width = Math.max(0.4, msToPct(end, zoom) - left);
+    const selected = selectedIds.includes(sample.id);
+    const isActive = activeId === sample.id;
+    const isHistorical = historical(sample);
+    return (
+      <div
+        key={sample.id}
+        data-sample-id={sample.id}
+        data-lane={sample.labelOrdinal > 0 ? "positive" : "negative"}
+        data-state={sample.state}
+        className={`timeline-interval ${stateClass(sample)}${selected ? " selected" : ""}${isActive ? " active" : ""}${isHistorical ? " tl-historical" : ""}`}
+        style={{ left: `${left}%`, width: `${width}%` }}
+        onPointerDown={(event) => {
+          const add = event.metaKey || event.ctrlKey || event.shiftKey;
+          onSelect(sample.id, add);
+          // A press-and-drag on an inactive interval selects and moves it in one
+          // gesture; active intervals use their dedicated move/handle overlays.
+          if (!isActive && !isHistorical && !add) drag.startDrag("move", sample, event);
+        }}
+        title={`${sample.labelNe || sample.negativeClass || "annotation"} · ${sample.state}`}
+      >
+        {isActive && !isHistorical ? (
+          <>
+            <span
+              className="tl-handle tl-handle-start"
+              role="slider"
+              tabIndex={0}
+              aria-label="Drag start"
+              aria-valuemin={0}
+              aria-valuemax={boundsOf(sample).end}
+              aria-valuenow={start}
+              onPointerDown={(event) => drag.startDrag("start", sample, event)}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                void drag.nudge(sample, "start", (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 500 : 50));
+              }}
+            />
+            <span
+              className="tl-handle tl-handle-end"
+              role="slider"
+              tabIndex={0}
+              aria-label="Drag end"
+              aria-valuemin={boundsOf(sample).start}
+              aria-valuemax={durationMs}
+              aria-valuenow={end}
+              onPointerDown={(event) => drag.startDrag("end", sample, event)}
+              onKeyDown={(event) => {
+                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+                event.preventDefault();
+                void drag.nudge(sample, "end", (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 500 : 50));
+              }}
+            />
+            <span className="tl-move" onPointerDown={(event) => drag.startDrag("move", sample, event)} aria-hidden="true" />
+          </>
+        ) : null}
+        <span className="tl-label">
+          {sample.labelOrdinal > 0 ? `${sample.labelNe || sample.signId} · rep ${sample.repetitionIndex}` : sample.negativeClass}
+        </span>
+      </div>
+    );
+  }
 
   return (
     <div className="timeline" style={{ flexBasis: heightPx }}>
@@ -192,14 +221,12 @@ export function Timeline(props: TimelineProps) {
         </div>
       </div>
 
-      <div className="timeline-body" ref={laneRef}
-        onPointerMove={moveDrag}
-        onPointerUp={endDrag}
-        onPointerCancel={cancelDrag}
-        onLostPointerCapture={cancelDrag}
-        onClick={(e) => onSeek(pctFromClientX(e.clientX))}
-      >
-        <div className="timeline-thumbs">
+      {drag.message ? (
+        <p className="timeline-message" role="status">{drag.message}</p>
+      ) : null}
+
+      <div className="timeline-body" ref={laneRef}>
+        <div className="timeline-thumbs" onClick={(event) => seekAt(event.clientX)}>
           {tiles.length > 0
             ? tiles.filter((t) => t.tMs >= zoom.start - 2000 && t.tMs <= zoom.end + 2000).map((t) => {
                 const span = Math.max(1, zoom.end - zoom.start);
@@ -210,42 +237,56 @@ export function Timeline(props: TimelineProps) {
             : <span className="hint" style={{ padding: "0 6px" }}>{thumbsReady ? "No tiles in view" : "Preparing timeline thumbnails…"}</span>}
         </div>
 
-        <div className="timeline-ruler">
+        <div
+          className="timeline-ruler"
+          role="slider"
+          tabIndex={0}
+          aria-label="Seek ruler"
+          aria-valuemin={0}
+          aria-valuemax={durationMs}
+          aria-valuenow={Math.round(playheadMs)}
+          onPointerDown={drag.startPlayhead}
+          onKeyDown={(event) => {
+            if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+            event.preventDefault();
+            onSeek(Math.max(0, Math.min(durationMs, playheadMs + (event.key === "ArrowLeft" ? -1 : 1) * (event.shiftKey ? 1000 : 100))));
+          }}
+        >
           {ticks.map((t) => (
             <span key={t} className="timeline-tick" style={{ left: `${msToPct(t, zoom)}%` }}>{fmt(t)}</span>
           ))}
         </div>
 
-        <div className="timeline-lane">
-          {visible.map((s) => {
-            const left = msToPct(s.startMs!, zoom);
-            const width = Math.max(0.4, msToPct(s.endMs!, zoom) - left);
-            const selected = selectedIds.includes(s.id);
-            return (
-              <div
-                key={s.id}
-                className={`timeline-interval ${stateClass(s)}${selected ? " selected" : ""}${activeId === s.id ? " active" : ""}`}
-                style={{ left: `${left}%`, width: `${width}%` }}
-                onPointerDown={(e) => {
-                  if (e.metaKey || e.ctrlKey || e.shiftKey) onSelect(s.id, true);
-                  else onSelect(s.id, false);
-                }}
-                title={`${s.labelNe || s.negativeClass} · ${s.state}`}
-              >
-                {activeId === s.id ? (
-                  <>
-                    <span className="tl-handle tl-handle-start" onPointerDown={(e) => beginDrag(e, "start", s)} aria-label="Drag start" />
-                    <span className="tl-handle tl-handle-end" onPointerDown={(e) => beginDrag(e, "end", s)} aria-label="Drag end" />
-                    <span className="tl-move" onPointerDown={(e) => beginDrag(e, "move", s)} aria-hidden="true" />
-                  </>
-                ) : null}
-                <span className="tl-label">{s.labelOrdinal > 0 ? s.labelNe || s.signId : s.negativeClass}</span>
-              </div>
-            );
-          })}
+        <div
+          className="timeline-lanes"
+          onClick={(event) => {
+            if (drag.dragging) return;
+            if ((event.target as Element).closest(".timeline-interval")) return;
+            seekAt(event.clientX);
+          }}
+        >
+          <div className="timeline-lane-row" data-lane="positive" aria-label="Positive annotations">
+            <span className="timeline-lane-label">Signs</span>
+            {positives.map(interval)}
+          </div>
+          <div className="timeline-lane-row" data-lane="negative" aria-label="Negative and UNKNOWN annotations">
+            <span className="timeline-lane-label">No sign</span>
+            {negatives.map(interval)}
+          </div>
         </div>
 
-        <div className="timeline-playhead" style={{ left: `${msToPct(playheadMs, zoom)}%` }} aria-hidden="true" />
+        <div
+          className="timeline-playhead"
+          style={{ left: `${msToPct(playheadMs, zoom)}%` }}
+          role="slider"
+          tabIndex={0}
+          aria-label="Playhead"
+          aria-valuemin={0}
+          aria-valuemax={durationMs}
+          aria-valuenow={Math.round(playheadMs)}
+        >
+          <span className="timeline-playhead-grip" onPointerDown={drag.startPlayhead} aria-hidden="true" />
+        </div>
       </div>
     </div>
   );
