@@ -3,6 +3,8 @@ import type { Settings } from "@nsl/contracts";
 import { cameraErrorMessage, listVideoDevices, openCamera, stopStream, type VideoDevice } from "../recording/browser";
 import { LandmarkCanvas, LandmarkStatus, LandmarkToggle, useLandmarkGuide } from "./LandmarkControl";
 import { QualityChecklist, useLightingCheck, useQualityMonitor } from "./QualityPanel";
+import { Button } from "../components/ui/button";
+import { Select } from "../components/ui/select";
 
 export function CameraPrep({
   settings,
@@ -84,7 +86,7 @@ export function CameraPrep({
       </div>
       <div className="volunteer-controls" style={{ flexWrap: "wrap" }}>
         {devices.length > 1 ? (
-          <select
+          <Select
             aria-label="Camera"
             value={deviceId}
             onChange={(event) => void attach(event.target.value)}
@@ -95,15 +97,15 @@ export function CameraPrep({
                 {device.label || "Camera"}
               </option>
             ))}
-          </select>
+          </Select>
         ) : null}
         <LandmarkToggle enabled={landmarksOn} onChange={setLandmarksOn} status={landmark.status} />
-        <button type="button" className="button" onClick={onCancel} disabled={opening}>
+        <Button type="button"  onClick={onCancel} disabled={opening}>
           पछाडि / Back
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="button primary large"
+          variant="primary" size="lg"
           onClick={() => {
             if (!streamRef.current) return;
             transferredRef.current = true; // ownership moves to the recording engine
@@ -113,7 +115,7 @@ export function CameraPrep({
           aria-describedby="camera-quality-checklist"
         >
           सुरु / Start
-        </button>
+        </Button>
       </div>
       {error ? (
         <div className="center-screen" style={{ position: "absolute", inset: 0, zIndex: 20 }}>
@@ -121,12 +123,12 @@ export function CameraPrep({
             <h2 lang="en">Camera problem</h2>
             <p>{error}</p>
             <div className="row">
-              <button type="button" className="button primary" onClick={() => void attach(deviceId)}>
+              <Button type="button" variant="primary" onClick={() => void attach(deviceId)}>
                 पुनः प्रयास / Retry
-              </button>
-              <button type="button" className="button" onClick={onCancel}>
+              </Button>
+              <Button type="button"  onClick={onCancel}>
                 पछाडि / Back
-              </button>
+              </Button>
             </div>
           </div>
         </div>

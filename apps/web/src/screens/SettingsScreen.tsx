@@ -3,6 +3,11 @@ import type { Volume } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { formatBytes } from "../lib/format";
 import { useApp } from "../state/AppProvider";
+import { Button, buttonClass } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Checkbox } from "../components/ui/checkbox";
+import { Select } from "../components/ui/select";
+import { Table, TBody, TD, TH, THead, TR } from "../components/ui/table";
 
 export function SettingsScreen() {
   const { api, settings, volumes, setSettings, notify, refreshVolumes } = useApp();
@@ -76,63 +81,63 @@ export function SettingsScreen() {
         <div className="row wrap" style={{ gap: 12 }}>
           <label className="field" style={{ marginBottom: 0 }}>
             <span className="field-label">Repetitions per label</span>
-            <input type="number" min={1} max={20} value={reps} onChange={(event) => setReps(event.target.value)} style={{ width: 80 }} />
+            <Input type="number" min={1} max={20} value={reps} onChange={(event) => setReps(event.target.value)} style={{ width: 80 }} />
           </label>
           <label className="field" style={{ marginBottom: 0 }}>
             <span className="field-label">Width</span>
-            <input type="number" value={profile.width} onChange={(event) => setProfile({ ...profile, width: event.target.value })} style={{ width: 90 }} />
+            <Input type="number" value={profile.width} onChange={(event) => setProfile({ ...profile, width: event.target.value })} style={{ width: 90 }} />
           </label>
           <label className="field" style={{ marginBottom: 0 }}>
             <span className="field-label">Height</span>
-            <input type="number" value={profile.height} onChange={(event) => setProfile({ ...profile, height: event.target.value })} style={{ width: 90 }} />
+            <Input type="number" value={profile.height} onChange={(event) => setProfile({ ...profile, height: event.target.value })} style={{ width: 90 }} />
           </label>
           <label className="field" style={{ marginBottom: 0 }}>
             <span className="field-label">FPS</span>
-            <input type="number" value={profile.fps} onChange={(event) => setProfile({ ...profile, fps: event.target.value })} style={{ width: 80 }} />
+            <Input type="number" value={profile.fps} onChange={(event) => setProfile({ ...profile, fps: event.target.value })} style={{ width: 80 }} />
           </label>
           <label className="field" style={{ marginBottom: 0 }}>
             <span className="field-label">Bitrate (bit/s)</span>
-            <input type="number" value={profile.bitrate} onChange={(event) => setProfile({ ...profile, bitrate: event.target.value })} style={{ width: 120 }} />
+            <Input type="number" value={profile.bitrate} onChange={(event) => setProfile({ ...profile, bitrate: event.target.value })} style={{ width: 120 }} />
           </label>
           <label className="row" style={{ gap: 6 }}>
-            <input type="checkbox" checked={autoProvisional} onChange={(event) => setAutoProvisional(event.target.checked)} />
+            <Checkbox type="checkbox" checked={autoProvisional} onChange={(event) => setAutoProvisional(event.target.checked)} />
             Automatic boundary proposals
           </label>
         </div>
         <label className="field" style={{ marginTop: 12 }}>
           <span className="field-label">Research contact email (shown to volunteers)</span>
-          <input type="email" value={contact} onChange={(event) => setContact(event.target.value)} placeholder="leave empty to hide" />
+          <Input type="email" value={contact} onChange={(event) => setContact(event.target.value)} placeholder="leave empty to hide" />
         </label>
-        <button type="button" className="button primary" onClick={() => void save()} disabled={busy}>
+        <Button type="button" variant="primary" onClick={() => void save()} disabled={busy}>
           {busy ? "Saving…" : "Save settings"}
-        </button>
+        </Button>
       </div>
 
       <div className="card">
         <h2 style={{ marginBottom: 12 }}>Storage volumes</h2>
-        <table>
-          <thead>
-            <tr>
-              <th>Label</th>
-              <th>Path</th>
-              <th>Free</th>
-              <th>Status</th>
-              <th aria-label="Actions" />
-            </tr>
-          </thead>
-          <tbody>
+        <Table>
+          <THead>
+            <TR>
+              <TH>Label</TH>
+              <TH>Path</TH>
+              <TH>Free</TH>
+              <TH>Status</TH>
+              <TH aria-label="Actions" />
+            </TR>
+          </THead>
+          <TBody>
             {volumes.map((volume: Volume) => (
-              <tr key={volume.id}>
-                <td>{volume.label}</td>
-                <td className="mono">{volume.rootPath}</td>
-                <td>{formatBytes(volume.freeBytes)}</td>
-                <td>
+              <TR key={volume.id}>
+                <TD>{volume.label}</TD>
+                <TD className="mono">{volume.rootPath}</TD>
+                <TD>{formatBytes(volume.freeBytes)}</TD>
+                <TD>
                   {!volume.writable ? <span className="badge badge-bad">read-only</span> : volume.lowSpace ? <span className="badge badge-warn">low space</span> : <span className="badge badge-good">ok</span>}
-                </td>
-                <td>
-                  <button
+                </TD>
+                <TD>
+                  <Button
                     type="button"
-                    className="button small"
+                    size="sm"
                     onClick={() =>
                       void api
                         .checkVolume(volume.id)
@@ -141,18 +146,18 @@ export function SettingsScreen() {
                     }
                   >
                     Check
-                  </button>
-                </td>
-              </tr>
+                  </Button>
+                </TD>
+              </TR>
             ))}
-          </tbody>
-        </table>
-        <div className="row" style={{ marginTop: 12 }}>
-          <input type="text" placeholder="Label" value={volumeLabel} onChange={(event) => setVolumeLabel(event.target.value)} aria-label="Volume label" />
-          <input type="text" placeholder="External directory path" value={volumePath} onChange={(event) => setVolumePath(event.target.value)} aria-label="External directory path" className="grow" />
-          <button type="button" className="button" disabled={busy} onClick={() => void registerVolume()}>
+          </TBody>
+        </Table>
+        <div className="row wrap" style={{ marginTop: 12 }}>
+          <Input type="text" placeholder="Label" value={volumeLabel} onChange={(event) => setVolumeLabel(event.target.value)} aria-label="Volume label" />
+          <Input type="text" placeholder="External directory path" value={volumePath} onChange={(event) => setVolumePath(event.target.value)} aria-label="External directory path" className="grow" />
+          <Button type="button"  disabled={busy} onClick={() => void registerVolume()}>
             Register external volume
-          </button>
+          </Button>
         </div>
         <p className="hint" style={{ marginTop: 8 }}>
           Session storage re-checks free space every 10 s while recording.

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { artifacts, csv, json, longNepali, reviewFixture, sandbox, vocabulary, type Server } from "./fixture";
+import { artifacts, csv, json, longNepali, reviewFixture, sandbox, startRecording, vocabulary, type Server } from "./fixture";
 
 let box: Awaited<ReturnType<typeof sandbox>>;
 let server: Server;
@@ -108,8 +108,16 @@ test("four viewport screenshots: populated admin and review panels, camera and r
   }
   await openEditor(page, id);
   await capture(page, "review");
+  // Rapid screenshot resizing can leave the player mid-seek; start the
+  // clickability check from a freshly loaded editor.
+  await page.reload();
+  await page.getByLabel("Filter class").selectOption("positive");
+  await expect(list(page)).toHaveCount(4);
+  await expect.poll(() => page.locator("video").evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
+  await expect(button(page, "⟵ Start")).toBeEnabled();
   for (const [width, height] of viewports) {
     await page.setViewportSize({ width, height });
+    await expect(button(page, "⟵ Start")).toBeEnabled();
     await button(page, "⟵ Start").click({ trial: true });
   }
   for (const [trigger, region, name] of [
@@ -614,8 +622,8 @@ test("sign repetitions group with expected, available and missing counts without
   const positive = (await server.api(`/samples?sessionId=${id}`)).samples
     .filter((sample: any) => sample.labelOrdinal > 0)
     .sort((a: any, b: any) => a.endMs - b.endMs);
-  await expect(page.getByText(/QA1 · 2\/2 reps/)).toBeVisible();
-  await expect(page.getByText(/QA2 · 2\/2 reps/)).toBeVisible();
+  await expect(page.getByText(/QA1 · 2\/2 captured · 2 proposed/)).toBeVisible();
+  await expect(page.getByText(/QA2 · 2\/2 captured · 2 proposed/)).toBeVisible();
   await page.getByLabel("Select all QA2 repetitions").check();
   const qa2 = page.locator(".ui-accordion-item").filter({ hasText: "QA2" });
   await expect(qa2.locator(".editor-item.selected")).toHaveCount(2);
@@ -623,8 +631,10 @@ test("sign repetitions group with expected, available and missing counts without
   await page.reload();
   await page.getByLabel("Filter class").selectOption("positive");
   await expect(list(page)).toHaveCount(3);
-  await expect(page.getByText(/QA1 · 1\/2 reps · missing 2/)).toBeVisible();
-  await expect(page.getByText(/QA2 · 2\/2 reps/)).toBeVisible();
+  // A rejected repetition remains captured and counts as rejected, never missing.
+  await expect(page.getByText(/QA1 · 2\/2 captured · 1 proposed · 1 rejected/)).toBeVisible();
+  await expect(page.locator(".sample-groups").getByText(/missing/)).toHaveCount(0);
+  await expect(page.getByText(/QA2 · 2\/2 captured · 2 proposed/)).toBeVisible();
   // The surviving first repetition keeps its original number.
   await expect(list(page).first()).toContainText("rep 1");
 });
@@ -771,4 +781,55 @@ test("automatic UNKNOWN coverage reconciles with a trim and restores through und
   await expect.poll(coverage).toBe(before);
   await button(page, "Redo").click();
   await expect.poll(coverage).toBeGreaterThan(before);
+});
+
+
+test("migrated admin screens keep layout, navigation and focus at every viewport", async ({ page }) => {
+  const screens = [
+    ["collect", "New volunteer"],
+    ["vocabulary", "Import vocabulary"],
+    ["recordings", "History"],
+    ["explorer", "Explorer"],
+    ["exports", "Dataset export"],
+    ["settings", "Storage volumes"],
+  ] as const;
+  for (const [width, height] of allViewports) {
+    await page.setViewportSize({ width, height });
+    for (const [route, marker] of screens) {
+      await visit(page, route);
+      await expect(page.getByRole("heading", { name: marker, exact: true })).toBeVisible();
+      const overflow = await page.evaluate(() => {
+        const doc = document.scrollingElement!;
+        return doc.scrollWidth - doc.clientWidth;
+      });
+      expect(overflow, `${route} at ${width}`).toBeLessThanOrEqual(1);
+    }
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await visit(page, "collect");
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await page.keyboard.press("Tab");
+  const focused = await page.evaluate(() => {
+    const element = document.activeElement as HTMLElement | null;
+    return {
+      tag: element?.tagName ?? null,
+      label: element?.getAttribute("aria-label") ?? element?.className ?? "",
+      focusVisible: element?.matches(":focus-visible") ?? false,
+    };
+  });
+  expect(focused.tag).not.toBe("BODY");
+  expect(focused.focusVisible, JSON.stringify(focused)).toBe(true);
+});
+
+test("finalize confirmation is an accessible dialog and cancel keeps the session untouched", async ({ page }) => {
+  const session = await startRecording(server, importId);
+  await visit(page, "recordings");
+  await expect(page.getByRole("heading", { name: "In progress", exact: true })).toBeVisible();
+  await button(page, "Finalize").first().click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: "Finalize this session?" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  await expect(dialog).toHaveCount(0);
+  expect((await server.api(`/sessions/${session.id}`)).state).toBe("recording");
 });

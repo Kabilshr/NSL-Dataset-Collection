@@ -3,6 +3,10 @@ import type { VocabularyImportDetail, VocabularyPreview, VocabularyRow } from "@
 import { errorMessage } from "../api/client";
 import { useApp } from "../state/AppProvider";
 import { formatDateTime } from "../lib/format";
+import { Button, buttonClass } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Checkbox } from "../components/ui/checkbox";
+import { Select } from "../components/ui/select";
 
 type RowDraft = { row: VocabularyRow; include: boolean; repetitions: string };
 
@@ -100,7 +104,7 @@ export function VocabularyScreen() {
         <div className="row space-between wrap">
           <h2>Import vocabulary</h2>
           <div className="row wrap">
-            <input
+            <Input
               type="file"
               accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
               onChange={(event) => {
@@ -109,12 +113,12 @@ export function VocabularyScreen() {
               }}
               aria-label="Vocabulary file"
             />
-            <button type="button" className="button" disabled={!file || busy} onClick={() => void doPreview()}>
+            <Button type="button"  disabled={!file || busy} onClick={() => void doPreview()}>
               Preview
-            </button>
-            <button type="button" className="button primary" disabled={!file || busy || preview?.valid === false} onClick={() => void doImport()}>
+            </Button>
+            <Button type="button" variant="primary" disabled={!file || busy || preview?.valid === false} onClick={() => void doImport()}>
               Import
-            </button>
+            </Button>
           </div>
         </div>
         {preview ? (
@@ -146,22 +150,22 @@ export function VocabularyScreen() {
           <div className="row wrap">
             <label className="field" style={{ minWidth: 320, marginBottom: 0 }}>
               <span className="field-label">Active vocabulary</span>
-              <select value={selectedImportId} onChange={(event) => void loadImport(event.target.value)}>
+              <Select value={selectedImportId} onChange={(event) => void loadImport(event.target.value)}>
                 {imports.map((entry) => (
                   <option key={entry.id} value={entry.id}>
                     {entry.sourceName} — {entry.rowCount} labels — {formatDateTime(entry.createdAtMs)}
                   </option>
                 ))}
-              </select>
+              </Select>
             </label>
-            <button
+            <Button
               type="button"
-              className="button primary"
+              variant="primary"
               disabled={!detail}
               onClick={() => detail && void activate(detail.id)}
             >
               Use for collection
-            </button>
+            </Button>
             {config.configured && config.config ? (
               <span className="hint">
                 Active: {imports.find((entry) => entry.id === config.config!.importId)?.sourceName ?? config.config.importId}
@@ -179,18 +183,18 @@ export function VocabularyScreen() {
           <div className="row space-between wrap">
             <h2>{detail.rowCount} labels</h2>
             <div className="row wrap">
-              <input
+              <Input
                 type="search"
                 placeholder="Search label or ID"
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 aria-label="Search labels"
               />
-              <select value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)} aria-label="Filter by type">
+              <Select value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)} aria-label="Filter by type">
                 <option value="all">All types</option>
                 <option value="static">Static</option>
                 <option value="dynamic">Dynamic</option>
-              </select>
+              </Select>
               <span className="badge">
                 {selectedCount}/{rows.length} selected
               </span>
@@ -219,7 +223,7 @@ export function VocabularyScreen() {
                   <td>{row.labelEn || "—"}</td>
                   <td>{row.kind || "—"}</td>
                   <td style={{ width: 90 }}>
-                    <input
+                    <Input
                       type="number"
                       min={1}
                       max={20}
@@ -234,7 +238,7 @@ export function VocabularyScreen() {
                     />
                   </td>
                   <td>
-                    <input
+                    <Checkbox
                       type="checkbox"
                       checked={include}
                       onChange={(event) =>

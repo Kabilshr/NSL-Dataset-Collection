@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type CSSProperties, type RefObject } from "react";
 import type { LandmarkOverlaySnapshot, LandmarkOverlayStatus } from "./live-landmarks";
+import { buttonClass } from "../components/ui/button";
 
 /**
  * React glue for the optional landmark guide. The heavy module is imported
@@ -123,7 +124,7 @@ export function LandmarkToggle({
   enabled,
   onChange,
   status,
-  className = "button small",
+  className = buttonClass({ size: "sm" }),
 }: {
   enabled: boolean;
   onChange: (enabled: boolean) => void;

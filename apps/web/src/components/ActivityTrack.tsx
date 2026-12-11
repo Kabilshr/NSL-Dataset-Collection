@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { Button } from "./ui/button";
 
 export type ActivityPoints = Array<{ tMs: number; left: number | null; right: number | null; arms: number | null; face: number | null }>;
 type Channel = "left" | "right" | "arms" | "face";
@@ -65,9 +66,9 @@ export function ActivityTrack({ points, zoom, expanded, onToggle }: {
     <div className="activity">
       <div className="row space-between" style={{ padding: "2px 6px" }}>
         <div className="row" style={{ gap: 8 }}>
-          <button type="button" className="button small" onClick={onToggle} aria-expanded={expanded}>
+          <Button type="button" size="sm" onClick={onToggle} aria-expanded={expanded}>
             {expanded ? "▾ Activity" : "▸ Activity"}
-          </button>
+          </Button>
           {expanded ? CHANNELS.map((ch) => (
             <label key={ch.key} className="row" style={{ gap: 4, fontSize: 11 }}>
               <input type="checkbox" checked={enabled[ch.key]} onChange={(e) => setEnabled((prev) => ({ ...prev, [ch.key]: e.target.checked }))} />

@@ -34,8 +34,9 @@ This is a research recording station, not a commercial SaaS dashboard.
 
 ## Shared component system
 
-- Use the primitives in `apps/web/src/components/ui/` (`Button`, `Toggle`,
-  `Slider`, `Accordion`, `Sheet`, `Tooltip`) before creating a new control.
+- Use the primitives in `apps/web/src/components/ui/` (`Button`, `Input`,
+  `Select`, `Checkbox`, `Toggle`, `Slider`, `Accordion`, `Sheet`, `Tooltip`,
+  `Table`, `Breadcrumb`, `AlertDialog`, `Toaster`) before creating a new control.
   They follow the shadcn/ui API on Radix primitives, styled with the existing
   CSS tokens; do not introduce a second styling system or duplicate a primitive.
 - Domain controls stay custom: timeline intervals and drag handles, the video

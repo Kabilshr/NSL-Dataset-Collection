@@ -41,6 +41,12 @@ import {
 import { useThumbnailLoader } from "../explorer/useThumbnail";
 import { isThumbnailRecoveryEvent, requestThumbnailRecovery } from "../explorer/thumbnails";
 import { NEGATIVE_CLASS_LABELS, NEGATIVE_CLASS_ORDER, SAMPLE_STATE_LABELS, SAMPLE_STATE_ORDER } from "../lib/labels";
+import { Button, buttonClass } from "../components/ui/button";
+import { Input } from "../components/ui/input";
+import { Checkbox } from "../components/ui/checkbox";
+import { Select } from "../components/ui/select";
+import { Breadcrumb } from "../components/ui/breadcrumb";
+import { Table, TBody, TD, TH, THead, TR } from "../components/ui/table";
 
 const COLUMN_HEADERS: Record<ExplorerColumn, string> = {
   participant: "Participant",
@@ -172,7 +178,7 @@ export function ExplorerView({
 
       <nav className="explorer-categories" aria-label="Dataset category">
         {CATEGORY_OPTIONS.map((option) => (
-          <button
+          <Button
             key={option.value}
             type="button"
             className={`nav-button${query.category === option.value ? " active" : ""}`}
@@ -180,7 +186,7 @@ export function ExplorerView({
             onClick={() => onCategory(option.value)}
           >
             {option.label}
-          </button>
+          </Button>
         ))}
       </nav>
 
@@ -193,17 +199,17 @@ export function ExplorerView({
       >
         <label className="explorer-control">
           <span className="field-label">Group</span>
-          <select value={query.group} onChange={(event) => onGroup(event.target.value as ExplorerGroup)}>
+          <Select value={query.group} onChange={(event) => onGroup(event.target.value as ExplorerGroup)}>
             {GROUP_OPTIONS.map((option) => (
               <option key={option.value} value={option.value}>
                 {option.label}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
         <label className="explorer-control grow">
           <span className="field-label">Search</span>
-          <input
+          <Input
             type="search"
             value={search}
             placeholder="Name, sign or participant"
@@ -212,7 +218,7 @@ export function ExplorerView({
         </label>
         <label className="explorer-control">
           <span className="field-label">Sort</span>
-          <select
+          <Select
             value={query.sort ?? "created_desc"}
             onChange={(event) => onSort(event.target.value as ExplorerSort)}
           >
@@ -221,28 +227,30 @@ export function ExplorerView({
                 {option.label}
               </option>
             ))}
-          </select>
+          </Select>
         </label>
-        <button type="submit" className="button">
+        <Button type="submit" >
           Search
-        </button>
+        </Button>
         <div className="explorer-layout-switch" role="group" aria-label="Results layout">
-          <button
+          <Button
             type="button"
-            className={`button small${layout === "list" ? " active" : ""}`}
+            size="sm"
+            className={layout === "list" ? "active" : undefined}
             aria-pressed={layout === "list"}
             onClick={() => onLayout("list")}
           >
             List
-          </button>
-          <button
+          </Button>
+          <Button
             type="button"
-            className={`button small${layout === "grid" ? " active" : ""}`}
+            size="sm"
+            className={layout === "grid" ? "active" : undefined}
             aria-pressed={layout === "grid"}
             onClick={() => onLayout("grid")}
           >
             Grid
-          </button>
+          </Button>
         </div>
       </form>
 
@@ -339,31 +347,31 @@ export function ExplorerView({
             />
           ) : null}
           {filtersActive ? (
-            <button
+            <Button
               type="button"
               className="link-button explorer-filter-clear"
               onClick={() => onFilter(clearedFilterPatch())}
             >
               Clear filters
-            </button>
+            </Button>
           ) : null}
         </div>
       ) : null}
 
       {query.key ? (
-        <nav className="explorer-path" aria-label="Current folder">
-          <button type="button" className="link-button" onClick={onClearFolder}>
+        <Breadcrumb label="Current folder">
+          <Button type="button" variant="ghost" size="sm" onClick={onClearFolder}>
             {CATEGORY_LABELS.get(query.category) ?? query.category}
-          </button>
+          </Button>
           <span aria-hidden="true">/</span>
           <span className="mono">{query.key}</span>
-        </nav>
+        </Breadcrumb>
       ) : null}
 
       {page && page.folders.length > 0 ? (
         <section className="explorer-folders" aria-label="Folders">
           {page.folders.map((folder) => (
-            <button
+            <Button
               key={folder.key}
               type="button"
               className={`explorer-folder${query.key === folder.key ? " active" : ""}`}
@@ -383,7 +391,7 @@ export function ExplorerView({
                   <span className="explorer-folder-coverage">· {formatBytes(folder.sizeBytes)}</span>
                 ) : null}
               </span>
-            </button>
+            </Button>
           ))}
         </section>
       ) : null}
@@ -393,9 +401,9 @@ export function ExplorerView({
           tone="error"
           title="Could not load this view"
           action={
-            <button type="button" className="button small" onClick={onRetry}>
+            <Button type="button" size="sm" onClick={onRetry}>
               Retry
-            </button>
+            </Button>
           }
         >
           {error}
@@ -408,71 +416,69 @@ export function ExplorerView({
         layout === "grid" ? (
           <ExplorerGrid items={page.items} selectedId={selectedId} onSelect={onSelect} />
         ) : (
-        <div className="explorer-table-wrap">
-          <table aria-label="Dataset files">
-            <thead>
-              <tr>
-                <th>Name</th>
+        <Table aria-label="Dataset files">
+            <THead>
+              <TR>
+                <TH>Name</TH>
                 {columns.map((column) => (
-                  <th key={column}>{COLUMN_HEADERS[column]}</th>
+                  <TH key={column}>{COLUMN_HEADERS[column]}</TH>
                 ))}
-                {hasActions ? <th aria-label="Actions" /> : null}
-              </tr>
-            </thead>
-            <tbody>
+                {hasActions ? <TH aria-label="Actions" /> : null}
+              </TR>
+            </THead>
+            <TBody>
               {page.items.map((item) => (
-                <tr key={item.id} className={selectedId === item.id ? "explorer-row-selected" : undefined}>
-                  <td>
-                    <button
+                <TR key={item.id} className={selectedId === item.id ? "explorer-row-selected" : undefined}>
+                  <TD>
+                    <Button
                       type="button"
                       className="explorer-item-name"
                       onClick={() => onSelect(item.id)}
                       title={item.note}
                     >
                       {item.name}
-                    </button>
+                    </Button>
                     {item.path && item.path !== item.name ? (
                       <div className="mono explorer-item-path">{item.path}</div>
                     ) : null}
-                  </td>
+                  </TD>
                   {columns.map((column) => (
-                    <td key={column}>{renderCell(column, item)}</td>
+                    <TD key={column}>{renderCell(column, item)}</TD>
                   ))}
                   {hasActions ? (
-                    <td>
+                    <TD>
                       <div className="row explorer-actions">
                         {isPreviewable(item) ? (
-                          <button type="button" className="button small" onClick={() => onSelect(item.id)}>
+                          <Button type="button" size="sm" onClick={() => onSelect(item.id)}>
                             Preview
-                          </button>
+                          </Button>
                         ) : item.url && item.available !== false ? (
-                          <a className="button small" href={item.url} target="_blank" rel="noreferrer">
+                          <a className={buttonClass({size: "sm"})} href={item.url} target="_blank" rel="noreferrer">
                             Open
                           </a>
                         ) : null}
                         {item.previewUrl && item.available !== false ? (
-                          <a className="button small" href={item.previewUrl} target="_blank" rel="noreferrer">
+                          <a className={buttonClass({size: "sm"})} href={item.previewUrl} target="_blank" rel="noreferrer">
                             Landmarks
                           </a>
                         ) : null}
                         {item.manifestUrl ? (
-                          <a className="button small" href={item.manifestUrl} target="_blank" rel="noreferrer">
+                          <a className={buttonClass({size: "sm"})} href={item.manifestUrl} target="_blank" rel="noreferrer">
                             Manifest
                           </a>
                         ) : null}
                         {item.sessionId ? (
-                          <a className="button small" href={`#/review/${encodeURIComponent(item.sessionId)}`}>
+                          <a className={buttonClass({size: "sm"})} href={`#/review/${encodeURIComponent(item.sessionId)}`}>
                             Review
                           </a>
                         ) : null}
                       </div>
-                    </td>
+                    </TD>
                   ) : null}
-                </tr>
+                </TR>
               ))}
-            </tbody>
-          </table>
-        </div>
+            </TBody>
+          </Table>
         )
       ) : null}
 
@@ -488,22 +494,22 @@ export function ExplorerView({
             {Math.min(offset + 1, total)}–{Math.min(offset + page.items.length, total)} of {total}
           </span>
           <div className="row">
-            <button
+            <Button
               type="button"
-              className="button small"
+              size="sm"
               disabled={offset <= 0}
               onClick={() => onPage(Math.max(0, offset - limit))}
             >
               Previous
-            </button>
-            <button
+            </Button>
+            <Button
               type="button"
-              className="button small"
+              size="sm"
               disabled={offset + limit >= total}
               onClick={() => onPage(offset + limit)}
             >
               Next
-            </button>
+            </Button>
           </div>
         </div>
       ) : null}
@@ -512,9 +518,9 @@ export function ExplorerView({
         <section className="explorer-detail" aria-label="Selected item" ref={detailRef}>
           <div className="row space-between">
             <h2>{selected.name}</h2>
-            <button type="button" className="button small" onClick={() => onSelect(null)}>
+            <Button type="button" size="sm" onClick={() => onSelect(null)}>
               Close
-            </button>
+            </Button>
           </div>
 
           <InspectorDetail item={selected} />
@@ -536,9 +542,9 @@ export function ExplorerView({
             <div className="explorer-export-file">
               <div className="row space-between">
                 <h3>{exportFile.name}</h3>
-                <button type="button" className="button small" onClick={() => setExportFileId(null)}>
+                <Button type="button" size="sm" onClick={() => setExportFileId(null)}>
                   Back to snapshot
-                </button>
+                </Button>
               </div>
               <InspectorDetail item={exportFile} snapshotFile />
             </div>
@@ -580,27 +586,27 @@ function InspectorDetail({ item, snapshotFile = false }: { item: ExplorerItem; s
 
       <div className="row wrap">
         {item.url && item.available !== false ? (
-          <a className="button small" href={item.url} target="_blank" rel="noreferrer">
+          <a className={buttonClass({size: "sm"})} href={item.url} target="_blank" rel="noreferrer">
             Open file
           </a>
         ) : null}
         {item.downloadUrl && item.available !== false ? (
-          <a className="button small" href={item.downloadUrl} target="_blank" rel="noreferrer">
+          <a className={buttonClass({size: "sm"})} href={item.downloadUrl} target="_blank" rel="noreferrer">
             Download
           </a>
         ) : null}
         {item.previewUrl && item.available !== false ? (
-          <a className="button small" href={item.previewUrl} target="_blank" rel="noreferrer">
+          <a className={buttonClass({size: "sm"})} href={item.previewUrl} target="_blank" rel="noreferrer">
             Landmark preview
           </a>
         ) : null}
         {item.manifestUrl ? (
-          <a className="button small" href={item.manifestUrl} target="_blank" rel="noreferrer">
+          <a className={buttonClass({size: "sm"})} href={item.manifestUrl} target="_blank" rel="noreferrer">
             Manifest
           </a>
         ) : null}
         {item.sessionId ? (
-          <a className="button small" href={`#/review/${encodeURIComponent(item.sessionId)}`}>
+          <a className={buttonClass({size: "sm"})} href={`#/review/${encodeURIComponent(item.sessionId)}`}>
             Review session
           </a>
         ) : null}
@@ -755,9 +761,9 @@ function ExportSnapshotPanel({
           tone="error"
           title="Could not load the export snapshot"
           action={
-            <button type="button" className="button small" onClick={onRetry}>
+            <Button type="button" size="sm" onClick={onRetry}>
               Retry
-            </button>
+            </Button>
           }
         >
           {error}
@@ -771,7 +777,7 @@ function ExportSnapshotPanel({
         <ul className="explorer-export-files">
           {snapshot.files.map((file) => (
             <li key={file.id}>
-              <button
+              <Button
                 type="button"
                 className={`explorer-export-file-row${selectedFileId === file.id ? " active" : ""}`}
                 aria-pressed={selectedFileId === file.id}
@@ -789,7 +795,7 @@ function ExportSnapshotPanel({
                     .filter(Boolean)
                     .join(" · ")}
                 </span>
-              </button>
+              </Button>
               {file.available === false ? <span className="explorer-unavailable">Missing</span> : null}
             </li>
           ))}
@@ -798,9 +804,9 @@ function ExportSnapshotPanel({
 
       {snapshot?.hasMore ? (
         <div className="row">
-          <button type="button" className="button small" disabled={loadingMore} onClick={onMore}>
+          <Button type="button" size="sm" disabled={loadingMore} onClick={onMore}>
             {loadingMore ? "Loading…" : "Load more files"}
-          </button>
+          </Button>
         </div>
       ) : null}
     </div>
@@ -872,14 +878,14 @@ function FilterSelect({
   return (
     <label className="explorer-filter">
       <span>{label}</span>
-      <select value={value ?? ""} onChange={(event) => onChange(event.target.value || undefined)}>
+      <Select value={value ?? ""} onChange={(event) => onChange(event.target.value || undefined)}>
         <option value="">{anyLabel}</option>
         {options.map((option) => (
           <option key={option.value} value={option.value}>
             {option.label}
           </option>
         ))}
-      </select>
+      </Select>
     </label>
   );
 }
@@ -897,7 +903,7 @@ function ExplorerGrid({
     <ul className="explorer-grid" aria-label="Dataset files">
       {items.map((item) => (
         <li key={item.id}>
-          <button
+          <Button
             type="button"
             className={`explorer-tile${selectedId === item.id ? " selected" : ""}`}
             onClick={() => onSelect(item.id)}
@@ -922,7 +928,7 @@ function ExplorerGrid({
                   ? "Stale assets"
                   : item.state ?? item.kind ?? ""}
             </span>
-          </button>
+          </Button>
         </li>
       ))}
     </ul>

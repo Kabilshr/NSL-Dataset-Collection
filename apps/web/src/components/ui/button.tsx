@@ -13,6 +13,7 @@ const button = cva("ui-button", {
     size: {
       sm: "ui-button-sm",
       md: "ui-button-md",
+      lg: "ui-button-lg",
       icon: "ui-button-icon",
     },
   },
@@ -30,3 +31,8 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 ) {
   return <button ref={ref} type={type} className={cn(button({ variant, size }), className)} {...props} />;
 });
+
+/** Shared styling for anchors that must remain links (navigation/download). */
+export function buttonClass(options: VariantProps<typeof button> = {}): string {
+  return cn(button({ ...options }));
+}

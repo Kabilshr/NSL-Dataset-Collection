@@ -25,6 +25,8 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
       consented material before relying on them for research.
 - [ ] Drag both bulk-trim handles and confirm the numeric fields, retained
       interval and persisted offsets on the collection laptop.
+- [ ] Check every admin screen and the volunteer flow at the collection laptop
+      width; confirm the shared controls, dialogs and tables remain usable.
 - [ ] Resize the timeline and collapse both panels at 1024×768 and below; open
       the Sheet drawers on the tablet/phone widths used in the field.
 

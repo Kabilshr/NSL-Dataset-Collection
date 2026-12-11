@@ -2,6 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Participant } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { useApp } from "../state/AppProvider";
+import { Button, buttonClass } from "../components/ui/button";
+import { Input } from "../components/ui/input";
 import { estimateDurationMs, SECONDS_PER_REPETITION } from "../lib/session-math";
 import { formatDuration } from "../lib/format";
 
@@ -169,7 +171,7 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
       {!summary.configured ? (
         <div className="banner banner-warn" role="alert">
           <span>No active vocabulary.</span>
-          <a className="button small" href="#/vocabulary">
+          <a className={buttonClass({ size: "sm" })} href="#/vocabulary">
             Configure vocabulary
           </a>
         </div>
@@ -188,9 +190,9 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
                 <span>
                   Interrupted session · {session.participantCode ?? session.participantId.slice(0, 8)} · {session.state}
                 </span>
-                <button type="button" className="button small" onClick={() => onOpenVolunteer(session.id)}>
+                <Button type="button" size="sm" onClick={() => onOpenVolunteer(session.id)}>
                   Resume
-                </button>
+                </Button>
               </div>
             ))}
           </div>
@@ -202,7 +204,7 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
         <div className="stack" style={{ gap: 12 }}>
           <label className="field" style={{ marginBottom: 0 }}>
             <span className="field-label">Volunteer name</span>
-            <input
+            <Input
               type="text"
               value={name}
               disabled={Boolean(existing)}
@@ -225,9 +227,9 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
                 <span className="participant-id mono" aria-live="polite">
                   {participantCode ?? "—"}
                 </span>
-                <button
+                <Button
                   type="button"
-                  className="button small"
+                  size="sm"
                   disabled={!participantCode}
                   onClick={() => {
                     if (!participantCode) return;
@@ -244,7 +246,7 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
                   }}
                 >
                   {copied ? "Copied" : "Copy"}
-                </button>
+                </Button>
               </div>
               <p className="hint">Generated after the name is entered. Write this ID on the consent form.</p>
             </div>
@@ -252,7 +254,7 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
 
           <label className="field" style={{ marginBottom: 0 }}>
             <span className="field-label">Returning volunteer (optional)</span>
-            <input
+            <Input
               type="search"
               value={search}
               onChange={(event) => setSearch(event.target.value)}
@@ -264,7 +266,7 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
             <ul className="participant-matches" role="listbox" aria-label="Existing participants">
               {matches.map((candidate) => (
                 <li key={candidate.id}>
-                  <button
+                  <Button
                     type="button"
                     onClick={() => {
                       setExisting(candidate);
@@ -275,7 +277,7 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
                     }}
                   >
                     <span className="mono">{candidate.code}</span> {candidate.name || "(no name)"}
-                  </button>
+                  </Button>
                 </li>
               ))}
             </ul>
@@ -283,9 +285,9 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
           {existing ? (
             <p className="hint">
               Using existing participant {existing.code}.{" "}
-              <button type="button" className="button small" onClick={reset}>
+              <Button type="button" size="sm" onClick={reset}>
                 New person instead
-              </button>
+              </Button>
             </p>
           ) : null}
 
@@ -296,17 +298,17 @@ export function CollectScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessionId
           ) : null}
 
           <div className="row">
-            <button
+            <Button
               type="button"
-              className="button primary large"
+              variant="primary" size="lg"
               onClick={() => void start()}
               disabled={starting || !summary.configured}
             >
               {starting ? "Preparing session…" : "Start session"}
-            </button>
-            <button type="button" className="button" onClick={reset} disabled={starting}>
+            </Button>
+            <Button type="button"  onClick={reset} disabled={starting}>
               Clear
-            </button>
+            </Button>
           </div>
         </div>
       </div>

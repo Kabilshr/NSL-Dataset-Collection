@@ -121,10 +121,16 @@ history; they are not combined-revision results.
 | --- | --- |
 | `NSL_WORKER_E2E=1 bun run test` | Passed: 63 contract paths, typecheck, Go, vet, 142 web |
 | `uv run --offline --locked pytest` | 60 passed |
-| `bun run qa:browser` | **15 passed, 0 failed** (Chrome, 1 worker) |
+| `bun run qa:browser` | **23 passed, 0 failed** (Chrome, 1 worker) |
 | `bun run qa:recovery` | **13 passed, 0 failed** |
 | `bun run qa:inventory -- --interrupt-export` | Passed; 10,000 records, 1,000 files, hard stop survived |
 | `bun run qa:load` | Passed for 5/30/60-minute accelerated sources |
+
+Migrated-screen coverage adds: no horizontal overflow on Collect, Vocabulary,
+Recordings, Explorer, Exports and Settings at 1024/1280/1440/1512/900/480;
+keyboard focus; and the finalize AlertDialog (open, cancel, session unchanged).
+Repetition coverage is asserted to treat a rejected sample as captured+rejected,
+never missing.
 
 The browser run covers actual pointer drags (start/end/move, Escape cancel,
 undo/redo, refresh), two absolute bulk operations, negative creation and class
@@ -138,6 +144,11 @@ bulk redo, negative reapproval, failed proposals, cross-volume export, repair,
 fresh proposals, hard restart, replaced clip, automatic UNKNOWN export, and a
 same-size landmark tamper. The interrupted inventory run left 7 staged files,
 rebuilt all 1,000 after restart, and removed the abandoned staging directory.
+
+The landmark-overlay test needs the local model assets in
+`apps/web/public/models` (provisioned by setup/fetch_models, gitignored). Without
+them the overlay correctly reports "unavailable" and the test fails its
+availability assertion; that is an environment prerequisite, not a UI pass.
 
 Screenshots: `dev-artifacts/qa/screenshots/` (four viewports, all admin,
 editor, bulk, activity, negative, processing and export states). Failed-run

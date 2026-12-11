@@ -1,5 +1,21 @@
 # Project state
 
+## Shared component migration (2026-12-11)
+- Migrated Collect, Vocabulary, Recordings, Settings, Exports, Explorer and the
+  volunteer flow to `components/ui` (Button, Input, Select, Checkbox, Table,
+  Breadcrumb, AlertDialog, Toaster). Review Editor panels already used it.
+- Removed the `.button` CSS block and the legacy links/details/bulk-slider
+  styling; one canonical primitive per purpose. `window.confirm` replaced by an
+  accessible AlertDialog; toast markup moved to `ui/Toaster`.
+- Routes for Vocabulary, Recordings, Review, Explorer, Exports and Settings are
+  lazy; Collect and the volunteer recording flow stay eager. Entry bundle:
+  **494.03 → 283.92 kB** (154.14 → 88.07 kB gzip), below the pre-shadcn 378 kB.
+- Repetition coverage now reports captured/proposed/approved/rejected/excluded and
+  genuinely missing separately, computed from ALL samples so filtering cannot
+  change it; rejected reps are no longer "missing". Corrected-label groups keep
+  original sign provenance for expected counts.
+- Browser acceptance extended (23 tests); researcher/physical checks pending.
+
 ## Review Editor UX + shared components (2026-12-11)
 - Bulk trim now uses a real dual-thumb Radix slider: beginning grows from the
   left, ending from the right, one coordinate system, numeric fields synced,

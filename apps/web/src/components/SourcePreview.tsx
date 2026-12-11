@@ -1,4 +1,5 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { Button } from "./ui/button";
 
 export type PreviewMode = "edited" | "proposal" | "full";
 
@@ -100,7 +101,9 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       setStatus("decode-error");
       return;
     }
-    setStatus(video.seeking ? "seeking" : "ready");
+    // Seeking never disables the controls: a missed `seeked` event would
+    // otherwise strand the toolbar in a "seeking" state.
+    setStatus("ready");
     setPositionMs(video.currentTime * 1000);
   }, []);
 
@@ -255,29 +258,29 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       <div className="row wrap" role="group" aria-label="Preview mode">
         <span className="hint">Mode</span>
         {(["edited", "proposal", "full"] as PreviewMode[]).map((m) => (
-          <button
+          <Button
             key={m}
             type="button"
-            className={`button small${effectiveMode === m ? " primary" : ""}`}
+            size="sm" variant={effectiveMode === m ? "primary" : "secondary"}
             onClick={() => setMode(m)}
             disabled={m === "proposal" && !proposalAvailable}
             title={m === "proposal" && !proposalAvailable ? "No automatic proposal stored for this sample" : undefined}
           >
             {m === "edited" ? "Edited interval" : m === "proposal" ? "Original proposal" : "Full source"}
-          </button>
+          </Button>
         ))}
       </div>
 
       <div className="row wrap playback-toolbar" role="toolbar" aria-label="Playback">
-        <button type="button" className="button" onClick={() => void togglePlay()} disabled={status !== "ready"}>
+        <Button type="button"  onClick={() => void togglePlay()} disabled={status !== "ready"}>
           {playing ? "Pause" : "Play"}
-        </button>
-        <button type="button" className="button small" onClick={() => seekTo(interval.start)} disabled={status !== "ready"}>
+        </Button>
+        <Button type="button" size="sm" onClick={() => seekTo(interval.start)} disabled={status !== "ready"}>
           ⟵ Start
-        </button>
-        <button type="button" className="button small" onClick={() => seekTo(Math.max(interval.start, interval.end - 40))} disabled={status !== "ready"}>
+        </Button>
+        <Button type="button" size="sm" onClick={() => seekTo(Math.max(interval.start, interval.end - 40))} disabled={status !== "ready"}>
           End ⟶
-        </button>
+        </Button>
         <label className="row" style={{ gap: 6 }}>
           <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> Loop
         </label>
@@ -294,7 +297,6 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         </span>
       </div>
 
-      {status === "seeking" ? <p className="hint">Seeking…</p> : null}
       {status === "loading" ? <p className="hint">Loading source recording…</p> : null}
       {status === "unavailable" ? (
         <div className="banner banner-error" role="alert">

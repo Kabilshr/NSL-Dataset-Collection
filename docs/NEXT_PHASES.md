@@ -5,6 +5,9 @@ tests; the thumbnail recording guard remains non-atomic. UNKNOWN export grouping
 and researcher/physical acceptance remain open.
 Researcher and physical-device acceptance have not been performed.
 
+Shared components: all admin screens and the volunteer flow use `components/ui`;
+routes are lazy. Researcher and physical checks remain pending.
+
 Dataset Explorer: source-frame thumbnails, metadata filters, registration coverage
 and manifest-backed export files implemented and synthetically exercised.
 Researcher acceptance and physical storage checks remain pending. Actual file

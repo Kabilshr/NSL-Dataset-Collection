@@ -3,6 +3,7 @@ import type { NegativeClass, Sample, SampleDetail, SampleState, Session } from "
 import { errorMessage } from "../api/client";
 import { useApp } from "../state/AppProvider";
 import { SourcePreview } from "../components/SourcePreview";
+import { Button } from "../components/ui/button";
 
 const STATE_FILTERS: Array<{ value: SampleState | ""; label: string }> = [
   { value: "", label: "All states" },
@@ -261,12 +262,12 @@ function SampleEditor({ sample, onSaved }: { sample: SampleDetail; onSaved: (nex
         </div>
       ) : null}
       <div className="row wrap">
-        <button type="button" className="button primary" disabled={busy} onClick={() => void save("reviewed")}>
+        <Button type="button" variant="primary" disabled={busy} onClick={() => void save("reviewed")}>
           Approve
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="button danger"
+          variant="danger"
           disabled={busy}
           onClick={() => {
             const choice = window.prompt("Negative class (idle, transition, button_reach, unrelated_movement, no_signer, other, unknown)", "other");
@@ -274,10 +275,10 @@ function SampleEditor({ sample, onSaved }: { sample: SampleDetail; onSaved: (nex
           }}
         >
           Reject
-        </button>
-        <button type="button" className="button" disabled={busy} onClick={() => void save(sample.state === "reviewed" ? "proposed" : "proposed")}>
+        </Button>
+        <Button type="button"  disabled={busy} onClick={() => void save(sample.state === "reviewed" ? "proposed" : "proposed")}>
           Save trim only
-        </button>
+        </Button>
       </div>
       {sample.versions && sample.versions.length > 1 ? (
         <p className="hint">

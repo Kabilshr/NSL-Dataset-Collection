@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { Sample } from "@nsl/contracts";
+import { Button } from "./ui/button";
 
 export interface TimelineProps {
   sessionId: string;
@@ -159,29 +160,29 @@ export function Timeline(props: TimelineProps) {
     <div className="timeline" style={{ flexBasis: heightPx }}>
       <div className="timeline-toolbar row space-between">
         <div className="row" style={{ gap: 4 }}>
-          <button type="button" className="button small" onClick={() => onZoomChange({ start: 0, end: durationMs })}>Fit</button>
-          <button
+          <Button type="button" size="sm" onClick={() => onZoomChange({ start: 0, end: durationMs })}>Fit</Button>
+          <Button
             type="button"
-            className="button small"
+            size="sm"
             disabled={!active || active.startMs == null || active.endMs == null}
             onClick={() => {
               if (!active || active.startMs == null || active.endMs == null) return;
               const pad = Math.max(1000, (active.endMs - active.startMs) * 0.5);
               onZoomChange({ start: Math.max(0, active.startMs - pad), end: Math.min(durationMs, active.endMs + pad) });
             }}
-          >Zoom sample</button>
-          <button type="button" className="button small" onClick={() => {
+          >Zoom sample</Button>
+          <Button type="button" size="sm" onClick={() => {
             const span = zoom.end - zoom.start;
             const center = (zoom.start + zoom.end) / 2;
             const next = Math.max(1500, span / 2);
             onZoomChange({ start: Math.max(0, center - next / 2), end: Math.min(durationMs, center + next / 2) });
-          }}>Zoom in</button>
-          <button type="button" className="button small" onClick={() => {
+          }}>Zoom in</Button>
+          <Button type="button" size="sm" onClick={() => {
             const span = zoom.end - zoom.start;
             const center = (zoom.start + zoom.end) / 2;
             const next = span * 2;
             onZoomChange({ start: Math.max(0, center - next / 2), end: Math.min(durationMs, center + next / 2) });
-          }}>Zoom out</button>
+          }}>Zoom out</Button>
         </div>
         <div className="row" style={{ gap: 6 }}>
           <span className="hint mono">{fmt(playheadMs)} / {fmt(durationMs)}</span>

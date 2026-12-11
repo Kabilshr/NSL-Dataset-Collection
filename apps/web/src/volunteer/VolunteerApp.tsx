@@ -6,6 +6,8 @@ import { CameraPrep } from "./CameraPrep";
 import { RecordingView, VolunteerSummary } from "./RecordingView";
 import { VolunteerIntro } from "./VolunteerIntro";
 import { useVolunteerSession } from "./useVolunteerSession";
+import { Button } from "../components/ui/button";
+import { Select } from "../components/ui/select";
 
 /**
  * Volunteer experience. No administrative navigation is rendered here; the
@@ -50,9 +52,9 @@ export function VolunteerApp({ sessionId, onExit }: { sessionId: string; onExit:
         <div className="center-card card stack">
           <h1>सत्र भेटिएन / Session not found</h1>
           <p className="intro-en">{error ?? "Ask the research team for a new collection link."}</p>
-          <button type="button" className="button primary" onClick={onExit}>
+          <Button type="button" variant="primary" onClick={onExit}>
             बन्द / Close
-          </button>
+          </Button>
         </div>
       </div>
     );
@@ -76,9 +78,9 @@ export function VolunteerApp({ sessionId, onExit }: { sessionId: string; onExit:
         <div className="center-card card stack" role="alert">
           <h1 lang="en">Something went wrong</h1>
           <p className="intro-en">{error ?? "The session could not be opened."}</p>
-          <button type="button" className="button primary" onClick={exitToSummary}>
+          <Button type="button" variant="primary" onClick={exitToSummary}>
             बन्द / Close
-          </button>
+          </Button>
         </div>
       </div>
     );

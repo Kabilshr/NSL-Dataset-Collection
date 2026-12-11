@@ -1,6 +1,7 @@
 import type { SessionDetail, Settings } from "@nsl/contracts";
 import { estimateDurationMs, sessionPlan } from "../lib/session-math";
 import { formatDuration } from "../lib/format";
+import { Button } from "../components/ui/button";
 
 const INTRO = [
   {
@@ -80,9 +81,9 @@ export function VolunteerIntro({
             {error}
           </p>
         ) : null}
-        <button type="button" className="button primary large" onClick={onStart}>
+        <Button type="button" variant="primary" size="lg" onClick={onStart}>
           सुरु गर्नुहोस् / Start
-        </button>
+        </Button>
       </div>
     </div>
   );

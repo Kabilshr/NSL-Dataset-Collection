@@ -22,6 +22,27 @@ component guidance this follows.
 | Narrow side panels | CSS-only drawers | `ui/Sheet` (Radix Dialog, focus trap) |
 | Tooltips | `title` attribute | `ui/Tooltip` |
 | Icons | text glyphs | `lucide-react` (ChevronDown, X) |
+| Collect, Vocabulary, Recordings, Settings, Exports, Explorer, volunteer flow | `.button` markup, ad-hoc selects/inputs | `ui/Button`, `ui/Input`, `ui/Select`, `ui/Checkbox`, `ui/Table`, `ui/Breadcrumb` |
+| Finalize confirmation | `window.confirm` | `ui/AlertDialog` |
+| Toasts | inline markup in `App.tsx` | `ui/Toaster` |
+| Admin navigation | plain `<button class="nav-button">` | `ui/Button` + nav styles |
+
+## Lazy routes
+
+`App.tsx` loads Vocabulary, Recordings, Review, Explorer, Exports and Settings
+with `React.lazy`; Collect and the volunteer recording flow stay eager so a
+session never waits on a chunk fetch.
+
+## Repetition status semantics
+
+`SampleBrowser` computes coverage from **all** session samples, independent of the
+current search/state/class filter. Per sign group it reports captured, proposed,
+approved, rejected and excluded counts plus genuinely missing repetition numbers.
+A rejected sample is captured+rejected, never "missing"; only an expected
+repetition with no sample row is missing. Original repetition numbers are shown
+unchanged. Expected counts come from each **original** sign's session snapshot, so
+correcting a label to another sign keeps `from <original sign>` provenance instead
+of inheriting the target label's plan.
 
 Retained custom (domain-specific, not replaceable by a generic control):
 timeline intervals, draggable boundaries, whole-interval movement, playhead,
@@ -45,17 +66,29 @@ workspace; replacing it with percentage panels would change the layout model).
 
 ## Bundle impact (production build)
 
-| Metric | Before migration | After migration |
-| --- | --- | --- |
-| Main JS (`index-*.js`) | 378.20 kB (113.27 kB gzip) | 494.03 kB (154.14 kB gzip) |
-| CSS | 23.18 kB (5.08 kB gzip) | 28.67 kB (6.01 kB gzip) |
+| Metric | Pre-shadcn | After editor migration | After full migration + lazy routes |
+| --- | --- | --- | --- |
+| Entry JS | 378.20 kB (113.27 gzip) | 494.03 kB (154.14 gzip) | **283.92 kB (88.07 gzip)** |
+| Review route | — | — | 110.43 kB (37.12 gzip) |
+| Explorer route | — | — | 40.06 kB (12.35 gzip) |
+| Recordings / Vocabulary / Settings / Exports | — | — | 6.12 / 5.70 / 5.65 / 5.18 kB |
+| CSS | 23.18 kB (5.08 gzip) | 28.67 kB (6.01 gzip) | 29.33 kB (6.06 gzip) |
 
-The increase is the Radix dialog/accordion/slider/tooltip/toggle runtimes. It is
-local, offline and tree-shaken; it is reported rather than hidden.
+Route-level splitting more than offsets the Radix runtime: the entry chunk is now
+smaller than before any shadcn adoption. `vision_bundle` remains a dynamic
+quality-monitor chunk and is unchanged.
 
-## Remaining legacy UI
+## Remaining custom UI
 
-Recordings, Vocabulary, Settings, Exports list, Explorer and the volunteer flow
-still use their original markup. They are functional and tested; migrating them
-is follow-up work so this change does not rewrite screens outside the review
-workspace.
+- Timeline intervals/handles, playhead, thumbnail track, activity graph.
+- `SourcePreview` playback controller (single streaming video).
+- MediaPipe landmark overlay.
+- Explorer category/folder navigation and grid/list layout (data-driven).
+- Legacy `ReviewScreen.tsx` is unrouted but still compiled; it uses the shared
+  Button. It can be deleted once no test references it.
+
+## Regression coverage
+
+`scripts/qa/browser.spec.ts` verifies migrated screens at 1024/1280/1440/1512/900/480
+for overflow, usable controls, dialogs, drawers, playback and persisted edits;
+`SampleBrowser.test.tsx` locks the repetition-status semantics.

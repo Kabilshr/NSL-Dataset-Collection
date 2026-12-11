@@ -405,11 +405,12 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               <option value="negative">Negative</option>
             </select>
           </div>
-          <button type="button" className="button small" onClick={() => setSelectedIds(filtered.map((s) => s.id))}>
+          <Button type="button" size="sm" onClick={() => setSelectedIds(filtered.map((s) => s.id))}>
             Select all ({filtered.length})
-          </button>
+          </Button>
           <SampleBrowser
-            samples={filtered}
+            samples={samples}
+            visible={filtered}
             detail={detail}
             selectedIds={selectedIds}
             activeId={activeId}

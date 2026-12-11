@@ -1,14 +1,23 @@
-import { useEffect, useState } from "react";
+import { Suspense, lazy, useEffect, useState } from "react";
 import { AppProvider, useApp, type View } from "./state/AppProvider";
 import { Banner } from "./components/Banner";
+import { Toaster } from "./components/ui/toaster";
 import { CollectScreen } from "./screens/CollectScreen";
-import { ExportsScreen } from "./screens/ExportsScreen";
-import { ExplorerScreen } from "./screens/ExplorerScreen";
-import { RecordingsScreen } from "./screens/RecordingsScreen";
-import { ReviewEditor } from "./screens/ReviewEditor";
-import { SettingsScreen } from "./screens/SettingsScreen";
-import { VocabularyScreen } from "./screens/VocabularyScreen";
 import { VolunteerApp } from "./volunteer/VolunteerApp";
+import { Button } from "./components/ui/button";
+
+// Non-recording routes load on demand. The volunteer recording path stays eager
+// so a session never waits on a chunk fetch.
+const ExportsScreen = lazy(() => import("./screens/ExportsScreen").then((m) => ({ default: m.ExportsScreen })));
+const ExplorerScreen = lazy(() => import("./screens/ExplorerScreen").then((m) => ({ default: m.ExplorerScreen })));
+const RecordingsScreen = lazy(() => import("./screens/RecordingsScreen").then((m) => ({ default: m.RecordingsScreen })));
+const ReviewEditor = lazy(() => import("./screens/ReviewEditor").then((m) => ({ default: m.ReviewEditor })));
+const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen })));
+const VocabularyScreen = lazy(() => import("./screens/VocabularyScreen").then((m) => ({ default: m.VocabularyScreen })));
+
+function RouteFallback() {
+  return <p className="hint" role="status">Loading…</p>;
+}
 
 const NAV: Array<{ id: View; label: string }> = [
   { id: "collect", label: "Collect" },
@@ -44,7 +53,11 @@ export function Shell() {
 
   const reviewMatch = window.location.hash.match(/^#\/review\/(.+)$/);
   if (reviewMatch) {
-    return <ReviewEditor sessionId={reviewMatch[1] ?? ""} onBack={() => { window.location.hash = "#/recordings"; setRoute(currentHash()); }} />;
+    return (
+      <Suspense fallback={<RouteFallback />}>
+        <ReviewEditor sessionId={reviewMatch[1] ?? ""} onBack={() => { window.location.hash = "#/recordings"; setRoute(currentHash()); }} />
+      </Suspense>
+    );
   }
 
   if (route.volunteerSessionId) {
@@ -94,9 +107,11 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
 
       <nav className="app-nav" aria-label="Primary">
         {NAV.map((item) => (
-          <button
+          <Button
             key={item.id}
             type="button"
+            size="sm"
+            variant="ghost"
             className={`nav-button${view === item.id ? " active" : ""}`}
             aria-current={view === item.id ? "page" : undefined}
             onClick={() => {
@@ -105,7 +120,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
             }}
           >
             {item.label}
-          </button>
+          </Button>
         ))}
       </nav>
 
@@ -115,9 +130,9 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
             tone="error"
             title="Service unreachable"
             action={
-              <button type="button" className="button small" onClick={() => void refreshHealth()}>
+              <Button type="button" size="sm" onClick={() => void refreshHealth()}>
                 Retry
-              </button>
+              </Button>
             }
           >
             {healthError}
@@ -126,22 +141,24 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
         {loadError && !healthError && !loading ? <Banner tone="warn" title="Some data failed to load">{loadError}</Banner> : null}
         {loading && !health ? <p className="hint">Loading…</p> : null}
 
-        {view === "collect" ? <CollectScreen onOpenVolunteer={onOpenVolunteer} /> : null}
-        {view === "vocabulary" ? <VocabularyScreen /> : null}
-        {view === "recordings" ? <RecordingsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
-        {view === "review" ? <ReviewEditor sessionId={reviewSessionId || ""} onBack={() => { setView("recordings"); window.location.hash = "#/recordings"; }} /> : null}
-        {view === "explorer" ? <ExplorerScreen /> : null}
-        {view === "exports" ? <ExportsScreen /> : null}
-        {view === "settings" ? <SettingsScreen /> : null}
+        <Suspense fallback={<RouteFallback />}>
+          {view === "collect" ? <CollectScreen onOpenVolunteer={onOpenVolunteer} /> : null}
+          {view === "vocabulary" ? <VocabularyScreen /> : null}
+          {view === "recordings" ? <RecordingsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
+          {view === "review" ? <ReviewEditor sessionId={reviewSessionId || ""} onBack={() => { setView("recordings"); window.location.hash = "#/recordings"; }} /> : null}
+          {view === "explorer" ? <ExplorerScreen /> : null}
+          {view === "exports" ? <ExportsScreen /> : null}
+          {view === "settings" ? <SettingsScreen /> : null}
+        </Suspense>
       </main>
 
       <div className="toasts" aria-live="polite">
         {toasts.map((toast) => (
           <div key={toast.id} className={`toast toast-${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"}>
             <span>{toast.message}</span>
-            <button type="button" className="toast-close" onClick={() => dismissToast(toast.id)} aria-label="Dismiss">
+            <Button type="button" className="toast-close" onClick={() => dismissToast(toast.id)} aria-label="Dismiss">
               ×
-            </button>
+            </Button>
           </div>
         ))}
       </div>

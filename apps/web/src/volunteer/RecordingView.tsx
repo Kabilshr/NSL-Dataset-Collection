@@ -5,6 +5,8 @@ import { estimateRemainingMs, progressPercent, sessionPlan } from "../lib/sessio
 import { LandmarkCanvas, LandmarkStatus, LandmarkToggle, useLandmarkGuide } from "./LandmarkControl";
 import { QualityWarningLine, useQualityMonitor } from "./QualityPanel";
 import type { VolunteerController } from "./useVolunteerSession";
+import { Button } from "../components/ui/button";
+import { Select } from "../components/ui/select";
 
 export function RecordingView({ controller }: { controller: VolunteerController }) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -155,9 +157,9 @@ export function RecordingView({ controller }: { controller: VolunteerController 
                 : "अपलोड ढिलो — रेकर्डिङ स्वतः फेरि सुरु हुन्छ / Upload backlog full — recording resumes automatically."}
             </span>
             {engineState === "error" ? (
-              <button type="button" className="button small" onClick={controller.retryUploads}>
+              <Button type="button" size="sm" onClick={controller.retryUploads}>
                 पुनः प्रयास / Retry
-              </button>
+              </Button>
             ) : null}
           </div>
         ) : null}
@@ -175,14 +177,14 @@ export function RecordingView({ controller }: { controller: VolunteerController 
                 {presentationLabel.labelNe}
               </p>
               <p className="presentation-en">{presentationLabel.labelEn || presentationLabel.signId}</p>
-              <button
+              <Button
                 type="button"
                 data-presentation-continue
-                className="button primary large"
+                variant="primary" size="lg"
                 onClick={controller.dismissPresentation}
               >
                 तयार / Continue
-              </button>
+              </Button>
               <p className="hint" lang="en">
                 The camera keeps recording behind this screen.
               </p>
@@ -200,9 +202,9 @@ export function RecordingView({ controller }: { controller: VolunteerController 
                 रेकर्डिङ रोकिनेछ र अपलोडहरू सुरक्षित गरिनेछन्।
               </p>
               <div className="row">
-                <button
+                <Button
                   type="button"
-                  className="button danger"
+                  variant="danger"
                   onClick={() => {
                     setConfirmOpen(false);
                     void controller.confirmFinish();
@@ -210,15 +212,15 @@ export function RecordingView({ controller }: { controller: VolunteerController 
                   disabled={controller.finishing}
                 >
                   समाप्त / End session
-                </button>
-                <button
+                </Button>
+                <Button
                   type="button"
-                  className="button primary"
+                  variant="primary"
                   autoFocus
                   onClick={() => setConfirmOpen(false)}
                 >
                   जारी / Keep recording
-                </button>
+                </Button>
               </div>
             </div>
           </div>
@@ -229,9 +231,9 @@ export function RecordingView({ controller }: { controller: VolunteerController 
         <div className="diagnostics" role="dialog" aria-label="Operator diagnostics">
           <div className="row space-between">
             <h3>Operator diagnostics</h3>
-            <button type="button" className="button small" onClick={() => setDiagnosticsOpen(false)}>
+            <Button type="button" size="sm" onClick={() => setDiagnosticsOpen(false)}>
               Close (D)
-            </button>
+            </Button>
           </div>
           <table>
             <tbody>
@@ -253,45 +255,44 @@ export function RecordingView({ controller }: { controller: VolunteerController 
       ) : null}
 
       <div className="volunteer-controls" style={{ flexWrap: "wrap" }}>
-        <button
+        <Button
           ref={nextButtonRef}
           type="button"
-          className="button primary next"
+          variant="primary" className="next"
           onClick={controller.completeRepetition}
           disabled={!currentLabel || !recording || Boolean(presentationLabel) || controller.finishing}
           aria-keyshortcuts="Space"
         >
           अर्को / Next <kbd>Space</kbd>
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="button"
           onClick={controller.tryAgain}
           disabled={!currentLabel || !recording || Boolean(presentationLabel) || controller.finishing}
           title="B"
           aria-keyshortcuts="B"
         >
           फेरि प्रयास / Try Again <kbd>B</kbd>
-        </button>
-        <button
+        </Button>
+        <Button
           type="button"
-          className="button small"
+          size="sm"
           onClick={() => void controller.togglePause()}
           disabled={controller.finishing || (!recording && !paused)}
           aria-keyshortcuts="V"
         >
           {pauseLabel} <kbd>V</kbd>
-        </button>
+        </Button>
         <LandmarkToggle enabled={landmarksOn} onChange={setLandmarksOn} status={landmark.status} />
-        <button
+        <Button
           type="button"
-          className="button small danger"
+          size="sm" variant="danger"
           onClick={() => setConfirmOpen(true)}
           disabled={controller.finishing}
           aria-keyshortcuts="E"
         >
           समाप्त / End <kbd>E</kbd>
-        </button>
+        </Button>
       </div>
     </div>
   );
@@ -327,9 +328,9 @@ export function VolunteerSummary({ detail, onDone }: { detail: SessionDetail | n
           Recordings are saved durably and processed after the session. The research team reviews every sample before
           it is approved.
         </p>
-        <button type="button" className="button primary" onClick={onDone}>
+        <Button type="button" variant="primary" onClick={onDone}>
           अर्को सहभागी / Next volunteer
-        </button>
+        </Button>
       </div>
     </div>
   );

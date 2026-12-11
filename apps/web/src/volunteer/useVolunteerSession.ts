@@ -253,32 +253,38 @@ export function useVolunteerSession(sessionId: string, onSummary: () => void): V
     setRestCue(true);
   }, [labels, position.labelIndex, position.repetitionIndex]);
 
-  const detailRef = useRef<SessionDetail | null>(null);
-  detailRef.current = detail;
+  const pauseQueue = useRef<Promise<void>>(Promise.resolve());
 
-  // The persisted session state is authoritative for the pause/resume
-  // direction: the engine's in-memory state can lag a command that just
-  // completed, which previously made a second toggle issue the same request
-  // again and leave the UI stuck. Engine errors are still surfaced.
+  // Pause/resume commands are serialized. The engine's snapshot is read only
+  // after the previous command settles, so a quick "pause then resume" can no
+  // longer issue the same request twice and leave the session stuck.
   const togglePause = useCallback(async () => {
-    const engine = engineRef.current;
-    if (!engine) return;
-    const engineState = engine.snapshot().state;
-    const serverState = detailRef.current?.state;
-    const paused = serverState === "paused" || (serverState === undefined && engineState === "paused");
-    try {
-      if (paused) {
-        await api.resumeSession(sessionId);
-        engine.resume();
-        setDetail((current) => (current ? { ...current, state: "recording" } : current));
-      } else if (serverState === "recording" || engineState === "recording" || engineState === "backpressured") {
-        await api.pauseSession(sessionId);
-        engine.pause();
-        setDetail((current) => (current ? { ...current, state: "paused" } : current));
+    const run = async () => {
+      const engine = engineRef.current;
+      if (!engine) return;
+      const state = engine.snapshot().state;
+      try {
+        if (state === "paused") {
+          await api.resumeSession(sessionId);
+          engine.resume();
+          setDetail((current) => (current ? { ...current, state: "recording" } : current));
+        } else if (state === "recording" || state === "backpressured") {
+          await api.pauseSession(sessionId);
+          engine.pause();
+          setDetail((current) => (current ? { ...current, state: "paused" } : current));
+        }
+      } catch (err) {
+        // A concurrent command already reached the target state: resync the
+        // engine instead of surfacing a spurious conflict.
+        const current = await api.getSession(sessionId).catch(() => null);
+        if (current?.state === "paused") engine.pause();
+        else if (current?.state === "recording") engine.resume();
+        else setError(errorMessage(err));
+        if (current) setDetail(current);
       }
-    } catch (err) {
-      setError(errorMessage(err));
-    }
+    };
+    pauseQueue.current = pauseQueue.current.then(run, run);
+    await pauseQueue.current;
   }, [sessionId]);
 
   const requestFinish = useCallback(() => setFinishRequested(true), []);

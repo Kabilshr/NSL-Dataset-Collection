@@ -27,7 +27,10 @@ render a clip, buffer a whole file, or claim a state the video element is not in
    is the edited interval.
 7. **Speed changes apply to the element** (`playbackRate`) and are reflected if
    the browser changes it.
-8. **Thumbnails are source frames.** `thumbnailUrl` is documented as a source
+8. **Pause/resume is serialized.** Volunteer pause/resume commands must queue
+   and read engine state only after the previous command settles; a rapid
+   pause→resume must not re-issue the same request and leave the session stuck.
+9. **Thumbnails are source frames.** `thumbnailUrl` is documented as a source
    midpoint, never a processed clip; caches are consent- and retention-gated.
 
 ## Layout requirements

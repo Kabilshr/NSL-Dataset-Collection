@@ -183,9 +183,9 @@ describe("Dataset Explorer view", () => {
     expect(html).not.toContain("<img");
 
     const list = renderView({ page, selectedId: "a" });
-    expect(list).toContain("<th>Version</th>");
-    expect(list).toContain("<th>Video</th>");
-    expect(list).toContain("<th>Landmarks</th>");
+    expect(list).toContain(">Version</th>");
+    expect(list).toContain(">Video</th>");
+    expect(list).toContain(">Landmarks</th>");
     expect(list).toContain(">Stale<");
     expect(list).toContain(">Missing<");
     expect(list).toContain("Source frame near the interval midpoint; not the processed clip.");
@@ -286,8 +286,8 @@ describe("Dataset Explorer view", () => {
     const page = normalizeExplorerPage({ items: [{ id: "m", name: "manifest.csv", url: "/manifest.csv" }], total: 1 }, query);
     const html = renderView({ page });
     expect(html).toContain("manifest.csv");
-    expect(html).not.toContain("<th>Participant</th>");
-    expect(html).not.toContain("<th>Duration</th>");
+    expect(html).not.toContain(">Participant</th>");
+    expect(html).not.toContain(">Duration</th>");
     expect(html).toContain("Open");
   });
 
@@ -370,8 +370,8 @@ describe("Dataset Explorer view", () => {
       { ...query, category: "exports" },
     );
     const html = renderView({ page, selectedId: "exp_1", query: { ...query, category: "exports" } });
-    expect(html).toContain("<th>Samples</th>");
-    expect(html).toContain("<th>Excluded</th>");
+    expect(html).toContain(">Samples</th>");
+    expect(html).toContain(">Excluded</th>");
     expect(html).toContain('href="/api/v1/exports/exp_1/manifest"');
     expect(html).not.toContain("<video");
   });
@@ -553,7 +553,7 @@ describe("Dataset Explorer view", () => {
       { ...query, category: "storage" },
     );
     const html = renderView({ page, query: { ...query, category: "storage" } });
-    expect(html).toContain("<th>Kind</th>");
+    expect(html).toContain(">Kind</th>");
     expect(html).toContain("landmarks");
     expect(html).toContain('href="/api/v1/explorer/assets/b/preview"');
     expect(html).toContain("Landmarks");
