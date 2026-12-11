@@ -55,7 +55,7 @@ export function Shell() {
   if (reviewMatch) {
     return (
       <Suspense fallback={<RouteFallback />}>
-        <ReviewEditor sessionId={reviewMatch[1] ?? ""} onBack={() => { window.location.hash = "#/recordings"; setRoute(currentHash()); }} />
+        <ReviewEditor key={reviewMatch[1]} sessionId={reviewMatch[1] ?? ""} onBack={() => { window.location.hash = "#/recordings"; setRoute(currentHash()); }} />
       </Suspense>
     );
   }
@@ -145,7 +145,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
           {view === "collect" ? <CollectScreen onOpenVolunteer={onOpenVolunteer} /> : null}
           {view === "vocabulary" ? <VocabularyScreen /> : null}
           {view === "recordings" ? <RecordingsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
-          {view === "review" ? <ReviewEditor sessionId={reviewSessionId || ""} onBack={() => { setView("recordings"); window.location.hash = "#/recordings"; }} /> : null}
+          {view === "review" ? <ReviewEditor key={reviewSessionId} sessionId={reviewSessionId || ""} onBack={() => { setView("recordings"); window.location.hash = "#/recordings"; }} /> : null}
           {view === "explorer" ? <ExplorerScreen /> : null}
           {view === "exports" ? <ExportsScreen /> : null}
           {view === "settings" ? <SettingsScreen /> : null}

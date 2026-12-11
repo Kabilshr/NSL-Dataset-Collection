@@ -1,5 +1,27 @@
 # Project state
 
+## Review Editor sidebar refinement (2026-12-11)
+
+- Native Status and Type filters, search and a selection count with a separate
+  count for selected samples outside the filter. The active annotation and
+  bulk selection have independent indicators; repetition coverage uses all
+  session samples.
+- The inspector shows the current label, review context and notes. Trim,
+  Relabel and Details disclose controls inside the sidebar; Details starts
+  closed. The researcher confirmed the previous timeline fix from the
+  integration checkout; full physical acceptance remains open.
+- Independent review found empty bulk scope could fall back to all positives
+  and a pending selection could leave the old annotation actionable. The
+  editor now sends explicit scope IDs, restricts Apply to the preview, and
+  requires the current annotation to load before review decisions.
+- The local integration target is the original `main` checkout. Automated
+  checks use synthetic data; research data is verified read-only after a
+  consistent pre-merge backup.
+- Integration verification passed: 63 API paths, typecheck, Go tests and vet,
+  146 web tests, 35 browser tests in each startup mode, 13 recovery tests and
+  the production build. The served suite included a stale frontend rebuild
+  through `bun run start`. Next: fast-forward and verify the original checkout.
+
 ## Runtime identity: stale served build explained the "failed" drags (2026-12-11)
 - The process on :8787 was started from the **main** worktree
   (`NSL-Dataset-Collection/apps/server/bin/nsl-server`, `--web
@@ -23,8 +45,8 @@
   could race and one would 409 with a stale `expectedVersion`, making a drag
   appear ignored. Editor commits are now serialized and read the latest sample
   version from a ref; the rapid second-drag regression passes repeatedly.
-- Physical acceptance still pending: the researcher must start the integration
-  checkout against the real data directory and retest.
+- The researcher subsequently confirmed the corrected editor from the
+  integration checkout. Full physical acceptance is still pending.
 
 ## Timeline dragging: researcher-observed failure fixed (2026-12-11)
 - Root causes (reproduced with real pointer events):

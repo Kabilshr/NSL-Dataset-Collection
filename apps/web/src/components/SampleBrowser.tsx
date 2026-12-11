@@ -1,6 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Sample, SampleState, SessionDetail } from "@nsl/contracts";
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "./ui/accordion";
+import { Checkbox } from "./ui/checkbox";
 
 export interface SampleBrowserProps {
   /** Every sample in the session; coverage is always computed from this list. */
@@ -15,7 +16,7 @@ export interface SampleBrowserProps {
 }
 
 function fmtDuration(ms: number | null | undefined): string {
-  if (ms == null || ms <= 0) return "—";
+  if (ms == null || ms < 0) return "—";
   const total = ms / 1000;
   const m = Math.floor(total / 60);
   return `${m}:${(total - m * 60).toFixed(1).padStart(4, "0")}`;
@@ -50,7 +51,8 @@ interface Group {
  * (corrected) label groups several source signs together.
  */
 export function SampleBrowser({ samples, visible, detail, selectedIds, activeId, onSelect, onSelectMany }: SampleBrowserProps) {
-  const { groups, negatives } = useMemo(() => {
+  const selectedSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const { groups, negatives, visibleNegatives } = useMemo(() => {
     const labels = new Map((detail?.labels ?? []).map((label) => [label.signId, label]));
     const positives = new Map<string, Group>();
     const negativeRows: Sample[] = [];
@@ -115,7 +117,11 @@ export function SampleBrowser({ samples, visible, detail, selectedIds, activeId,
     });
     ordered.sort((a, b) => a.key.localeCompare(b.key));
     negativeRows.sort((a, b) => (a.startMs ?? 0) - (b.startMs ?? 0));
-    return { groups: ordered, negatives: negativeRows };
+    return {
+      groups: ordered,
+      negatives: negativeRows,
+      visibleNegatives: negativeRows.filter((sample) => visibleIds.has(sample.id)),
+    };
   }, [samples, visible, detail]);
 
   const groupKeys = useMemo(
@@ -123,28 +129,38 @@ export function SampleBrowser({ samples, visible, detail, selectedIds, activeId,
     [groups, negatives.length],
   );
   const [openGroups, setOpenGroups] = useState<string[]>(groupKeys);
+  const knownGroups = useRef(new Set(groupKeys));
 
   useEffect(() => {
-    setOpenGroups((current) => [...new Set([...current, ...groupKeys])]);
+    const newGroups = groupKeys.filter((key) => !knownGroups.current.has(key));
+    knownGroups.current = new Set(groupKeys);
+    if (newGroups.length > 0) setOpenGroups((current) => [...new Set([...current, ...newGroups])]);
   }, [groupKeys]);
 
   function row(sample: Sample) {
-    const selected = selectedIds.includes(sample.id);
+    const selected = selectedSet.has(sample.id);
+    const current = activeId === sample.id;
     const available = selectable(sample);
+    const positive = sample.labelOrdinal > 0;
+    const label = sample.effectiveLabelEn || sample.labelEn || sample.effectiveSignId || sample.signId;
+    const selectionLabel = positive
+      ? `${label}, repetition ${sample.repetitionIndex}`
+      : `${sample.negativeClass} negative at ${fmtDuration(sample.startMs)}`;
     return (
-      <li key={sample.id} role="presentation">
+      <li key={sample.id} className="editor-sample-row">
         <button
           type="button"
-          aria-pressed={selected}
-          className={`editor-item${activeId === sample.id ? " active" : ""}${selected ? " selected" : ""} state-${sample.state}`}
+          aria-current={current ? "true" : undefined}
+          className={`editor-item${current ? " active" : ""}${selected ? " selected" : ""} state-${sample.state}`}
           onClick={(event) => onSelect(sample.id, event.metaKey || event.ctrlKey || event.shiftKey)}
         >
-          <span lang="ne" className="editor-item-ne">
-            {sample.labelOrdinal > 0 ? `rep ${sample.repetitionIndex}` : `− ${sample.negativeClass}`}
+          <span className="editor-item-title">
+            {positive ? `rep ${sample.repetitionIndex}` : `− ${sample.negativeClass}`}
+            {current ? <span className="editor-item-current" aria-hidden="true">Current</span> : null}
           </span>
           <span className="editor-item-meta">
-            {sample.labelOrdinal > 0
-              ? `${sample.effectiveLabelEn || sample.labelEn || sample.signId} · ${fmtDuration((sample.endMs ?? 0) - (sample.startMs ?? 0))}`
+            {positive
+              ? fmtDuration((sample.endMs ?? 0) - (sample.startMs ?? 0))
               : `negative · ${fmtDuration((sample.endMs ?? 0) - (sample.startMs ?? 0))}`}
           </span>
           <span className="editor-item-state">
@@ -152,7 +168,34 @@ export function SampleBrowser({ samples, visible, detail, selectedIds, activeId,
             {sample.editSource && sample.editSource !== "automatic" ? ` · ${sample.editSource}` : ""}
           </span>
         </button>
+        <label className="editor-bulk-checkbox" title="Bulk selection">
+          <Checkbox
+            checked={selected}
+            disabled={!available && !selected}
+            aria-label={`Bulk selection: ${selectionLabel}`}
+            onChange={(event) => onSelectMany([sample.id], event.currentTarget.checked)}
+          />
+        </label>
       </li>
+    );
+  }
+
+  function groupSelection(ids: string[], name: string, text: string) {
+    const picked = ids.filter((id) => selectedSet.has(id)).length;
+    const allSelected = ids.length > 0 && picked === ids.length;
+    return (
+      <div className="sample-group-actions">
+        <label className="row" style={{ gap: 6, fontSize: 12 }}>
+          <Checkbox
+            checked={allSelected}
+            disabled={ids.length === 0}
+            ref={(input) => { if (input) input.indeterminate = picked > 0 && !allSelected; }}
+            aria-label={name}
+            onChange={(event) => onSelectMany(ids, event.currentTarget.checked)}
+          />
+          {text} ({ids.length})
+        </label>
+      </div>
     );
   }
 
@@ -169,10 +212,14 @@ export function SampleBrowser({ samples, visible, detail, selectedIds, activeId,
 
   return (
     <div className="sample-groups">
-      <Accordion type="multiple" className="sample-accordion" value={openGroups} onValueChange={setOpenGroups}>
+      <Accordion
+        type="multiple"
+        className="sample-accordion"
+        value={openGroups}
+        onValueChange={setOpenGroups}
+      >
         {groups.map((group) => {
           const pickable = group.rows.filter(selectable).map((sample) => sample.id);
-          const allSelected = pickable.length > 0 && pickable.every((id) => selectedIds.includes(id));
           return (
             <AccordionItem key={group.key} value={`sign:${group.key}`}>
               <AccordionTrigger>
@@ -188,18 +235,8 @@ export function SampleBrowser({ samples, visible, detail, selectedIds, activeId,
                 </span>
               </AccordionTrigger>
               <AccordionContent>
-                <div className="sample-group-actions">
-                  <label className="row" style={{ gap: 6, fontSize: 12 }}>
-                    <input
-                      type="checkbox"
-                      checked={allSelected}
-                      aria-label={`Select all ${group.key} repetitions`}
-                      onChange={() => onSelectMany(pickable, !allSelected)}
-                    />
-                    select group ({pickable.length})
-                  </label>
-                </div>
-                <ul className="editor-list" role="listbox" aria-label="Samples">
+                {groupSelection(pickable, `Select all ${group.key} repetitions`, "Select group")}
+                <ul className="editor-list" aria-label="Samples">
                   {group.visible.map(row)}
                   {group.visible.length === 0 ? (
                     <li className="hint" style={{ padding: "6px 8px" }}>No rows match the current filter.</li>
@@ -218,27 +255,16 @@ export function SampleBrowser({ samples, visible, detail, selectedIds, activeId,
                 <span className="sample-group-en">not a sign · kept separate</span>
               </span>
               <span className="sample-group-meta">
-                {negatives.length} rows · {negatives.filter((sample) => sample.state !== "invalid" && sample.state !== "skipped").length} available
+                {negatives.length} rows · {negatives.filter(selectable).length} available
               </span>
             </AccordionTrigger>
             <AccordionContent>
-              <div className="sample-group-actions">
-                <label className="row" style={{ gap: 6, fontSize: 12 }}>
-                  <input
-                    type="checkbox"
-                    checked={negatives.every((sample) => selectedIds.includes(sample.id))}
-                    aria-label="Select all negative samples"
-                    onChange={() =>
-                      onSelectMany(
-                        negatives.map((sample) => sample.id),
-                        !negatives.every((sample) => selectedIds.includes(sample.id)),
-                      )}
-                  />
-                  select negatives ({negatives.length})
-                </label>
-              </div>
-              <ul className="editor-list" role="listbox" aria-label="Samples">
-                {negatives.filter((sample) => visibleIdsHas(visible, sample.id)).map(row)}
+              {groupSelection(negatives.map((sample) => sample.id), "Select all negative samples", "Select negatives")}
+              <ul className="editor-list" aria-label="Samples">
+                {visibleNegatives.map(row)}
+                {visibleNegatives.length === 0 ? (
+                  <li className="hint" style={{ padding: "6px 8px" }}>No rows match the current filter.</li>
+                ) : null}
               </ul>
             </AccordionContent>
           </AccordionItem>
@@ -250,8 +276,4 @@ export function SampleBrowser({ samples, visible, detail, selectedIds, activeId,
       ) : null}
     </div>
   );
-}
-
-function visibleIdsHas(visible: Sample[], id: string): boolean {
-  return visible.some((sample) => sample.id === id);
 }

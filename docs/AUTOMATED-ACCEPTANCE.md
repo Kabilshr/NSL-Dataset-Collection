@@ -10,7 +10,7 @@ bun install --frozen-lockfile
 bun run build
 bunx playwright install chromium             # when Playwright Chromium is missing
 bun run qa:browser                          # one worker; use QA_CHROME_CHANNEL=chrome for system Chrome
-bun run qa:browser:served                   # same 30 tests through `bun run start` (QA_USE_START=1)
+bun run qa:browser:served                   # same suite through `bun run start` (QA_USE_START=1)
 bun run qa:recovery
 bun run qa:load
 bun run qa:inventory
@@ -57,6 +57,10 @@ PNG screenshots and element/viewport/scroll/focus measurements in
 `dev-artifacts/qa/playwright/`. The test changes only the viewport dimensions,
 so it does not simulate physical display pixel density or real viewing distance.
 Long Nepali and English strings in the first vocabulary entry exercise wrapping.
+The inspector acceptance adds `review-inspector-*.png` at the four desktop
+sizes plus 900×900 and 480×844. It checks keyboard focus, disclosure controls,
+and stable playback geometry. Separate tests cover label search after reload,
+hidden selections, safe empty bulk scope, and approval during sample switching.
 The reviewed screenshot evidence and untested paths are recorded in
 [PENDING-FIXES.md](PENDING-FIXES.md) and [QA-AUDIT.md](QA-AUDIT.md).
 

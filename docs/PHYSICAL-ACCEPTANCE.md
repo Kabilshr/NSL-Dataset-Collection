@@ -1,9 +1,8 @@
 # Physical acceptance checklist (researcher)
 
 ## Before every session
-- [ ] Start from the checkout under test:
-      `cd NSL-Dataset-Collection-Integration && NSL_DATA=../NSL-Dataset-Collection/data bun run start`
-      (stop any server already using :8787 first).
+- [ ] For normal collection, start in the original `NSL-Dataset-Collection`
+      checkout with `bun run start` (stop any earlier server on :8787 first).
 - [ ] Settings shows matching **Frontend** and **Backend** commits, and the
       Served UI asset matches the build. If they differ, the wrong build is
       running; do not perform acceptance checks.
@@ -40,13 +39,17 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
       UNKNOWN coverage. Researcher drag acceptance is still pending.
 - [ ] Resize the timeline and collapse both panels at 1024×768 and below; open
       the Sheet drawers on the tablet/phone widths used in the field.
+- [ ] On the collection laptop and a narrow screen, check the Status and Type
+      filters, current/selected indicators, bilingual sample overview and
+      bottom Trim, Relabel and Details controls using the keyboard.
 
 ## Known limitations
 - Safari/mp4 capture unverified and disabled.
 - Handedness assumes mirrored MediaPipe input (unmirrored cameras may swap L/R).
 - Live quality checks require locally fetched models; otherwise show unavailable.
 - Structural dataset validation ≠ sign-language correctness.
-- Automated synthetic viewport evidence for 1280×800, 1440×900, 1512×982 and
-  1024×768 is recorded in [AUTOMATED-ACCEPTANCE.md](AUTOMATED-ACCEPTANCE.md).
+- Automated synthetic inspector evidence for 1280×800, 1440×900, 1512×982,
+  1024×768, 900×900 and 480×844 is described in
+  [AUTOMATED-ACCEPTANCE.md](AUTOMATED-ACCEPTANCE.md).
   Physical layout and researcher acceptance remain pending.
 - Pseudonymous facial footage is not anonymous.

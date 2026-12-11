@@ -5,6 +5,7 @@
 import { existsSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { commandOutput, findBin, root, toolEnv } from "./lib/tools";
+import { buildIdentity, goBuildFlags, matchesBuild, recordBuild, webBuildEnv } from "./lib/build-identity";
 
 export class StartupError extends Error {}
 
@@ -123,8 +124,9 @@ export function prepare(verbose = false): PreparedPaths {
   logStep("Storage + database (migrations apply on launch)");
 
   // Frontend build when sources are newer than dist.
+  const identity = buildIdentity();
   const webIndex = join(root, "apps/web/dist/index.html");
-  const webStale = isStale(webIndex, [join(root, "apps/web/src")], [
+  const webStale = !matchesBuild(webIndex, identity) || isStale(webIndex, [join(root, "apps/web/src")], [
     join(root, "apps/web/package.json"),
     join(root, "apps/web/index.html"),
     join(root, "apps/web/vite.config.ts"),
@@ -133,26 +135,28 @@ export function prepare(verbose = false): PreparedPaths {
   ]);
   if (webStale) {
     say("building frontend…");
-    const build = Bun.spawnSync(["bun", "run", "build"], { cwd: join(root, "apps/web"), stdout: "pipe", stderr: "pipe", env: toolEnv() });
+    const build = Bun.spawnSync(["bun", "run", "build"], { cwd: join(root, "apps/web"), stdout: "pipe", stderr: "pipe", env: webBuildEnv(identity) });
     if (build.exitCode !== 0) fail("frontend build failed", build.stderr.toString().trim());
+    recordBuild(webIndex, identity);
   }
   logStep("Frontend");
 
   // Backend binary when Go sources are newer than the binary.
   const serverBinary = join(root, "apps/server/bin", process.platform === "win32" ? "nsl-server.exe" : "nsl-server");
-  const goStale = isStale(serverBinary, [join(root, "apps/server/internal"), join(root, "apps/server/cmd")], [
+  const goStale = !matchesBuild(serverBinary, identity) || isStale(serverBinary, [join(root, "apps/server/internal"), join(root, "apps/server/cmd")], [
     join(root, "apps/server/go.mod"),
     join(root, "apps/server/go.sum"),
   ]);
   if (goStale) {
     say("building backend…");
-    const build = Bun.spawnSync([go, "build", "-trimpath", "-o", serverBinary, "./cmd/nsl-server"], {
+    const build = Bun.spawnSync([go, "build", "-trimpath", "-ldflags", goBuildFlags(identity), "-o", serverBinary, "./cmd/nsl-server"], {
       cwd: join(root, "apps/server"),
       stdout: "pipe",
       stderr: "pipe",
       env: toolEnv(),
     });
     if (build.exitCode !== 0) fail("backend build failed", build.stderr.toString().trim());
+    recordBuild(serverBinary, identity);
   }
   logStep("Backend");
 

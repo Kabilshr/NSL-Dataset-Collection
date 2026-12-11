@@ -4,6 +4,17 @@ Accepted: React/Vite/Bun, Go, SQLite, FFmpeg, on-demand Python/uv/MediaPipe; loc
 configurable external storage; three parallel development subagents by default; one
 processing worker by default; no fixed trimming.
 
+## Review Editor sidebars (2026-12-11)
+
+- Keep the native select keyboard model and put each filter category in the
+  option text. Bulk selection survives filtering, with the hidden count shown.
+- Use a single inline inspector disclosure at a time, with the context and
+  tools independently scrollable. Keep the annotation draft at editor scope
+  so opening or closing a disclosure does not remount the editor or player.
+- Use the same build identity for explicit and incremental builds. Artifacts
+  record their checkout revision so `bun run start` also refreshes a component
+  after a branch or commit change.
+
 ## Independent QA (2026-12-11)
 
 - Use a separate QA branch and committed application baseline while the

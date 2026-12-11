@@ -8,7 +8,10 @@ import { ActivityTrack, type ActivityPoints } from "../components/ActivityTrack"
 import { NEGATIVE_CLASSES, NegativePanel } from "../components/NegativePanel";
 import { ProcessPanel } from "../components/ProcessPanel";
 import { SampleBrowser } from "../components/SampleBrowser";
+import { AnnotationDetails, SampleOverview } from "../components/SampleOverview";
 import { Button } from "../components/ui/button";
+import { Input, Textarea } from "../components/ui/input";
+import { Select } from "../components/ui/select";
 import { Toggle } from "../components/ui/toggle";
 import { Sheet, SheetContent } from "../components/ui/sheet";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
@@ -18,30 +21,30 @@ type SaveState = "idle" | "saving" | "saved" | "failed";
 
 const STATE_FILTERS: Array<{ value: SampleState | ""; label: string }> = [
   { value: "proposed", label: "Proposed" },
-  { value: "", label: "All states" },
+  { value: "", label: "All" },
   { value: "reviewed", label: "Approved" },
   { value: "invalid", label: "Rejected" },
   { value: "skipped", label: "Skipped" },
   { value: "pending", label: "Pending" },
 ];
 
-function fmt(ms: number | null | undefined): string {
-  if (ms == null) return "—";
-  const total = Math.max(0, ms) / 1000;
-  const m = Math.floor(total / 60);
-  return `${m}:${(total - m * 60).toFixed(2).padStart(5, "0")}`;
-}
+const INSPECTOR_ACTIONS = ["Trim", "Relabel", "Details"] as const;
+type InspectorAction = typeof INSPECTOR_ACTIONS[number];
 
 export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack: () => void }) {
   const { api, notify, refreshStats } = useApp();
   const previewRef = useRef<SourcePreviewHandle | null>(null);
+  const samplesToggle = useRef<HTMLButtonElement | null>(null);
+  const inspectorToggle = useRef<HTMLButtonElement | null>(null);
+  const inspectorTools = useRef<HTMLDivElement | null>(null);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
   const [samples, setSamples] = useState<Sample[]>([]);
   const [search, setSearch] = useState("");
   const [stateFilter, setStateFilter] = useState<SampleState | "">("proposed");
   const [classFilter, setClassFilter] = useState<"all" | "positive" | "negative">("all");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [active, setActive] = useState<SampleDetail | null>(null);
+  const [loadedAnnotation, setActive] = useState<SampleDetail | null>(null);
+  const active = loadedAnnotation?.id === activeId && loadedAnnotation.sessionId === sessionId ? loadedAnnotation : null;
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [draft, setDraft] = useState<{ start: string; end: string; note: string }>({ start: "", end: "", note: "" });
   const [saveState, setSaveState] = useState<SaveState>("idle");
@@ -57,6 +60,8 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const [activity, setActivity] = useState<ActivityPoints>([]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [labelChoice, setLabelChoice] = useState("");
+  const [inspectorAction, setInspectorAction] = useState<InspectorAction | null>(null);
+  const requestedSample = useRef<string | null>(null);
   const samplesRef = useRef<Sample[]>([]);
   samplesRef.current = samples;
   const commitQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -87,8 +92,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       return (
         (s.labelNe ?? "").toLowerCase().includes(query) ||
         (s.signId ?? "").toLowerCase().includes(query) ||
-        (s.labelEn ?? "").toLowerCase().includes(query) ||
-        (s.effectiveLabelNe ?? "").toLowerCase().includes(query)
+        (s.expectedLabelEn ?? s.labelEn ?? "").toLowerCase().includes(query) ||
+        (s.effectiveSignId ?? "").toLowerCase().includes(query) ||
+        (s.effectiveLabelNe ?? "").toLowerCase().includes(query) ||
+        (s.effectiveLabelEn ?? "").toLowerCase().includes(query)
       );
     });
   }, [samples, search, stateFilter, classFilter]);
@@ -99,8 +106,19 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         api.getSession(sessionId),
         api.listSamples({ sessionId, limit: 500 }),
       ]);
+      const vocabulary = new Map(session.labels.map((label) => [label.signId, label]));
       setDetail(session);
-      setSamples(page.samples);
+      setSamples(page.samples.map((row) => {
+        if (row.labelOrdinal === 0) return row;
+        const signId = row.correctedLabel || row.signId;
+        const label = vocabulary.get(signId);
+        return {
+          ...row,
+          effectiveSignId: signId,
+          effectiveLabelNe: label?.labelNe ?? row.effectiveLabelNe,
+          effectiveLabelEn: label?.labelEn ?? row.effectiveLabelEn,
+        };
+      }));
       setZoom((z) => (z.end > z.start ? z : { start: 0, end: session.durationMs ?? 0 }));
     } catch (err) {
       setError(errorMessage(err));
@@ -154,13 +172,16 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     event.currentTarget.releasePointerCapture?.(event.pointerId);
   }, []);
 
-  const selectSample = useCallback(async (id: string) => {
+  const selectSample = useCallback(async (id: string, replaceSelection = true) => {
+    requestedSample.current = id;
     setActiveId(id);
-    setSelectedIds([id]);
+    if (replaceSelection) setSelectedIds([id]);
     setSaveState("idle");
     try {
       const sample = await api.getSample(id);
+      if (requestedSample.current !== id) return;
       setActive(sample);
+      setInspectorAction((action) => action === "Details" ? null : action);
       setDraft({ start: String(sample.startMs ?? ""), end: String(sample.endMs ?? ""), note: sample.note ?? "" });
       setLabelChoice(sample.effectiveSignId ?? sample.signId ?? "");
       if (sample.startMs != null) {
@@ -176,13 +197,15 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   useEffect(() => {
     if (activeId && filtered.some((s) => s.id === activeId)) return;
     const first = filtered[0];
-    if (first) void selectSample(first.id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filtered, activeId]);
+    if (first) void selectSample(first.id, activeId === null);
+  }, [filtered, activeId, selectSample]);
 
   const mergeDetail = useCallback((next: SampleDetail) => {
-    setActive(next);
-    setSamples((list) => list.map((s) => (s.id === next.id ? { ...s, ...next } : s)));
+    if (requestedSample.current === next.id) setActive(next);
+    const replace = (list: Sample[]) => list.map((s) => (s.id === next.id ? next : s));
+    // The next queued gesture can begin before React renders this update.
+    samplesRef.current = replace(samplesRef.current);
+    setSamples(replace);
   }, []);
 
   const isDirty = useCallback(() => {
@@ -192,29 +215,36 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     return (Number.isFinite(s) && s !== active.startMs) || (Number.isFinite(e) && e !== active.endMs) || draft.note !== (active.note ?? "");
   }, [active, draft]);
 
-  const save = useCallback(async (overrides?: { state?: SampleState; negativeClass?: string }): Promise<SampleDetail | null> => {
-    if (!active) return null;
+  const save = useCallback(async (
+    overrides?: { state?: SampleState; negativeClass?: string },
+    base = active,
+  ): Promise<SampleDetail | null> => {
+    if (!base || requestedSample.current !== base.id) return null;
     const start = Number.parseInt(draft.start, 10);
     const end = Number.parseInt(draft.end, 10);
-    const patch: Record<string, unknown> = { expectedVersion: active.version };
-    if (Number.isFinite(start) && start !== active.startMs) patch.startMs = start;
-    if (Number.isFinite(end) && end !== active.endMs) patch.endMs = end;
-    if (draft.note !== (active.note ?? "")) patch.note = draft.note;
+    const patch: Record<string, unknown> = { expectedVersion: base.version };
+    if (Number.isFinite(start) && start !== base.startMs) patch.startMs = start;
+    if (Number.isFinite(end) && end !== base.endMs) patch.endMs = end;
+    if (draft.note !== (base.note ?? "")) patch.note = draft.note;
     if (overrides?.state) patch.state = overrides.state;
     if (overrides?.negativeClass) patch.negativeClass = overrides.negativeClass;
-    if (Object.keys(patch).length === 1 && !overrides?.state) return active;
+    if (Object.keys(patch).length === 1) return base;
     setSaveState("saving");
     setError(null);
     try {
-      const next = await api.updateSample(active.id, patch as never);
+      const next = await api.updateSample(base.id, patch as never);
       mergeDetail(next);
-      setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
-      setSaveState("saved");
+      if (requestedSample.current === base.id) {
+        setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
+        setSaveState("saved");
+      }
       void refreshStats();
       return next;
     } catch (err) {
-      setSaveState("failed");
-      setError(errorMessage(err));
+      if (requestedSample.current === base.id) {
+        setSaveState("failed");
+        setError(errorMessage(err));
+      }
       return null;
     }
   }, [active, api, draft, mergeDetail, refreshStats]);
@@ -226,22 +256,22 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   }, [filtered, selectSample]);
 
   const approve = useCallback(async () => {
-    if (!active) return;
+    if (!active || saveState === "saving") return;
     const saved = isDirty() ? await save() : active;
     if (!saved) return;
-    const next = await save({ state: "reviewed" });
+    const next = await save({ state: "reviewed" }, saved);
     if (!next) return;
     notify("Approved", "success");
-    advance(next.id);
-  }, [active, advance, isDirty, notify, save]);
+    if (requestedSample.current === next.id) advance(next.id);
+  }, [active, advance, isDirty, notify, save, saveState]);
 
   const reject = useCallback(async () => {
-    if (!active) return;
+    if (!active || saveState === "saving") return;
     const next = await save({ state: "invalid" });
     if (!next) return;
     notify("Rejected", "success");
-    advance(next.id);
-  }, [active, advance, notify, save]);
+    if (requestedSample.current === next.id) advance(next.id);
+  }, [active, advance, notify, save, saveState]);
 
   // Commits are serialized: a second drag can begin before the first PATCH
   // resolves, and it must use the version produced by that first commit rather
@@ -249,12 +279,14 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const persistDraft = useCallback((id: string, start: number, end: number) => {
     const run = async () => {
       const target = samplesRef.current.find((s) => s.id === id);
-      if (!target) return { ok: false, message: "This annotation is no longer loaded." };
+      if (!target || target.sessionId !== sessionId) return { ok: false, message: "This annotation is no longer loaded." };
       setSaveState("saving");
       try {
         const next = await api.updateSample(id, { expectedVersion: target.version, startMs: start, endMs: end } as never);
         mergeDetail(next);
-        setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
+        if (requestedSample.current === id) {
+          setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
+        }
         setSaveState("saved");
         setError(null);
         return { ok: true };
@@ -268,7 +300,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     const next = commitQueue.current.then(run, run);
     commitQueue.current = next.then(() => undefined, () => undefined);
     return next;
-  }, [api, mergeDetail]);
+  }, [api, mergeDetail, sessionId]);
 
   const undo = useCallback(async () => {
     try {
@@ -290,26 +322,37 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     }
   }, [activeId, api, loadSamples, selectSample, sessionId]);
 
-  const applyLabel = useCallback(async () => {
+  const applyLabel = useCallback(async (signId: string) => {
     if (!active) return;
-    const expectedId = active.signId;
+    setSaveState("saving");
+    setError(null);
     try {
-      const next = await api.correctLabel(active.id, labelChoice || expectedId, active.version);
+      const next = await api.correctLabel(active.id, signId, active.version);
       mergeDetail(next);
-      notify(labelChoice === expectedId ? "Expected label restored" : "Label corrected", "success");
+      if (requestedSample.current === next.id) {
+        setLabelChoice(next.effectiveSignId ?? next.signId);
+        setSaveState("saved");
+      }
+      notify(signId === active.signId ? "Expected label restored" : "Label corrected", "success");
     } catch (err) {
+      setSaveState("failed");
       setError(errorMessage(err));
     }
-  }, [active, api, labelChoice, mergeDetail, notify]);
+  }, [active, api, mergeDetail, notify]);
 
   const reset = useCallback(async () => {
     if (!active) return;
+    setSaveState("saving");
+    setError(null);
     try {
       const next = await api.resetSample(active.id, active.version);
       mergeDetail(next);
-      setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
-      setSaveState("saved");
+      if (requestedSample.current === next.id) {
+        setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
+        setSaveState("saved");
+      }
     } catch (err) {
+      setSaveState("failed");
       setError(errorMessage(err));
     }
   }, [active, api, mergeDetail]);
@@ -317,6 +360,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   // Workspace shortcuts.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
       if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
       const meta = event.metaKey || event.ctrlKey;
@@ -327,6 +371,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       }
       switch (event.key) {
         case " ":
+          if (target?.closest("button, a[href], [role=button]")) break;
           event.preventDefault();
           previewRef.current?.togglePlay();
           break;
@@ -370,9 +415,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   }, []);
 
   const toggleSelect = useCallback((id: string, add: boolean) => {
-    setSelectedIds((prev) => (add ? (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]) : [id]));
-    if (!add) void selectSample(id);
-    else setActiveId(id);
+    if (add) {
+      setSelectedIds((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
+    }
+    if (id !== requestedSample.current || !add) void selectSample(id, !add);
   }, [selectSample]);
 
   const progress = useMemo(() => {
@@ -384,8 +430,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const signOptions = useMemo(() => {
     const map = new Map<string, string>();
     for (const s of samples) if (s.signId) map.set(s.signId, s.labelNe ?? s.signId);
+    for (const label of detail?.labels ?? []) map.set(label.signId, label.labelNe);
     return [...map.entries()];
-  }, [samples]);
+  }, [detail, samples]);
 
   useEffect(() => {
     if (!showActivity || zoom.end <= zoom.start) return () => undefined;
@@ -404,93 +451,148 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     return response.tiles;
   }, [api, sessionId]);
 
-  const indexed = filtered.length;
   const activePosition = filtered.findIndex((s) => s.id === activeId);
+  const visibleSelected = filtered.filter((s) => selectedIds.includes(s.id)).length;
+  const overview = active;
+  const hasProposal = overview?.autoStartMs != null && overview.autoEndMs != null;
+  const closeInspectorAction = () => {
+    inspectorTools.current?.querySelector<HTMLButtonElement>("[aria-expanded=true]")?.focus();
+    setInspectorAction(null);
+  };
+  const onBulkApplied = async (affectedIds: string[]) => {
+    setShowBulk(false);
+    notify("Bulk trim applied", "success");
+    void loadSamples();
+    const id = requestedSample.current;
+    if (!id || !affectedIds.includes(id)) return;
+    setSaveState("saving");
+    try {
+      const next = await api.getSample(id);
+      if (requestedSample.current !== id) return;
+      mergeDetail(next);
+      setDraft((current) => ({ ...current, start: String(next.startMs ?? ""), end: String(next.endMs ?? "") }));
+      setSaveState("saved");
+    } catch (err) {
+      if (requestedSample.current !== id) return;
+      setSaveState("failed");
+      setError(errorMessage(err));
+    }
+  };
 
   const samplesPanel = (
-    <>
-
-          <input type="search" placeholder="Search labels" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search samples" />
-          <div className="row" style={{ gap: 4 }}>
-            <select value={stateFilter} onChange={(e) => setStateFilter(e.target.value as SampleState | "")} aria-label="Filter state">
-              {STATE_FILTERS.map((f) => <option key={f.value} value={f.value}>{f.label}</option>)}
-            </select>
-            <select value={classFilter} onChange={(e) => setClassFilter(e.target.value as typeof classFilter)} aria-label="Filter class">
-              <option value="all">All</option>
-              <option value="positive">Positive</option>
-              <option value="negative">Negative</option>
-            </select>
-          </div>
-          <Button type="button" size="sm" onClick={() => setSelectedIds(filtered.map((s) => s.id))}>
-            Select all ({filtered.length})
-          </Button>
-          <SampleBrowser
-            samples={samples}
-            visible={filtered}
-            detail={detail}
-            selectedIds={selectedIds}
-            activeId={activeId}
-            onSelect={toggleSelect}
-            onSelectMany={selectMany}
-          />
-    </>
+    <div className="editor-sample-panel">
+      <Input type="search" placeholder="Search labels..." value={search}
+        onChange={(e) => setSearch(e.target.value)} aria-label="Search samples" />
+      <div className="editor-filters">
+        <Select value={stateFilter} onChange={(e) => setStateFilter(e.target.value as SampleState | "")} aria-label="Filter by status">
+          {STATE_FILTERS.map((f) => <option key={f.value} value={f.value}>Status: {f.label}</option>)}
+        </Select>
+        <Select value={classFilter} onChange={(e) => setClassFilter(e.target.value as typeof classFilter)} aria-label="Filter by sample type">
+          <option value="all">Type: All</option>
+          <option value="positive">Type: Positive</option>
+          <option value="negative">Type: Negative</option>
+        </Select>
+      </div>
+      <div className="editor-selection">
+        <Button size="sm" onClick={() => setSelectedIds(filtered.map((s) => s.id))} disabled={!filtered.length}>
+          Select all ({filtered.length})
+        </Button>
+        <span className="hint" role="status">
+          {selectedIds.length} selected
+          {visibleSelected < selectedIds.length ? ` (${selectedIds.length - visibleSelected} outside filter)` : ""}
+        </span>
+      </div>
+      <SampleBrowser
+        samples={samples}
+        visible={filtered}
+        detail={detail}
+        selectedIds={selectedIds}
+        activeId={activeId}
+        onSelect={toggleSelect}
+        onSelectMany={selectMany}
+      />
+    </div>
   );
 
   const inspectorPanel = (
-    <>
-
-          <h2 style={{ fontSize: 13 }}>Annotation</h2>
-          {active ? (
-            <>
-              <div className="hint">
-                expected {active.signId} {active.labelEn ? `· ${active.labelEn}` : ""} · rep {active.repetitionIndex}
-              </div>
-              <label className="field" style={{ marginBottom: 0 }}>
+    <div className="editor-inspector-panel">
+      <div className="editor-inspector-overview">
+        {overview ? (
+          <>
+            <SampleOverview sample={overview} draft={draft} />
+            <label className="field">
+              <span className="field-label">Note</span>
+              <Textarea rows={2} placeholder="Add a review note" value={draft.note}
+                onChange={(e) => setDraft({ ...draft, note: e.target.value })} onBlur={() => void save()} />
+            </label>
+          </>
+        ) : <p className="hint">{activeId ? "Loading annotation…" : "Select a sample."}</p>}
+        {error ? <p role="alert" className="form-error">{error}</p> : null}
+      </div>
+      {overview ? (
+        <div className="editor-inspector-tools" ref={inspectorTools} onKeyDown={(event) => {
+          if (event.key !== "Escape" || !inspectorAction || event.defaultPrevented) return;
+          event.preventDefault();
+          closeInspectorAction();
+        }}>
+          <div className="editor-inspector-buttons">
+            {INSPECTOR_ACTIONS.map((action) => (
+              <Button key={action} size="sm" aria-expanded={inspectorAction === action}
+                aria-controls={`annotation-${action.toLowerCase()}`}
+                onClick={() => setInspectorAction((current) => current === action ? null : action)}>
+                {action}
+              </Button>
+            ))}
+          </div>
+          <div className="editor-inspector-tool" id="annotation-trim" hidden={inspectorAction !== "Trim"}>
+            <div className="editor-trim-fields">
+              <label className="field">
                 <span className="field-label">Start (ms)</span>
-                <input type="number" value={draft.start} onChange={(e) => setDraft({ ...draft, start: e.target.value })} onBlur={() => void save()} />
+                <Input type="number" value={draft.start} onChange={(e) => setDraft({ ...draft, start: e.target.value })} onBlur={() => void save()} />
               </label>
-              <label className="field" style={{ marginBottom: 0 }}>
+              <label className="field">
                 <span className="field-label">End (ms)</span>
-                <input type="number" value={draft.end} onChange={(e) => setDraft({ ...draft, end: e.target.value })} onBlur={() => void save()} />
+                <Input type="number" value={draft.end} onChange={(e) => setDraft({ ...draft, end: e.target.value })} onBlur={() => void save()} />
               </label>
-              <div className="hint">
-                edited {fmt((Number(draft.end) || 0) - (Number(draft.start) || 0))} ·
-                proposal {active.autoStartMs != null ? fmt((active.autoEndMs ?? 0) - active.autoStartMs) : "n/a"} ·
-                v{active.version} · {active.state}
-              </div>
-              {active.labelOrdinal === 0 ? <label className="field">
+            </div>
+            {hasProposal ? <Button size="sm" onClick={() => void reset()} disabled={saveState === "saving"}>Reset bounds</Button> : null}
+          </div>
+          <div className="editor-inspector-tool" id="annotation-relabel" hidden={inspectorAction !== "Relabel"}>
+            {overview.labelOrdinal === 0 ? (
+              <label className="field">
                 <span className="field-label">Negative class</span>
-                <select value={active.negativeClass ?? ""} disabled={saveState === "saving" || active.state === "invalid"}
+                <Select value={overview.negativeClass ?? ""} disabled={saveState === "saving" || overview.state === "invalid"}
                   onChange={(event) => void save({ negativeClass: event.target.value })}>
                   <option value="" disabled>Select class</option>
                   {NEGATIVE_CLASSES.map((cls) => <option key={cls} value={cls}>{cls}</option>)}
-                </select>
-              </label> : <>
-              <label className="field" style={{ marginBottom: 0 }}>
-                <span className="field-label">Corrected label</span>
-                <div className="row" style={{ gap: 4 }}>
-                  <select value={labelChoice} onChange={(e) => setLabelChoice(e.target.value)} aria-label="Corrected label">
-                    {signOptions.map(([id, ne]) => <option key={id} value={id}>{id} — {ne}</option>)}
-                  </select>
-                  <Button size="sm" onClick={() => void applyLabel()} disabled={!labelChoice}>Apply</Button>
+                </Select>
+              </label>
+            ) : (
+              <>
+                <div className="field">
+                  <label className="field-label" htmlFor="annotation-corrected-label">Corrected label</label>
+                  <Select id="annotation-corrected-label" value={labelChoice} onChange={(e) => setLabelChoice(e.target.value)}>
+                    {signOptions.map(([id, ne]) => <option key={id} value={id} lang="ne">{id} — {ne}</option>)}
+                  </Select>
                 </div>
-              </label>
-              <Button size="sm" onClick={() => { setLabelChoice(active.signId); void applyLabel(); }}>
-                Restore expected label
-              </Button>
-              </>}
-              <label className="field" style={{ marginBottom: 0 }}>
-                <span className="field-label">Note</span>
-                <textarea rows={2} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} onBlur={() => void save()} />
-              </label>
-              <div className="row">
-                <span className="hint">Changes save when you leave a field; approval saves first.</span>
-                <Button size="sm" onClick={() => void reset()}>Reset bounds</Button>
-              </div>
-            </>
-          ) : <p className="hint">Select a sample.</p>}
-          {error ? <p role="alert" style={{ color: "var(--bad)", fontSize: 12 }}>{error}</p> : null}
-    </>
+                <Button size="sm" onClick={() => void applyLabel(labelChoice)} disabled={
+                  saveState === "saving" || !labelChoice || labelChoice === (overview.effectiveSignId ?? overview.signId)
+                }>Apply</Button>
+                {overview.correctedLabel ? (
+                  <Button size="sm" onClick={() => void applyLabel(overview.signId)} disabled={saveState === "saving"}>
+                    Restore expected label
+                  </Button>
+                ) : null}
+              </>
+            )}
+          </div>
+          <div className="editor-inspector-tool" id="annotation-details" role="region" aria-label="Annotation details"
+            tabIndex={0} hidden={inspectorAction !== "Details"}>
+            {inspectorAction === "Details" ? <AnnotationDetails sample={overview} /> : null}
+          </div>
+        </div>
+      ) : null}
+    </div>
   );
 
   return (
@@ -505,15 +607,16 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         <div className="row" style={{ gap: 8 }}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Toggle className="editor-panel-toggle" pressed={leftOpen} aria-controls="editor-samples"
+              <Toggle ref={samplesToggle} className="editor-panel-toggle" pressed={leftOpen} aria-controls="editor-samples"
                 onPressedChange={setLeftOpen} aria-label="Toggle samples panel">Samples</Toggle>
             </TooltipTrigger>
             <TooltipContent>Show or hide the repetition browser</TooltipContent>
           </Tooltip>
           <Tooltip>
             <TooltipTrigger asChild>
-              <Toggle className="editor-panel-toggle" pressed={rightOpen} aria-controls="editor-inspector"
-                onPressedChange={setRightOpen} aria-label="Toggle annotation inspector">Inspector</Toggle>
+              <Toggle ref={inspectorToggle} className="editor-panel-toggle" pressed={rightOpen} aria-controls="editor-inspector"
+                onPressedChange={(open) => { setRightOpen(open); if (!open) setInspectorAction(null); }}
+                aria-label="Toggle annotation inspector">Inspector</Toggle>
             </TooltipTrigger>
             <TooltipContent>Show or hide annotation details</TooltipContent>
           </Tooltip>
@@ -567,10 +670,21 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       {narrow ? (
         <>
           <Sheet open={leftOpen} onOpenChange={setLeftOpen}>
-            <SheetContent side="left" label="Samples">{samplesPanel}</SheetContent>
+            <SheetContent id="editor-samples" side="left" label="Samples" className="editor-sample-sheet"
+              onCloseAutoFocus={(event) => { event.preventDefault(); samplesToggle.current?.focus(); }}>
+              {samplesPanel}
+            </SheetContent>
           </Sheet>
-          <Sheet open={rightOpen} onOpenChange={setRightOpen}>
-            <SheetContent side="right" label="Annotation inspector">{inspectorPanel}</SheetContent>
+          <Sheet open={rightOpen} onOpenChange={(open) => { setRightOpen(open); if (!open) setInspectorAction(null); }}>
+            <SheetContent id="editor-inspector" side="right" label="Annotation inspector" className="editor-inspector-sheet"
+              onCloseAutoFocus={(event) => { event.preventDefault(); inspectorToggle.current?.focus(); }}
+              onEscapeKeyDown={(event) => {
+                if (!inspectorAction || !inspectorTools.current?.contains(event.target as Node)) return;
+                event.preventDefault();
+                closeInspectorAction();
+              }}>
+              {inspectorPanel}
+            </SheetContent>
           </Sheet>
         </>
       ) : null}
@@ -607,7 +721,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         onZoomChange={setZoom}
         onSeek={(ms) => { setPlayheadMs(ms); setSeekRequest(ms); }}
         onSelect={toggleSelect}
-        onDraftChange={(id, start, end) => { setDraft((d) => ({ ...d, start: String(start), end: String(end) })); void id; }}
+        onDraftChange={(id, start, end) => {
+          if (requestedSample.current === id) setDraft((d) => ({ ...d, start: String(start), end: String(end) }));
+        }}
         onCommit={persistDraft}
         onThumbs={loadThumbs}
         thumbCount={thumbCount}
@@ -646,9 +762,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         <BulkTrimPanel
           api={api}
           sessionId={sessionId}
+          samples={samples}
           filtered={filtered}
           selectedIds={selectedIds}
-          onApplied={() => { setShowBulk(false); void loadSamples(); notify("Bulk trim applied", "success"); }}
+          onApplied={(ids) => void onBulkApplied(ids)}
           onClose={() => setShowBulk(false)}
         />
       ) : null}
@@ -671,10 +788,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           <Button size="sm" onClick={() => setShowNegative(true)}>+ Negative</Button>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          <Button size="sm" onClick={() => setDraft((d) => ({ ...d, start: String(active?.autoStartMs ?? ""), end: String(active?.autoEndMs ?? "") }))} disabled={!active?.autoStartMs}>
+          <Button size="sm" onClick={() => setDraft((d) => ({ ...d, start: String(active?.autoStartMs ?? ""), end: String(active?.autoEndMs ?? "") }))} disabled={!hasProposal}>
             Use proposal
           </Button>
-          <Button onClick={() => void reject()} disabled={!active}>Reject</Button>
+          <Button onClick={() => void reject()} disabled={!active || saveState === "saving"}>Reject</Button>
           <Button variant="primary" onClick={() => void approve()} disabled={!active || saveState === "saving"}>
             Approve &amp; next
           </Button>

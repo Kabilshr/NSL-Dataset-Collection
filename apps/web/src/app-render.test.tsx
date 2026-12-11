@@ -52,7 +52,8 @@ describe("admin screens", () => {
 
   it("renders the review editor with the state filter and empty selection", () => {
     const html = render(<ReviewEditor sessionId="ses_synthetic" onBack={noop} />);
-    expect(html).toContain("All states");
+    expect(html).toContain('<option value="">Status: All</option>');
+    expect(html).toContain("Type: All");
     expect(html).toContain("Select a sample.");
     expect(html).toContain("Approve");
   });

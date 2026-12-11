@@ -44,6 +44,21 @@ unchanged. Expected counts come from each **original** sign's session snapshot, 
 correcting a label to another sign keeps `from <original sign>` provenance instead
 of inheriting the target label's plan.
 
+## Review Editor sidebars
+
+- The sample browser uses the shared native `Select` and `Input` controls.
+  Each option includes its category (`Status: Proposed`, `Type: All`). The
+  selection count includes samples outside the current filter, which are
+  counted separately. The current row and bulk selection have independent
+  indicators and accessible state. Bulk trim shows the candidates for its
+  chosen scope and applies only to annotations included in the preview.
+- The inspector leads with the current Nepali label and available English
+  translation (or the negative class), followed by review metadata and notes.
+  The bottom `Trim`, `Relabel` and `Details` buttons disclose one section at a
+  time; details start closed. The context and open controls scroll within the
+  sidebar or narrow-screen Sheet. Desktop disclosures leave the playback and
+  timeline geometry alone.
+
 Retained custom (domain-specific, not replaceable by a generic control):
 timeline intervals, draggable boundaries, whole-interval movement, playhead,
 thumbnail track, activity graph, video playback controller, MediaPipe overlay,

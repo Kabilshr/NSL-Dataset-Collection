@@ -25,7 +25,7 @@ test.afterEach(async ({ context }) => {
 
 const viewports = [[1280, 800], [1440, 900], [1512, 982], [1024, 768]] as const;
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
-const list = (page: Page) => page.getByRole("listbox", { name: "Samples" }).getByRole("button");
+const list = (page: Page) => page.getByRole("list", { name: "Samples" }).getByRole("button");
 
 async function visit(page: Page, route: string) {
   await page.goto(`${server.address}/#/${route}`);
@@ -33,7 +33,7 @@ async function visit(page: Page, route: string) {
 
 async function openEditor(page: Page, id: string) {
   await visit(page, `review/${id}`);
-  await page.getByLabel("Filter class").selectOption("positive");
+  await page.getByLabel("Filter by sample type").selectOption("positive");
   await expect(list(page)).toHaveCount(4);
 }
 
@@ -111,7 +111,7 @@ test("four viewport screenshots: populated admin and review panels, camera and r
   // Rapid screenshot resizing can leave the player mid-seek; start the
   // clickability check from a freshly loaded editor.
   await page.reload();
-  await page.getByLabel("Filter class").selectOption("positive");
+  await page.getByLabel("Filter by sample type").selectOption("positive");
   await expect(list(page)).toHaveCount(4);
   await expect.poll(() => page.locator("video").evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThan(0);
   await expect(button(page, "⟵ Start")).toBeEnabled();
@@ -229,6 +229,7 @@ test("fake camera keyboard controls persist events and a readable source", async
 test("editor playback modes, seek, play/pause, loop and draft keyboard shortcuts", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   await openEditor(page, id);
+  await button(page, "Trim").click();
   const samples = (await server.api(`/samples?sessionId=${id}`)).samples.filter((s: any) => s.labelOrdinal > 0).sort((a: any, b: any) => a.endMs - b.endMs);
   const second = samples[1];
   const start = page.getByLabel("Start (ms)", { exact: true });
@@ -278,6 +279,7 @@ test("editor autosave, persisted history, reset, label correction, approval and 
   const samples = (await server.api(`/samples?sessionId=${id}`)).samples.filter((s: any) => s.labelOrdinal > 0).sort((a: any, b: any) => a.endMs - b.endMs);
   const second = samples[1];
   const persisted = () => server.api(`/samples/${second.id}`);
+  await button(page, "Trim").click();
   const start = page.getByLabel("Start (ms)", { exact: true });
   const end = page.getByLabel("End (ms)", { exact: true });
   await list(page).nth(1).click();
@@ -297,11 +299,13 @@ test("editor autosave, persisted history, reset, label correction, approval and 
   await button(page, "Reset bounds").click();
   await expect.poll(async () => (await persisted()).startMs).toBe(second.autoStartMs);
   expect((await persisted()).endMs).toBe(second.autoEndMs);
+  await button(page, "Relabel").click();
   await page.getByLabel("Corrected label", { exact: true }).selectOption("QA2");
   await button(page, "Apply").click();
   await expect.poll(async () => (await persisted()).effectiveSignId).toBe("QA2");
   await page.locator("body").press("a");
   await expect.poll(async () => (await persisted()).state).toBe("reviewed");
+  await button(page, "Trim").click();
   await expect(end).toHaveValue(String(samples[2].endMs));
   await page.locator("body").press("r");
   await expect.poll(async () => (await server.api(`/samples/${samples[2].id}`)).state).toBe("invalid");
@@ -323,7 +327,7 @@ for (const [name, selector, delta] of [
         body: JSON.stringify({ expectedVersion: sample.version, startMs: sample.startMs + 500, endMs: sample.endMs - 500 }),
       });
       await page.reload();
-      await page.getByLabel("Filter class").selectOption("positive");
+      await page.getByLabel("Filter by sample type").selectOption("positive");
       await list(page).nth(1).click();
     }
     const before = await persisted();
@@ -376,6 +380,7 @@ test("multi-selection and two absolute bulk operations with persisted undo/redo"
   const samples = (await server.api(`/samples?sessionId=${id}`)).samples.filter((s: any) => s.labelOrdinal > 0).sort((a: any, b: any) => a.endMs - b.endMs);
   await list(page).nth(1).click();
   await list(page).nth(2).click({ modifiers: ["Shift"] });
+  await button(page, "Trim").click();
   await expect(page.locator(".editor-item.selected")).toHaveCount(2);
   const verify = async (offsets?: [number, number]) => {
     await expect.poll(async () => {
@@ -396,9 +401,11 @@ test("multi-selection and two absolute bulk operations with persisted undo/redo"
     await panel.getByRole("button", { name: "Apply to 2 samples" }).click();
     await expect(panel).toHaveCount(0);
     await verify([begin, end]);
+    await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(samples[2].autoStartMs + begin));
+    await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue(String(samples[2].autoEndMs - end));
   }
   await page.reload();
-  await page.getByLabel("Filter class").selectOption("positive");
+  await page.getByLabel("Filter by sample type").selectOption("positive");
   await expect(list(page)).toHaveCount(4);
   await button(page, "Undo").click();
   await verify([200, 300]);
@@ -629,7 +636,7 @@ test("sign repetitions group with expected, available and missing counts without
   await expect(qa2.locator(".editor-item.selected")).toHaveCount(2);
   await server.api(`/samples/${positive[1].id}`, json("PATCH", { state: "invalid", expectedVersion: positive[1].version }));
   await page.reload();
-  await page.getByLabel("Filter class").selectOption("positive");
+  await page.getByLabel("Filter by sample type").selectOption("positive");
   await expect(list(page)).toHaveCount(3);
   // A rejected repetition remains captured and counts as rejected, never missing.
   await expect(page.getByText(/QA1 · 2\/2 captured · 1 proposed · 1 rejected/)).toBeVisible();
@@ -673,7 +680,7 @@ test("timeline resizes, panels collapse and the layout never scrolls horizontall
   });
   expect(overflow).toBeLessThanOrEqual(1);
   await page.reload();
-  await page.getByLabel("Filter class").selectOption("positive");
+  await page.getByLabel("Filter by sample type").selectOption("positive");
   await expect.poll(async () => (await page.locator(".timeline").boundingBox())?.height ?? 0).toBeGreaterThan(resized - 3);
 });
 
@@ -737,8 +744,8 @@ test("narrow and mobile layouts use sheets, keep the action bar and avoid overfl
     await page.getByRole("button", { name: "Toggle samples panel" }).click();
     const sheet = page.getByRole("dialog", { name: "Samples" });
     await expect(sheet).toBeVisible();
-    await sheet.getByLabel("Filter class").selectOption("positive");
-    await expect(sheet.getByRole("listbox", { name: "Samples" }).first()).toBeVisible();
+    await sheet.getByLabel("Filter by sample type").selectOption("positive");
+    await expect(sheet.getByRole("list", { name: "Samples" }).first()).toBeVisible();
     await page.keyboard.press("Escape");
     await expect(sheet).toHaveCount(0);
     await page.getByRole("button", { name: "Toggle annotation inspector" }).click();
@@ -775,7 +782,7 @@ test("automatic UNKNOWN coverage reconciles with a trim and restores through und
     expectedVersion: target.version, startMs: target.startMs + 600, endMs: target.endMs - 600,
   }));
   await page.reload();
-  await page.getByLabel("Filter class").selectOption("positive");
+  await page.getByLabel("Filter by sample type").selectOption("positive");
   await expect.poll(coverage).toBeGreaterThan(before);
   await button(page, "Undo").click();
   await expect.poll(coverage).toBe(before);
@@ -885,6 +892,8 @@ test("timeline drags move the interval live, then persist exactly once", async (
   await page.mouse.down();
   await page.mouse.move(200, 200, { steps: 5 });
   await page.mouse.up();
+  await expect.poll(read).toMatchObject({ startMs: target.attemptStartMs, version: afterDrag.version + 1 });
+  await expect(page.locator(".tl-handle-start")).toHaveAttribute("aria-valuenow", String(target.attemptStartMs));
   const handle4 = await page.locator(".tl-handle-start").boundingBox();
   const beforeSecond = await read();
   await page.mouse.move(handle4!.x + handle4!.width / 2, handle4!.y + handle4!.height / 2);
@@ -892,9 +901,10 @@ test("timeline drags move the interval live, then persist exactly once", async (
   await page.mouse.move(handle4!.x + handle4!.width / 2 + 20, handle4!.y + handle4!.height / 2, { steps: 5 });
   await page.mouse.up();
   await expect.poll(read).not.toMatchObject({ startMs: beforeSecond.startMs });
+  expect(await versionsOf(target.id)).toBe(versions + 3);
 
   await page.reload();
-  await page.getByLabel("Filter class").selectOption("positive");
+  await page.getByLabel("Filter by sample type").selectOption("positive");
   await list(page).nth(1).click();
   await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String((await read()).startMs));
 });
@@ -972,7 +982,7 @@ test("negative annotations drag in their own lane without touching positives", a
   const id = await reviewFixture(server, box.dir, importId);
   const created = await server.post(`/sessions/${id}/negatives`, { startMs: 20_000, endMs: 22_000, negativeClass: "idle" });
   await openEditor(page, id);
-  await page.getByLabel("Filter class").selectOption("all");
+  await page.getByLabel("Filter by sample type").selectOption("all");
   const lane = page.locator('[data-lane="negative"]');
   await expect(lane.locator(`[data-sample-id="${created.id}"]`)).toBeVisible();
   await page.locator(`[data-sample-id="${created.id}"]`).click();
@@ -1045,4 +1055,246 @@ test("Settings reports the running frontend and backend build identifiers", asyn
   await expect(page.getByTestId("build-mismatch")).toHaveCount(0);
   const meta = await page.locator('meta[name="nsl-build"]').getAttribute("content");
   expect(meta).toMatch(/^[0-9a-f]{7,}$/);
+});
+
+test("annotation overview follows the active sample and shows relabeling and UNKNOWN context", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const inspector = page.getByRole("complementary", { name: "Annotation inspector" });
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const target = samples.find((sample: any) => sample.signId === "QA1" && sample.repetitionIndex === 2);
+  const read = () => server.api(`/samples/${target.id}`);
+  await list(page).nth(1).click();
+  await expect(inspector.getByRole("heading", { name: longNepali })).toHaveAttribute("lang", "ne");
+  await expect(inspector.getByText("Positive", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("Proposed", { exact: true })).toBeVisible();
+
+  const details = button(page, "Details");
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(inspector.getByText(target.id, { exact: true })).toBeHidden();
+  await details.press("Space");
+  await expect(inspector.getByText(target.id, { exact: true })).toBeVisible();
+  await expect(inspector.getByText("Revision", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("Attempt window", { exact: true })).toBeVisible();
+  await details.press("Escape");
+  await expect(details).toBeFocused();
+  await expect(details).toHaveAttribute("aria-expanded", "false");
+  await expect(inspector.getByText(target.id, { exact: true })).toBeHidden();
+
+  await button(page, "Trim").click();
+  const start = inspector.getByLabel("Start (ms)", { exact: true });
+  await start.fill(String(target.startMs + 600));
+  await start.press("Tab");
+  await expect.poll(read).toMatchObject({ startMs: target.startMs + 600 });
+  await expect(inspector.getByText("Proposal duration", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("Edited duration", { exact: true })).toBeVisible();
+
+  await button(page, "Relabel").click();
+  await inspector.getByLabel("Corrected label", { exact: true }).selectOption("QA2");
+  await button(page, "Apply").click();
+  await expect(inspector.getByRole("heading", { name: "पानी" })).toBeVisible();
+  await expect(inspector.getByText("Water", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("Expected label", { exact: true })).toBeVisible();
+  await expect(inspector.getByText(longNepali, { exact: true })).toBeVisible();
+  await page.reload();
+  await page.getByPlaceholder("Search labels...").fill("wAtEr");
+  await expect(list(page)).toHaveCount(3);
+  await expect(page.getByText(/from QA[12], QA[12]/)).toBeVisible();
+  await list(page).filter({ hasText: "manual" }).click();
+  await expect(inspector.getByRole("heading", { name: "पानी" })).toBeVisible();
+  await button(page, "Relabel").click();
+  await button(page, "Restore expected label").click();
+  await expect.poll(read).toMatchObject({ effectiveSignId: "QA1" });
+  await page.getByPlaceholder("Search labels...").clear();
+  await list(page).nth(1).click();
+  await expect(inspector.getByRole("heading", { name: longNepali })).toBeVisible();
+
+  await page.getByLabel("Filter by sample type").selectOption("negative");
+  await expect(inspector.getByRole("heading", { name: "UNKNOWN" })).toBeVisible();
+  await expect(inspector.getByText("Negative", { exact: true })).toBeVisible();
+  await expect(inspector.getByText("Repetition", { exact: true })).toHaveCount(0);
+  await expect(inspector.getByLabel("Negative class")).toHaveValue("unknown");
+});
+
+test("review filters show their native values and preserve bulk selection across filters", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const approved = samples.find((sample: any) => sample.signId === "QA1" && sample.repetitionIndex === 2);
+  await server.api(`/samples/${approved.id}`, json("PATCH", { state: "reviewed", expectedVersion: approved.version }));
+
+  await visit(page, `review/${id}`);
+  const sidebar = page.getByRole("complementary", { name: "Samples" });
+  const status = sidebar.getByRole("combobox", { name: "Filter by status" });
+  const type = sidebar.getByRole("combobox", { name: "Filter by sample type" });
+  const search = sidebar.getByPlaceholder("Search labels...");
+  const count = sidebar.getByRole("status");
+  const rows = list(page);
+
+  await expect(status.locator("option:checked")).toHaveText("Status: Proposed");
+  await expect(type.locator("option:checked")).toHaveText("Type: All");
+  await type.selectOption("positive");
+  await expect(type.locator("option:checked")).toHaveText("Type: Positive");
+  await expect(rows).toHaveCount(3);
+  await button(page, "Select all (3)").press("Space");
+  await expect(count).toHaveText("3 selected");
+
+  const first = rows.first();
+  await first.press("Space");
+  await expect(first).toHaveAttribute("aria-current", "true");
+  await expect(count).toHaveText("1 selected");
+  const water = sidebar.getByRole("checkbox", { name: /Bulk selection: .*repetition 2/ });
+  await water.press("Space");
+  await expect(water).toBeChecked();
+  await expect(first).toHaveAttribute("aria-current", "true");
+  await expect(count).toHaveText("2 selected");
+  const group = sidebar.getByRole("checkbox", { name: "Select all QA2 repetitions" });
+  await expect(group).toHaveJSProperty("indeterminate", true);
+  await group.check();
+  await expect(count).toHaveText("3 selected");
+
+  await search.fill("पानी");
+  await expect(rows).toHaveCount(2);
+  await expect(sidebar.locator(".editor-item.selected")).toHaveCount(2);
+  await expect(sidebar.locator('.editor-item[aria-current="true"]')).toHaveCount(1);
+  await expect(count).toHaveText("3 selected (1 outside filter)");
+  await expect(sidebar.getByText(/QA2 · 2\/2 captured · 2 proposed/)).toBeVisible();
+
+  await button(page, "Bulk trim…").click();
+  const bulk = page.getByRole("region", { name: "Bulk trim" });
+  await bulk.getByLabel("Bulk scope").selectOption({ label: "Selected samples" });
+  await expect(bulk.getByText(/3 candidates/)).toBeVisible();
+  await bulk.getByRole("button", { name: "Close", exact: true }).click();
+
+  await status.selectOption("reviewed");
+  await expect(status.locator("option:checked")).toHaveText("Status: Approved");
+  await expect(rows).toHaveCount(0);
+  await expect(count).toHaveText("3 selected (3 outside filter)");
+  await search.clear();
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("rep 2");
+  await expect(rows).toHaveAttribute("aria-current", "true");
+  await expect(sidebar.locator(".editor-item.selected")).toHaveCount(0);
+
+  await status.selectOption("");
+  await expect(status.locator("option:checked")).toHaveText("Status: All");
+  await expect(rows).toHaveCount(4);
+  await type.selectOption("negative");
+  await expect(type.locator("option:checked")).toHaveText("Type: Negative");
+  await expect(rows.first()).toContainText("negative");
+  await expect(rows.filter({ hasText: /rep \d/ })).toHaveCount(0);
+  await expect(count).toHaveText("3 selected (3 outside filter)");
+
+  // A negative-only selection yields no eligible IDs, never an unrestricted
+  // bulk request. The same is true when the current filter is negative-only.
+  await rows.first().click();
+  await button(page, "Bulk trim…").click();
+  const bulkRequests: string[] = [];
+  await page.route("**/bulk-trim", (route) => {
+    bulkRequests.push(route.request().method());
+    return route.continue();
+  });
+  await bulk.getByRole("spinbutton", { name: /Beginning/ }).fill("200");
+  for (const scope of ["Selected samples", "Current filter (unreviewed)"]) {
+    await bulk.getByLabel("Bulk scope").selectOption({ label: scope });
+    await expect(bulk.getByText(/0 candidates/)).toBeVisible();
+    await expect(bulk.getByRole("button", { name: "Apply to 0 samples" })).toBeDisabled();
+    await expect(bulk.getByText("No affected samples")).toBeVisible();
+  }
+  expect(bulkRequests).toEqual([]);
+});
+
+test("approval and rejection cannot target a previous annotation while a new one loads", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples.filter((sample: any) => sample.signId === "QA1");
+  const [first, second] = positives;
+  await expect(button(page, "Approve & next")).toBeEnabled();
+  let release: () => void = () => {};
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  await page.route(`**/samples/${second.id}`, async (route) => {
+    if (route.request().method() === "GET") await hold;
+    await route.continue();
+  });
+  try {
+    await list(page).nth(1).click();
+    await expect(page.getByText("Loading annotation…")).toBeVisible();
+    await expect(button(page, "Approve & next")).toBeDisabled();
+    await expect(button(page, "Reject")).toBeDisabled();
+    await page.locator("body").press("a");
+    await page.locator("body").press("r");
+    await expect.poll(() => server.api(`/samples/${first.id}`)).toMatchObject({ state: "proposed", version: first.version });
+  } finally {
+    release();
+  }
+  await expect(button(page, "Approve & next")).toBeEnabled();
+  await expect(page.locator(".sample-facts")).toContainText("Repetition2");
+});
+
+test("switching review sessions removes the previous session's editable intervals", async ({ page }) => {
+  const first = await reviewFixture(server, box.dir, importId);
+  const second = await reviewFixture(server, box.dir, importId, "second-review.webm");
+  await openEditor(page, first);
+  await expect(page.locator(".timeline-interval.active")).toHaveCount(1);
+  let release: () => void = () => {};
+  const hold = new Promise<void>((resolve) => { release = resolve; });
+  await page.route((url) => url.pathname.endsWith("/samples") && url.searchParams.get("sessionId") === second, async (route) => {
+    await hold;
+    await route.continue();
+  });
+  try {
+    await page.evaluate((id) => { location.hash = `#/review/${id}`; }, second);
+    await expect(page.locator("video")).toHaveAttribute("src", `/api/v1/sessions/${second}/source`);
+    await expect(page.locator(".timeline-interval")).toHaveCount(0);
+    await expect(button(page, "Approve & next")).toBeDisabled();
+  } finally {
+    release();
+  }
+  await expect(page.locator(".timeline-interval.active")).toHaveCount(1);
+});
+
+test("annotation inspector actions stay reachable and keep the workspace stable at all six widths", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const dir = join(artifacts, "screenshots");
+  mkdirSync(dir, { recursive: true });
+  for (const [width, height] of allViewports) {
+    await page.setViewportSize({ width, height });
+    await visit(page, `review/${id}`);
+    const narrow = width <= 960;
+    const inspector = narrow
+      ? page.getByRole("dialog", { name: "Annotation inspector" })
+      : page.getByRole("complementary", { name: "Annotation inspector" });
+    if (narrow) await button(page, "Toggle annotation inspector").click();
+    const heading = inspector.getByRole("heading", { name: longNepali });
+    await expect(heading).toBeVisible();
+    const playback = page.getByRole("toolbar", { name: "Playback", includeHidden: narrow });
+    const before = await playback.boundingBox();
+    expect(before).not.toBeNull();
+    const headingBox = await heading.boundingBox();
+    expect(headingBox!.height).toBeGreaterThan(28);
+    const tools = inspector.locator(".editor-inspector-buttons");
+    const controls = tools.getByRole("button");
+    await expect(controls).toHaveCount(3);
+    const closed = await tools.boundingBox();
+    expect(closed!.y + closed!.height).toBeLessThanOrEqual(height);
+    await page.screenshot({ path: join(dir, `review-inspector-${width}x${height}.png`), animations: "disabled" });
+    for (const action of ["Trim", "Relabel", "Details"]) {
+      const control = tools.getByRole("button", { name: action });
+      await control.click({ trial: true });
+      await control.press("Enter");
+      await expect(control).toHaveAttribute("aria-expanded", "true");
+      const targetId = await control.getAttribute("aria-controls");
+      await expect(page.locator(`#${targetId}`)).toBeVisible();
+      expect(await control.evaluate((el) => el.matches(":focus-visible") && getComputedStyle(el).outlineStyle !== "none")).toBe(true);
+      expect(await playback.boundingBox()).toEqual(before);
+      await control.press("Enter");
+      await expect(control).toHaveAttribute("aria-expanded", "false");
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    if (narrow) {
+      await page.keyboard.press("Escape");
+      await expect(inspector).toBeHidden();
+    }
+    await button(page, "Approve & next").click({ trial: true });
+  }
 });

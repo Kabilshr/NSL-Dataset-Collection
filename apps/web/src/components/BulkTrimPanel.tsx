@@ -8,13 +8,15 @@ import { Slider } from "./ui/slider";
 export interface BulkTrimPanelProps {
   api: ApiClient;
   sessionId: string;
+  samples: Sample[];
   filtered: Sample[];
   selectedIds: string[];
-  onApplied(): void;
+  onApplied(affectedIds: string[]): void;
   onClose(): void;
 }
 
 type Preview = Awaited<ReturnType<ApiClient["bulkTrim"]>>;
+type TrimRequest = Parameters<ApiClient["bulkTrim"]>[1];
 
 const MAX_OFFSET = 5000;
 const SCOPE_LABELS = {
@@ -24,21 +26,21 @@ const SCOPE_LABELS = {
 type Scope = keyof typeof SCOPE_LABELS;
 
 /** Double-ended slider over two ABSOLUTE removal offsets. */
-export function BulkTrimPanel({ api, sessionId, filtered, selectedIds, onApplied, onClose }: BulkTrimPanelProps) {
+export function BulkTrimPanel({ api, sessionId, samples, filtered, selectedIds, onApplied, onClose }: BulkTrimPanelProps) {
   const [scope, setScope] = useState<Scope>(selectedIds.length > 0 ? "selected" : "filtered");
   const [beginMs, setBeginMs] = useState(0);
   const [endMs, setEndMs] = useState(0);
   const [includeApproved, setIncludeApproved] = useState(false);
   const [includeEdited, setIncludeEdited] = useState(false);
-  const [preview, setPreview] = useState<Preview | null>(null);
+  const [calculated, setCalculated] = useState<{ request: TrimRequest; result: Preview } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dismissed, setDismissed] = useState<Set<string>>(new Set());
 
   const candidates = useMemo(() => {
-    const base = scope === "selected" ? filtered.filter((s) => selectedIds.includes(s.id)) : filtered;
+    const base = scope === "selected" ? samples.filter((s) => selectedIds.includes(s.id)) : filtered;
     return base.filter((s) => s.labelOrdinal > 0 && s.state !== "invalid" && s.state !== "skipped");
-  }, [filtered, selectedIds, scope]);
+  }, [samples, filtered, selectedIds, scope]);
 
   const maxOffset = useMemo(() => {
     const durations = candidates.map((s) => ((s.endMs ?? 0) - (s.startMs ?? 0))).filter((d) => d > 0);
@@ -48,47 +50,44 @@ export function BulkTrimPanel({ api, sessionId, filtered, selectedIds, onApplied
 
   const setIdList = useMemo(() => candidates.filter((s) => !dismissed.has(s.id)).map((s) => s.id), [candidates, dismissed]);
 
-  async function runPreview() {
+  const request = useMemo(() => ({
+    startOffsetMs: beginMs, endOffsetMs: endMs, selectedIds: setIdList, includeApproved, includeEdited,
+  }), [beginMs, endMs, setIdList, includeApproved, includeEdited]);
+  const preview = calculated?.request === request ? calculated.result : null;
+
+  async function apply() {
+    if (busy || !setIdList.length || !preview?.affected.length) return;
     setBusy(true);
     setError(null);
     try {
       const result = await api.bulkTrim(sessionId, {
-        startOffsetMs: beginMs, endOffsetMs: endMs,
-        selectedIds: scope === "selected" || dismissed.size > 0 ? setIdList : undefined,
-        includeApproved, includeEdited, preview: true,
+        ...request, selectedIds: preview.affected.map(({ id }) => id), preview: false,
       });
-      setPreview(result);
+      setCalculated(null);
+      onApplied(result.affected.map(({ id }) => id));
     } catch (err) {
       setError(errorMessage(err));
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function apply() {
-    setBusy(true);
-    setError(null);
-    try {
-      await api.bulkTrim(sessionId, {
-        startOffsetMs: beginMs, endOffsetMs: endMs,
-        selectedIds: scope === "selected" || dismissed.size > 0 ? setIdList : undefined,
-        includeApproved, includeEdited, preview: false,
-      });
-      setPreview(null);
-      onApplied();
-    } catch (err) {
-      setError(errorMessage(err));
-      setPreview(null);
+      setCalculated(null);
     } finally {
       setBusy(false);
     }
   }
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void runPreview(), 250);
-    return () => window.clearTimeout(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [beginMs, endMs, scope, includeApproved, includeEdited, dismissed]);
+    setError(null);
+    // Empty IDs mean all positives to the API; an empty UI scope sends no request.
+    if (setIdList.length === 0) return;
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await api.bulkTrim(sessionId, { ...request, preview: true });
+        if (!cancelled) setCalculated({ request, result });
+      } catch (err) {
+        if (!cancelled) setError(errorMessage(err));
+      }
+    }, 250);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [api, request, sessionId, setIdList.length]);
 
   const totalRemoved = beginMs + endMs;
 
@@ -169,7 +168,7 @@ export function BulkTrimPanel({ api, sessionId, filtered, selectedIds, onApplied
           </details>
         </div>
       ) : (
-        <p className="hint">{busy ? "Calculating preview…" : "No affected samples"}</p>
+        <p className="hint">{setIdList.length && !error ? "Calculating preview…" : "No affected samples"}</p>
       )}
 
       {error ? <p role="alert" style={{ color: "var(--bad)" }}>{error}</p> : null}
