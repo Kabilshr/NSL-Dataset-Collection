@@ -11,16 +11,9 @@ export interface SourcePreviewProps {
   /** Automatic proposal interval, source-relative ms. */
   autoStartMs?: number | null;
   autoEndMs?: number | null;
-  /** Label shown above the player. */
-  title?: string;
   onPlayheadChange?: (sourceMs: number) => void;
   /** External seek request (source-relative ms) — used by the timeline playhead. */
   seekRequestMs?: number | null;
-  /** Controlled loop toggle (still defaults to true internally). */
-  loop?: boolean;
-  onLoopChange?: (loop: boolean) => void;
-  /** 'full' mode hides interval clamping; exposed for the workspace. */
-  initialMode?: PreviewMode;
 }
 
 export interface SourcePreviewHandle {
@@ -47,16 +40,14 @@ function fmt(ms: number): string {
  *  There is exactly one <video> element; switching samples only moves the
  *  permitted interval. No clip assets, no FFmpeg, no full-file JS buffering. */
 export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>(function SourcePreview(
-  { src, startMs, endMs, autoStartMs, autoEndMs, title, onPlayheadChange, seekRequestMs, loop: loopProp, onLoopChange, initialMode }: SourcePreviewProps,
+  { src, startMs, endMs, autoStartMs, autoEndMs, onPlayheadChange, seekRequestMs }: SourcePreviewProps,
   ref,
 ) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const rafRef = useRef<number | null>(null);
   const generationRef = useRef(0);
-  const [mode, setMode] = useState<PreviewMode>(initialMode ?? "edited");
-  const [loopState, setLoopState] = useState(true);
-  const loop = loopProp ?? loopState;
-  const setLoop = (next: boolean) => { setLoopState(next); onLoopChange?.(next); };
+  const [mode, setMode] = useState<PreviewMode>("edited");
+  const [loop, setLoop] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [status, setStatus] = useState<Status>("loading");
   const [playing, setPlaying] = useState(false);
@@ -215,7 +206,6 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
 
   return (
     <div className="stack" style={{ gap: 8 }}>
-      {title ? <strong>{title}</strong> : null}
       <video
         ref={videoRef}
         className="video"

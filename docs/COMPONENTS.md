@@ -84,8 +84,9 @@ quality-monitor chunk and is unchanged.
 - `SourcePreview` playback controller (single streaming video).
 - MediaPipe landmark overlay.
 - Explorer category/folder navigation and grid/list layout (data-driven).
-- Legacy `ReviewScreen.tsx` is unrouted but still compiled; it uses the shared
-  Button. It can be deleted once no test references it.
+- `ReviewScreen.tsx` (legacy, unrouted) was deleted after its only test was
+  migrated to `ReviewEditor`; `BulkTrimPanel.samples` and four unused
+  `SourcePreview` props were removed in the same cleanup.
 
 ## Regression coverage
 

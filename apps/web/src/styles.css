@@ -85,7 +85,6 @@ kbd {
   padding: 4px 8px;
   letter-spacing: 0.5px;
 }
-.brand-copy { display: flex; flex-direction: column; line-height: 1.2; }
 .hint { color: var(--text-dim); font-size: 12.5px; }
 .stack.narrow { max-width: 620px; }
 .participant-id { font-size: 22px; font-weight: 700; letter-spacing: 0.5px; }
@@ -115,7 +114,6 @@ kbd {
   border-radius: var(--radius);
   padding: var(--space-4);
 }
-.card-header { margin-bottom: var(--space-3); }
 .field { display: flex; flex-direction: column; gap: 5px; margin-bottom: var(--space-3); }
 .field-label, .field > legend {
   font-size: 12px;
@@ -147,7 +145,7 @@ th {
 }
 td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 .mono { font-family: var(--mono); font-size: 12px; color: var(--text-dim); }
-.nepali, [lang="ne"] { font-family: "Noto Sans Devanagari", var(--font); }
+[lang="ne"] { font-family: "Noto Sans Devanagari", var(--font); }
 .stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: var(--space-3); }
 .stat { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: var(--space-3) var(--space-4); }
 .stat-value { font-size: 26px; font-weight: 700; }
@@ -332,7 +330,6 @@ td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; 
 @media (max-width: 900px) {
   .app-main { padding: var(--space-3); }
   .app-header { padding: var(--space-2) var(--space-3); }
-  .brand-copy .hint { display: none; }
   .volunteer-side { max-width: 180px; top: 72px; }
 }
 @media (max-width: 640px) {

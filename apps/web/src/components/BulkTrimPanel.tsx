@@ -8,7 +8,6 @@ import { Slider } from "./ui/slider";
 export interface BulkTrimPanelProps {
   api: ApiClient;
   sessionId: string;
-  samples: Sample[];
   filtered: Sample[];
   selectedIds: string[];
   onApplied(): void;

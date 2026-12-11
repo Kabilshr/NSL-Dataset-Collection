@@ -5,7 +5,7 @@ import { AppProvider } from "./state/AppProvider";
 import { CollectScreen } from "./screens/CollectScreen";
 import { ExportsScreen } from "./screens/ExportsScreen";
 import { RecordingsScreen } from "./screens/RecordingsScreen";
-import { ReviewScreen } from "./screens/ReviewScreen";
+import { ReviewEditor } from "./screens/ReviewEditor";
 import { SettingsScreen } from "./screens/SettingsScreen";
 import { VocabularyScreen } from "./screens/VocabularyScreen";
 import { VolunteerIntro } from "./volunteer/VolunteerIntro";
@@ -50,10 +50,11 @@ describe("admin screens", () => {
     expect(html).toContain("No recordings in progress.");
   });
 
-  it("renders Review with state filter", () => {
-    const html = render(<ReviewScreen />);
+  it("renders the review editor with the state filter and empty selection", () => {
+    const html = render(<ReviewEditor sessionId="ses_synthetic" onBack={noop} />);
     expect(html).toContain("All states");
-    expect(html).toContain("Loading samples");
+    expect(html).toContain("Select a sample.");
+    expect(html).toContain("Approve");
   });
 
   it("renders Exports with consent-aware note and no polling button", () => {

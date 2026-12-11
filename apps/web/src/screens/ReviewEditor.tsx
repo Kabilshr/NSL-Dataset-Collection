@@ -61,6 +61,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
   const [timelineHeight, setTimelineHeight] = useState(() => {
+    if (typeof window === "undefined") return 190;
     const saved = Number(window.localStorage.getItem("nsl.editor.timelineHeight"));
     return Number.isFinite(saved) && saved >= 140 && saved <= 420 ? saved : 190;
   });
@@ -630,7 +631,6 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         <BulkTrimPanel
           api={api}
           sessionId={sessionId}
-          samples={samples}
           filtered={filtered}
           selectedIds={selectedIds}
           onApplied={() => { setShowBulk(false); void loadSamples(); notify("Bulk trim applied", "success"); }}
