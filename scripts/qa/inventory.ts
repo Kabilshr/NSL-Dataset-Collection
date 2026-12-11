@@ -15,7 +15,7 @@ try {
     const importId = await vocabulary(server);
     const id = await reviewFixture(server, box.dir, importId);
     const other = await reviewFixture(server, box.dir, importId, "review-other.webm");
-    const apiSamples = (await server.api(`/samples?sessionId=${id}`)).samples;
+    const apiSamples = (await server.api(`/samples?sessionId=${id}`)).samples.filter((sample: any) => sample.labelOrdinal > 0);
     for (const sample of apiSamples) {
       await server.api(`/samples/${sample.id}`, json("PATCH", { expectedVersion: sample.version, state: "reviewed" }));
     }
@@ -91,7 +91,7 @@ try {
     for (let i = 0; i < 10; i++) {
       const load = await timed("10k timeline events", `/sessions/${other}/timeline`);
       assert.equal(load.json().events.length, inventorySize + 4);
-      const view = await timed("inventory (positive/sign, first page)", "/explorer?category=positive&groupBy=sign&limit=50");
+      const view = await timed("inventory (positive/sign, first page)", "/explorer?category=positive&group=sign&limit=50");
       assert(view.json().items.length > 0);
     }
     const exportStart = performance.now();
@@ -116,7 +116,7 @@ try {
       const volume = defaultVolume(box.dir);
       const exports = join(volume, "exports");
       const output = await until(() => {
-        const directory = readdirSync(exports).find((name) => name.endsWith(requested.id.slice(-8)));
+        const directory = readdirSync(exports).find((name) => name === `.pending-${requested.id}`);
         if (!directory) return;
         const files = join(exports, directory, "landmarks");
         try {
@@ -129,16 +129,30 @@ try {
       const partialFiles = readdirSync(output).length;
       assert(partialFiles > 0 && partialFiles < exportSize, "Interruption missed the copy window");
       server = await box.start();
-      const entry = await server.api(`/exports/${requested.id}`);
-      const { jobs } = await server.api("/jobs");
-      const job = jobs.find((item: any) => item.kind === "build_export" && item.state === "running");
-      const published = entry.state === "succeeded";
-      assert(!published, "Partial export must not be visible as complete");
-      assert(job, "Expected baseline to leave the previous process's fresh lease running");
       const response = await server.request(`/exports/${requested.id}/manifest`);
-      assert.equal(response.status, 409, "Incomplete manifest must remain unavailable");
-      await response.body?.cancel();
-      interruptedExport = { partialFiles, published, state: entry.state, jobState: job.state };
+      if (response.status === 200) {
+        const body = await response.json();
+        assert.equal(body.clips.length, exportSize, "A published export must be complete");
+      } else {
+        assert.equal(response.status, 409, "Incomplete manifest must remain unavailable");
+        await response.body?.cancel();
+      }
+      const entry = await until(async () => {
+        const value = await server.api(`/exports/${requested.id}`);
+        return value.state === "succeeded" ? value : undefined;
+      }, "interrupted export rebuilt and published", 60_000);
+      const jobState = await until(() => {
+        const db = new Database(box.db, { readonly: true });
+        try {
+          const job = db.query<{ state: string }, [string]>("SELECT state FROM jobs WHERE unique_key=?").get(`export:${requested.id}`);
+          return job?.state === "succeeded" ? job.state : undefined;
+        } finally {
+          db.close();
+        }
+      }, "interrupted job no longer running");
+      assert.equal(entry.sampleCount, exportSize);
+      assert(!readdirSync(exports).includes(`.pending-${requested.id}`), "Abandoned staging directory was removed");
+      interruptedExport = { partialFiles, published: true, state: entry.state, jobState };
     }
     const latencyMs = Object.fromEntries([...requests].map(([name, samples]) => {
       const sorted = [...samples].sort((a, b) => a - b);

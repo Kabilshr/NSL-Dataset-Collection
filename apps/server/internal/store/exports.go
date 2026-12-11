@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"nslcollector/internal/ids"
 )
@@ -55,6 +56,12 @@ func (s *Store) GetExport(ctx context.Context, id string) (Export, error) {
 	return scanExport(s.db.QueryRowContext(ctx, exportSelect+` WHERE id=?`, id))
 }
 
+func (s *Store) ResetExportItems(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM export_items WHERE export_id=? AND EXISTS (
+		SELECT 1 FROM exports WHERE id=? AND state<>'succeeded')`, id, id)
+	return err
+}
+
 func (s *Store) ListExports(ctx context.Context) ([]Export, error) {
 	rows, err := s.db.QueryContext(ctx, exportSelect+` ORDER BY created_at_ms DESC`)
 	if err != nil {
@@ -81,6 +88,28 @@ func (s *Store) UpdateExport(ctx context.Context, id, state, relpath string, sam
 		`UPDATE exports SET state=?, relpath=?, sample_count=?, excluded_count=?, manifest_sha256=?, last_error=?, completed_at_ms=? WHERE id=?`,
 		state, relpath, samples, excluded, manifestSHA, lastErr, completed, id)
 	return err
+}
+
+// PublishExport checks the annotation snapshot again under a write transaction.
+// publishFiles must be a single rename on the destination volume.
+func (s *Store) PublishExport(ctx context.Context, id, relpath, manifestSHA string, manifest Manifest, publishFiles func() error) error {
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		for _, clip := range manifest.Clips {
+			var version int
+			var state string
+			err := tx.QueryRowContext(ctx, `SELECT version,state FROM samples WHERE id=?`, clip.SampleID).Scan(&version, &state)
+			if err != nil || version != clip.AnnotationVersion || state != "reviewed" {
+				return fmt.Errorf("sample %s changed while exporting; create a fresh export", clip.SampleID)
+			}
+		}
+		if err := publishFiles(); err != nil {
+			return err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE exports SET state='succeeded', relpath=?, manifest_sha256=?,
+			sample_count=?, excluded_count=?, last_error='', completed_at_ms=? WHERE id=?`,
+			relpath, manifestSHA, len(manifest.Clips), len(manifest.Excluded), NowMs(), id)
+		return err
+	})
 }
 
 func (s *Store) Stats(ctx context.Context) (Stats, error) {

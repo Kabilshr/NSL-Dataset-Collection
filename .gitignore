@@ -75,3 +75,8 @@ tmp/
 *.log
 .DS_Store
 dev-artifacts/
+
+# --- Symlinkable local model/test assets (never commit) ---
+/apps/web/public/models
+/workers/vision/models/
+/workers/vision/.venv/

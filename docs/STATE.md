@@ -1,11 +1,23 @@
 # Project state
 
-## Combined automated acceptance (in progress)
+## Combined automated acceptance: PASSED (2026-12-11)
 
 - Integrated the implementation and independent QA histories on
-  `integration/automated-acceptance`. Both original worktrees remain separate.
-- Combined baseline and per-finding verification are pending. No researcher
-  or physical acceptance checks have been completed.
+  `integration/automated-acceptance`; both original branches/worktrees retained.
+- All 16 audit findings re-verified. The 3 critical defects are fixed with
+  regressions: bulk redo approval, negative-class reapproval, and registered
+  asset byte verification at export. **No researcher or physical acceptance
+  has been performed.**
+- `qa:browser` 15/15 passed in Chrome 158 at 1280/1440/1512/1024; actual drag,
+  bulk, negative, processing and export interactions. `qa:recovery` 13/13
+  passed, including hard-stop export rebuild (1,000 files), interrupted
+  finalization, fresh dead-worker lease, cross-volume export, UNKNOWN
+  video/landmark/combined export validation, and same-size clip/landmark
+  tampering rejection. `qa:inventory` passed; 10k timeline p50 80 ms.
+- `NSL_WORKER_E2E=1 bun run test` passed (63 contract paths, typecheck, Go, vet,
+  142 web) and offline pytest passed 60/60.
+- Remaining: physical camera/recording benchmarks, researcher manual review,
+  external volume remount, and real-signer landmark alignment.
 
 ## Final integrity work (in progress)
 - Automatic negatives, optional live landmarks, and Explorer safety are being
@@ -17,8 +29,11 @@
   negatives, rejected samples, overlaps and revision consistency. Transactional
   repair, reversible snapshots and revision-source fixes have synthetic tests.
   Passing automated tests do not establish researcher acceptance.
-- Thumbnail recording protection remains polling-based and is not atomic with
-  recording startup. Physical camera and researcher checks remain pending.
+- Thumbnail/background admission now shares a store lock with recording
+  startup; recording cancels admitted work without waiting for subprocess
+  cleanup. A single OS ownership lock governs the job runner.
+- Thumbnail responses require active retention consent; revocation purges
+  registered thumbnail caches only. Physical camera checks remain pending.
 
 ## Independent QA branch (2026-12-11)
 

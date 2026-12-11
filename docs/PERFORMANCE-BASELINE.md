@@ -99,3 +99,23 @@ assessment. Sampling values are in `chromium-heap.json`.
 - Host-level CPU and memory pressure during a real landmark batch, peak
   Python/FFmpeg worker memory and high-bitrate export throughput. The
   5/30/60-minute source filenames identify media duration, not elapsed test time.
+
+## Integrated revision (2026-12-11)
+
+`qa:inventory -- --interrupt-export`, synthetic 160×120 WebM, loopback, local
+Apple M3 development machine. Values are wall-clock medians unless noted.
+
+| Scenario | Result |
+| --- | --- |
+| 10,000 timeline events | 80 ms p50 (398 ms p95) |
+| Explorer positive/sign first page | 159 ms p50 (377 ms p95) |
+| Sample selection | 0.37 ms p50 |
+| Session switching | 0.81 ms p50 |
+| Activity (cold + cached) | 1.07 ms p50 (70 ms max) |
+| 1,000-file landmark export | 7.8 s (128 files/s) |
+| Hard-stop export recovery | 7 staged files → 1,000 rebuilt, complete |
+| Chromium JS heap, repeated editor use | recorded in `chromium-heap.json` |
+
+Accelerated 5/30/60-minute uploads: peak Go RSS 24.7/26.4/24.9 MiB, zero FFmpeg
+children, no partial files. These are synthetic metadata/upload measurements,
+not camera encoder memory, real MediaPipe batches or external-drive throughput.

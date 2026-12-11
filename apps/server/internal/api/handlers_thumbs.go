@@ -25,6 +25,9 @@ func thumbLock(key string) *sync.Mutex {
 func (s *Server) handleSessionThumbs(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	id := pathID(r, "sessionId")
+	if !s.sessionThumbnailRetentionAllowed(w, r, id) {
+		return
+	}
 	count := 40
 	if raw := r.URL.Query().Get("count"); raw != "" {
 		if n, err := strconv.Atoi(raw); err == nil {
@@ -73,12 +76,18 @@ func (s *Server) handleSessionThumbs(w http.ResponseWriter, r *http.Request) {
 		mu := thumbLock(id + ":" + strconv.Itoa(count))
 		if mu.TryLock() {
 			defer mu.Unlock()
-			srcAbs, perr := paths.Join(root, asset.RelPath)
+			work, release, err := s.App.Store.BeginBackgroundMedia(ctx)
+			if err != nil {
+				writeError(w, http.StatusServiceUnavailable, "busy", "Thumbnail work is deferred", nil)
+				return
+			}
+			defer release()
+			srcAbs, _, perr := registeredFile(root, asset.RelPath)
 			if perr != nil {
 				writeError(w, http.StatusInternalServerError, "internal", "bad source path", nil)
 				return
 			}
-			if _, gerr := s.App.Tools.Thumbnails(ctx, srcAbs, full, dur, count); gerr != nil {
+			if _, gerr := s.App.Tools.Thumbnails(work, srcAbs, full, dur, count); gerr != nil {
 				writeError(w, http.StatusConflict, "state_invalid", "thumbnail generation unavailable for this source", nil)
 				return
 			}
@@ -104,6 +113,9 @@ func (s *Server) handleSessionThumbs(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleThumbFile(w http.ResponseWriter, r *http.Request) {
 	id := pathID(r, "sessionId")
+	if !s.sessionThumbnailRetentionAllowed(w, r, id) {
+		return
+	}
 	asset, err := s.App.Store.Asset(r.Context(), id, "source", "")
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "source missing", nil)
@@ -125,17 +137,13 @@ func (s *Server) handleThumbFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "bad_request", "bad file name", nil)
 		return
 	}
-	full, err := paths.Join(root, filepath.ToSlash(filepath.Join("cache", "thumbs", key, name)))
+	full, _, err := registeredFile(root, filepath.ToSlash(filepath.Join("cache", "thumbs", key, name)))
 	if err != nil {
-		writeError(w, http.StatusBadRequest, "bad_request", "bad path", nil)
-		return
-	}
-	if _, err := os.Stat(full); err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "thumbnail not ready", nil)
 		return
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
-	w.Header().Set("Cache-Control", "public, max-age=86400")
+	w.Header().Set("Cache-Control", "private, no-store")
 	http.ServeFile(w, r, full)
 }
 

@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
 import { errorMessage } from "../api/client";
 
-export function ProcessPanel({ api, sessionId, onClose, onChanged }: {
-  api: ApiClient; sessionId: string; onClose(): void; onChanged(): void;
+export function ProcessPanel({ api, sessionId, selectedIds, onClose, onChanged }: {
+  api: ApiClient; sessionId: string; selectedIds: string[]; onClose(): void; onChanged(): void;
 }) {
   const [summary, setSummary] = useState<Record<string, number>>({});
   const [scope, setScope] = useState<"approved" | "selected">("approved");
@@ -12,21 +12,32 @@ export function ProcessPanel({ api, sessionId, onClose, onChanged }: {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const refresh = () => api.processingSummary(sessionId).then(setSummary).catch(() => undefined);
-
   useEffect(() => {
+    let active = true;
+    setSummary({});
+    if (scope === "selected" && selectedIds.length === 0) return;
+    const refresh = async () => {
+      try {
+        const result = await api.processingSummary(sessionId, {
+          sampleIds: scope === "selected" ? selectedIds : undefined,
+          includeNegative,
+        });
+        if (active) setSummary(result);
+      } catch {
+        if (active) setSummary({});
+      }
+    };
     void refresh();
     const timer = window.setInterval(() => void refresh(), 2000);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionId]);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [api, sessionId, selectedIds, scope, includeNegative]);
 
   async function run() {
     setBusy(true);
     setError(null);
     setMessage(null);
     try {
-      const res = await api.processSession(sessionId, { scope, includeNegative });
+      const res = await api.processSession(sessionId, { scope, includeNegative, sampleIds: scope === "selected" ? selectedIds : undefined });
       setMessage(`Queued ${res.queued} · already ready ${res.alreadyReady} · eligible ${res.eligible}`);
       onChanged();
     } catch (err) {
@@ -36,7 +47,7 @@ export function ProcessPanel({ api, sessionId, onClose, onChanged }: {
     }
   }
 
-  const pending = (summary["outdated"] ?? 0) + (summary["failed"] ?? 0);
+  const pending = summary["requiringProcessing"] ?? 0;
   return (
     <section className="bulk-panel" aria-label="Process approved samples">
       <div className="row space-between">

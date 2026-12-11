@@ -31,11 +31,15 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 	for _, id := range in.SampleIDs {
 		want[id] = true
 	}
+	if in.Scope == "selected" && len(want) == 0 {
+		writeError(w, http.StatusBadRequest, "invalid_request", "Select at least one sample", nil)
+		return
+	}
 	eligible, ready, queued := 0, 0, 0
 	excluded := []map[string]any{}
 	ids := []string{}
 	for _, smp := range approved {
-		if in.Scope == "selected" && len(want) > 0 && !want[smp.ID] {
+		if in.Scope == "selected" && !want[smp.ID] {
 			continue
 		}
 		if smp.LabelOrdinal == 0 && !in.IncludeNegative {
@@ -47,6 +51,9 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		eligible++
+		if smp.ProcessingState == "queued" || smp.ProcessingState == "processing" {
+			continue
+		}
 		if s.sampleReady(ctx, smp) {
 			ready++
 			continue
@@ -109,9 +116,19 @@ func (s *Server) handleProcessingSummary(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	counts := map[string]int{"approved": 0, "ready": 0, "outdated": 0, "failed": 0, "queued": 0, "processing": 0, "pending": 0}
+	want := map[string]bool{}
+	for _, id := range r.URL.Query()["sampleId"] {
+		want[id] = true
+	}
 	for _, smp := range all {
-		if smp.State == "reviewed" {
-			counts["approved"]++
+		if smp.State != "reviewed" || (len(want) > 0 && !want[smp.ID]) ||
+			(smp.LabelOrdinal == 0 && r.URL.Query().Get("includeNegative") != "true") {
+			continue
+		}
+		counts["approved"]++
+		if smp.StartMs != nil && smp.EndMs != nil &&
+			smp.ProcessingState != "queued" && smp.ProcessingState != "processing" && !s.sampleReady(ctx, smp) {
+			counts["requiringProcessing"]++
 		}
 		switch smp.ProcessingState {
 		case "ready":

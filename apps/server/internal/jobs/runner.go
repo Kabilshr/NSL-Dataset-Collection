@@ -92,6 +92,9 @@ func (r *Runner) runOne(ctx context.Context, j store.Job) error {
 		}()
 		err = r.Handler(ctx, j)
 	}()
+	if errors.Is(err, store.ErrBackgroundBusy) {
+		return r.Store.DeferJob(ctx, j.ID)
+	}
 	if err != nil {
 		retryable := true
 		var p PermanentError

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { copyFileSync, mkdirSync, readdirSync, renameSync, unlinkSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, renameSync, unlinkSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { chunk, defaultVolume, generateVideo, json, reviewFixture, sandbox, startRecording, until, vocabulary, type Server } from "./fixture";
 
@@ -78,12 +78,6 @@ test("hard restart drops a missing registered tail, preserves the durable prefix
     expect((await server.api(`/sessions/${session.id}`)).state).toBe("interrupted");
     const after = await server.api(`/sessions/${session.id}/timeline`);
     expect(after.chunks).toEqual([before.chunks[0]]);
-    // Recordings currently offers Finalize for interrupted sessions, but the
-    // endpoint rejects that state. A start without more media recovers it.
-    const blocked = await server.request(`/sessions/${session.id}/finish`, { method: "POST" });
-    expect(blocked.status).toBe(409);
-    await blocked.body?.cancel();
-    await server.post(`/sessions/${session.id}/start`);
     await server.post(`/sessions/${session.id}/finish`);
     await until(async () => (await server.api(`/sessions/${session.id}`)).state === "completed" || undefined, "finalized recovered prefix");
     const source = await server.request(`/sessions/${session.id}/source`);
@@ -143,7 +137,7 @@ test("missing registered source prevents processing; restoring it permits retry 
   });
 }, 45_000);
 
-test("fresh dead-worker lease remains running after startup, while expired lease is requeued", async () => {
+test("restart reclaims both fresh and expired leases from the dead worker", async () => {
   await isolated(async (box, start) => {
     const first = await start();
     const id = await reviewFixture(first, box.dir, await vocabulary(first));
@@ -162,12 +156,11 @@ test("fresh dead-worker lease remains running after startup, while expired lease
     const next = await start();
     const jobs = async () => (await next.api("/jobs")).jobs;
     await until(async () => (await jobs()).find((job: any) => job.id === "qa-expired" && job.state === "succeeded"), "expired job reclaimed");
-    // Characterization for QA-04. Change to a successful recovery assertion when fixed.
-    expect((await jobs()).find((job: any) => job.id === "qa-fresh").state).toBe("running");
+    await until(async () => (await jobs()).find((job: any) => job.id === "qa-fresh" && job.state === "succeeded"), "fresh dead-worker lease reclaimed");
   });
 }, 30_000);
 
-test("bulk redo restores the edited bounds but incorrectly restores the old approval", async () => {
+test("bulk redo restores edited boundaries without restoring approval", async () => {
   await isolated(async (box, start) => {
     const server = await start();
     const id = await reviewFixture(server, box.dir, await vocabulary(server));
@@ -180,25 +173,27 @@ test("bulk redo restores the edited bounds but incorrectly restores the old appr
     });
     expect(await server.api(path)).toMatchObject({ state: "proposed", startMs: sample.autoStartMs + 120 });
     await server.post(`/sessions/${id}/undo`);
-    expect(await server.api(path)).toMatchObject({ state: "reviewed", startMs: sample.autoStartMs });
+    expect(await server.api(path)).toMatchObject({ state: "reviewed", startMs: sample.startMs, endMs: sample.endMs });
     await server.post(`/sessions/${id}/redo`);
-    // Characterization for QA-01: redo must restore the proposed state after the fix.
-    expect(await server.api(path)).toMatchObject({ state: "reviewed", startMs: sample.autoStartMs + 120 });
+    expect(await server.api(path)).toMatchObject({ state: "proposed", startMs: sample.autoStartMs + 120, endMs: sample.autoEndMs - 150 });
+    expect((await server.post(`/sessions/${id}/process`, { scope: "selected", sampleIds: [sample.id] })).queued).toBe(0);
   });
 }, 30_000);
 
-test("fresh automatic proposals have no comparison bounds until explicit repair", async () => {
+test("fresh positive proposals include comparison and attempt bounds before repair", async () => {
   await isolated(async (box, start) => {
     const server = await start();
     const id = await reviewFixture(server, box.dir, await vocabulary(server), "unrepaired.webm", false);
     const list = async () => (await server.api(`/samples?sessionId=${id}`)).samples;
-    expect((await list()).every((sample: any) => sample.autoStartMs == null && sample.autoEndMs == null)).toBe(true);
-    expect((await server.post(`/sessions/${id}/repair-boundaries`)).repaired).toBe(4);
-    expect((await list()).every((sample: any) => sample.autoStartMs != null && sample.autoEndMs != null)).toBe(true);
+    const positives = (await list()).filter((sample: any) => sample.labelOrdinal > 0);
+    expect(positives).toHaveLength(4);
+    expect(positives.every((sample: any) => sample.autoStartMs === sample.startMs && sample.autoEndMs === sample.endMs &&
+      sample.attemptStartMs != null && sample.attemptStartMs <= sample.startMs &&
+      sample.attemptEndMs >= sample.endMs)).toBe(true);
   });
 }, 30_000);
 
-test("reconciliation overwrites a manually trimmed and approved interval", async () => {
+test("reconciliation preserves a manually trimmed and approved interval", async () => {
   await isolated(async (box, start) => {
     const server = await start();
     const id = await reviewFixture(server, box.dir, await vocabulary(server));
@@ -209,15 +204,14 @@ test("reconciliation overwrites a manually trimmed and approved interval", async
     }));
     const approved = await server.api(path, json("PATCH", { expectedVersion: trimmed.version, state: "reviewed" }));
     expect(approved.state).toBe("reviewed");
-    expect((await server.post(`/sessions/${id}/repair-boundaries`)).repaired).toBe(1);
-    // Characterization for QA-05: repair must preserve a valid approved manual interval.
+    await server.post(`/sessions/${id}/repair-boundaries`);
     expect(await server.api(path)).toMatchObject({
-      state: "proposed", startMs: sample.startMs, endMs: sample.endMs, version: approved.version + 1,
+      state: "reviewed", startMs: trimmed.startMs, endMs: trimmed.endMs, version: approved.version,
     });
   });
 }, 30_000);
 
-test("changing a reviewed negative's class preserves approval", async () => {
+test("changing a reviewed negative's class requires approval through edit and redo", async () => {
   await isolated(async (box, start) => {
     const server = await start();
     const id = await reviewFixture(server, box.dir, await vocabulary(server));
@@ -229,12 +223,20 @@ test("changing a reviewed negative's class preserves approval", async () => {
     expect(approved.state).toBe("reviewed");
     const changed = await server.api(path, json("PATCH", { negativeClass: "idle", expectedVersion: approved.version }));
     expect(changed.version).toBe(approved.version + 1);
-    // Characterization for QA-13: a semantic class change requires re-approval.
-    expect(await server.api(path)).toMatchObject({ negativeClass: "idle", state: "reviewed" });
+    expect(await server.api(path)).toMatchObject({ negativeClass: "idle", state: "proposed" });
+    await server.post(`/sessions/${id}/undo`);
+    expect(await server.api(path)).toMatchObject({ negativeClass: "transition", state: "reviewed" });
+    await server.post(`/sessions/${id}/redo`);
+    const redone = await server.api(path);
+    expect(redone).toMatchObject({ negativeClass: "idle", state: "proposed" });
+    const process = () => server.post(`/sessions/${id}/process`, { scope: "selected", sampleIds: [negative.id], includeNegative: true });
+    expect((await process()).queued).toBe(0);
+    await server.api(path, json("PATCH", { state: "reviewed", expectedVersion: redone.version }));
+    expect((await process()).queued).toBe(1);
   });
 }, 30_000);
 
-test("an export to a separate synthetic volume cannot find ready assets from the source volume", async () => {
+test("export to a separate synthetic volume uses ready assets from their source volume", async () => {
   await isolated(async (box, start) => {
     const server = await start();
     const id = await reviewFixture(server, box.dir, await vocabulary(server));
@@ -247,23 +249,22 @@ test("an export to a separate synthetic volume cannot find ready assets from the
     mkdirSync(volumePath);
     const volume = await server.post("/volumes", { label: "Synthetic export destination", rootPath: volumePath });
     const entry = await server.post("/exports", { name: "Cross-volume QA", volumeId: volume.id, filters: { format: "videos" } });
-    const failure = await until(async () => {
-      const { jobs } = await server.api("/jobs");
-      return jobs.find((job: any) => job.kind === "build_export" && /copy clip.*no such file/.test(job.lastError));
-    }, "copy from the wrong volume");
-    expect(failure.lastError).toContain(volumePath);
-    // Characterization for QA-02: the same ready clip succeeds on its own volume.
+    const destination = await until(async () => {
+      const current = await server.api(`/exports/${entry.id}`);
+      return current.state === "succeeded" ? current : undefined;
+    }, "copy to separate volume");
+    expect(destination.sampleCount).toBe(1);
+    expect(await server.post(`/exports/${entry.id}/validate`)).toMatchObject({ valid: true, checked: 1 });
     const control = await server.post("/exports", { name: "Same-volume QA", filters: { format: "videos" } });
     const exported = await until(async () => {
       const current = await server.api(`/exports/${control.id}`);
       return current.state === "succeeded" ? current : undefined;
     }, "same-volume export");
     expect(exported.sampleCount).toBe(1);
-    expect((await server.api(`/exports/${entry.id}`)).state).not.toBe("succeeded");
   });
 }, 40_000);
 
-test("a replaced processed clip with the same duration is exported and validates as the wrong sample", async () => {
+test("a replaced processed clip with the same duration cannot be exported", async () => {
   await isolated(async (box, start) => {
     const server = await start();
     const id = await reviewFixture(server, box.dir, await vocabulary(server));
@@ -286,11 +287,59 @@ test("a replaced processed clip with the same duration is exported and validates
     expect(differentHash).not.toBe(goodHash);
     copyFileSync(secondPath, firstPath);
     const entry = await server.post("/exports", { name: "Changed synthetic input", filters: { format: "videos" } });
-    await until(async () => (await server.api(`/exports/${entry.id}`)).state === "succeeded" || undefined, "export of modified registered clip");
-    const manifest = await server.api(`/exports/${entry.id}/manifest`);
-    // Characterization for QA-16: the wrong clip bytes are re-hashed under the
-    // approved annotation and validated only against the new snapshot hash.
-    expect(manifest.clips.find((clip: any) => clip.sampleId === first.id).sha256).toBe(differentHash);
-    expect(await server.post(`/exports/${entry.id}/validate`)).toMatchObject({ valid: true, checked: 2 });
+    const failed = await until(async () => {
+      const value = await server.api(`/exports/${entry.id}`);
+      return value.state === "failed" ? value : undefined;
+    }, "rejection of modified registered clip");
+    expect(failed.lastError).toMatch(/asset (size|checksum) differs from registration/);
+    expect((await server.request(`/exports/${entry.id}/manifest`)).status).toBe(409);
   });
 }, 40_000);
+
+test("automatic negative review and processing support UNKNOWN exports in all formats and reject changed landmarks", async () => {
+  await isolated(async (box, start) => {
+    const server = await start();
+    const id = await reviewFixture(server, box.dir, await vocabulary(server));
+    const { samples } = await server.api(`/samples?sessionId=${id}`);
+    const proposal = samples.find((sample: any) => sample.labelOrdinal === 0 && sample.negativeClass === "unknown" && sample.state === "proposed");
+    expect(proposal?.state).toBe("proposed");
+    const samplePath = `/samples/${proposal.id}`;
+    const classified = await server.api(samplePath, json("PATCH", {
+      expectedVersion: proposal.version, negativeClass: "transition",
+    }));
+    const approved = await server.api(samplePath, json("PATCH", {
+      expectedVersion: classified.version, state: "reviewed",
+    }));
+    expect((await server.post(`/sessions/${id}/process`, {
+      scope: "selected", sampleIds: [proposal.id], includeNegative: true,
+    })).queued).toBe(1);
+    await until(async () => (await server.api(samplePath)).processingState === "ready" || undefined, "processed negative");
+    for (const format of ["videos", "landmarks", "both"]) {
+      const entry = await server.post("/exports", {
+        name: `Synthetic UNKNOWN ${format}`, filters: { format, includeNegatives: true, groupNegativesAsUnknown: true },
+      });
+      await until(async () => (await server.api(`/exports/${entry.id}`)).state === "succeeded" || undefined, `${format} export`);
+      const manifest = await server.api(`/exports/${entry.id}/manifest`);
+      expect(manifest.clips).toHaveLength(1);
+      expect(manifest.clips[0]).toMatchObject({
+        sampleId: proposal.id, trainingLabel: "UNKNOWN", negativeClass: "transition", annotationVersion: approved.version,
+      });
+      expect(Boolean(manifest.clips[0].relpath)).toBe(format !== "landmarks");
+      expect(Boolean(manifest.clips[0].landmarkPath)).toBe(format !== "videos");
+      expect(await server.post(`/exports/${entry.id}/validate`)).toMatchObject({ valid: true });
+    }
+    const rel = `sessions/${id}/landmarks/${proposal.id}-v${approved.version}.jsonl`;
+    const path = join(defaultVolume(box.dir), rel);
+    const bytes = readFileSync(path);
+    const index = bytes.indexOf(Buffer.from('"x":')) + 4;
+    expect(index).toBeGreaterThan(3);
+    bytes[index] = bytes[index] === 48 ? 49 : 48;
+    writeFileSync(path, bytes);
+    const entry = await server.post("/exports", { name: "Changed registered landmarks", filters: { format: "both", includeNegatives: true } });
+    const failed = await until(async () => {
+      const value = await server.api(`/exports/${entry.id}`);
+      return value.state === "failed" ? value : undefined;
+    }, "same-size landmark replacement rejected");
+    expect(failed.lastError).toContain("asset checksum differs from registration");
+  });
+}, 60_000);

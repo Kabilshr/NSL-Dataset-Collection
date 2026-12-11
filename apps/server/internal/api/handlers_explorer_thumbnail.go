@@ -144,6 +144,10 @@ func (s *Server) explorerThumbnailContext(w http.ResponseWriter, ctx context.Con
 		writeError(w, http.StatusConflict, "state_invalid", "session recording is still in progress", nil)
 		return "", store.MediaAsset{}, 0, false
 	}
+	if !s.thumbnailRetentionAllowed(ctx, sess.ParticipantID) {
+		writeError(w, http.StatusForbidden, "retention_required", "Active retention consent is required to view derived thumbnails", nil)
+		return "", store.MediaAsset{}, 0, false
+	}
 	asset, err := s.App.Store.Asset(ctx, sess.ID, "source", "")
 	if err != nil {
 		writeError(w, http.StatusConflict, "state_invalid", "source recording not finalized", nil)
@@ -279,6 +283,17 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 		writeError(w, http.StatusServiceUnavailable, "busy", explorerThumbnailIdle, nil)
 		return
 	}
+	workCtx, release, err := s.App.Store.BeginBackgroundMedia(r.Context())
+	if err != nil {
+		if errors.Is(err, store.ErrBackgroundBusy) {
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusServiceUnavailable, "busy", explorerThumbnailIdle, nil)
+		} else {
+			writeError(w, http.StatusInternalServerError, "internal", "Unable to reserve thumbnail work", nil)
+		}
+		return
+	}
+	defer release()
 	// Another request may have completed while this one waited on the slot.
 	if full, _, err := registeredFile(root, cacheRel); err == nil {
 		s.writeExplorerThumbnail(w, r, full, key, atMs, provenance)
@@ -304,7 +319,7 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 	tmp := fmt.Sprintf("%s.%s.part.jpg", cacheFull, hex.EncodeToString(nonce))
 	defer os.Remove(tmp)
 
-	ctx, cancel := context.WithTimeout(r.Context(), explorerThumbnailTimeout)
+	ctx, cancel := context.WithTimeout(workCtx, explorerThumbnailTimeout)
 	defer cancel()
 	var recordingStarted atomic.Bool
 	stopWatch := s.watchExplorerThumbnailRecording(ctx, cancel, &recordingStarted)
@@ -314,7 +329,7 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 		if r.Context().Err() != nil {
 			return
 		}
-		if recordingStarted.Load() {
+		if recordingStarted.Load() || workCtx.Err() != nil {
 			w.Header().Set("Retry-After", "2")
 			writeError(w, http.StatusConflict, "state_invalid", "a recording started; thumbnail generation was cancelled", nil)
 			return
@@ -329,7 +344,7 @@ func (s *Server) serveExplorerThumbnail(w http.ResponseWriter, r *http.Request, 
 	}
 	// A recording can start just as the frame finishes. Discard the still rather
 	// than publish work that was superseded by capture.
-	if recordingStarted.Load() {
+	if recordingStarted.Load() || workCtx.Err() != nil {
 		w.Header().Set("Retry-After", "2")
 		writeError(w, http.StatusConflict, "state_invalid", "a recording started; thumbnail generation was cancelled", nil)
 		return

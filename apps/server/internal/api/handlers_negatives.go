@@ -33,9 +33,19 @@ func (s *Server) handleCreateNegative(w http.ResponseWriter, r *http.Request) {
 // interval in a session. It is idempotent, keeps manual/approved annotations,
 // and only adjusts its own automatic coverage rows.
 func (s *Server) handleEnsureNegativeCoverage(w http.ResponseWriter, r *http.Request) {
+	id := pathID(r, "sessionId")
+	session, err := s.App.Store.GetSession(r.Context(), id)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	if session.State != "completed" {
+		writeError(w, http.StatusConflict, "state_invalid", "Finalize the source before proposing negative coverage", nil)
+		return
+	}
 	q := r.URL.Query()
 	minMs, _ := strconv.ParseInt(q.Get("minDurationMs"), 10, 64)
-	res, err := s.App.Store.EnsureNegativeCoverage(r.Context(), pathID(r, "sessionId"), store.NegativeCoverageOptions{
+	res, err := s.App.Store.EnsureNegativeCoverage(r.Context(), id, store.NegativeCoverageOptions{
 		Class:         q.Get("class"),
 		MinDurationMs: minMs,
 	})

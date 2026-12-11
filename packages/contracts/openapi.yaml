@@ -717,7 +717,10 @@ paths:
     get:
       tags: [sessions]
       operationId: processingSummary
-      parameters: [{ $ref: "#/components/parameters/SessionId" }]
+      parameters:
+        - { $ref: "#/components/parameters/SessionId" }
+        - { name: includeNegative, in: query, schema: { type: boolean } }
+        - { name: sampleId, in: query, schema: { type: array, items: { type: string } } }
       responses:
         "200":
           description: processing lifecycle counts
@@ -1933,6 +1936,12 @@ components:
     ExportFilters:
       type: object
       properties:
+        format: { type: string, enum: [videos, landmarks, both] }
+        includeNegatives: { type: boolean, default: false }
+        groupNegativesAsUnknown:
+          type: boolean
+          default: false
+          description: Use UNKNOWN as the training label while preserving each negative class.
         participantIds:
           type: array
           items: { type: string }
@@ -1986,6 +1995,7 @@ components:
               sampleId: { type: string }
               participantCode: { type: string }
               signId: { type: string }
+              trainingLabel: { type: string }
               labelNe: { type: string }
               labelEn: { type: string }
               repetitionIndex: { type: integer }
@@ -1994,6 +2004,9 @@ components:
               endMs: { type: integer, format: int64 }
               relpath: { type: string }
               sha256: { type: string }
+              landmarkPath: { type: string }
+              landmarkFrames: { type: integer }
+              landmarkSha256: { type: string }
         excluded:
           type: array
           items:

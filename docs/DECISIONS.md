@@ -165,3 +165,13 @@ than 2 s shorter, so incomplete footage can never look like a completed session.
 - Registered asset sizes are not total disk usage: chunks, caches, export
   directories and unregistered historical files are separate. Do not silently
   clean up or present that subtotal as a physical disk-usage measurement.
+# Acceptance integration: export and recording safety
+
+- Validate copied video and landmark bytes against their registered size and
+  checksum. A disagreement fails the export rather than producing a self-consistent
+  manifest for untrusted footage.
+- An interrupted export restarts from scratch in its own `.pending-<export-id>`
+  directory. Never remove an existing published export directory as recovery.
+- The server owns the single SQLite job runner through an OS file lock. Recording
+  transitions and background admission share a store lock; recording cancels
+  admitted work and does not wait for subprocess cleanup.

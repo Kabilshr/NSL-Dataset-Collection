@@ -289,6 +289,7 @@ type Job struct {
 type ExportFilters struct {
 	Format                  string   `json:"format,omitempty"` // videos | landmarks | both
 	IncludeNegatives        bool     `json:"includeNegatives,omitempty"`
+	GroupNegativesAsUnknown bool     `json:"groupNegativesAsUnknown,omitempty"`
 	ParticipantIDs          []string `json:"participantIds,omitempty"`
 	SessionIDs              []string `json:"sessionIds,omitempty"`
 	IncludeStates           []string `json:"includeStates,omitempty"`
@@ -314,6 +315,7 @@ type Export struct {
 }
 
 type ManifestClip struct {
+	TrainingLabel     string `json:"trainingLabel,omitempty"`
 	SampleID          string `json:"sampleId"`
 	ExpectedSignID    string `json:"expectedSignId,omitempty"`
 	EffectiveSignID   string `json:"effectiveSignId,omitempty"`

@@ -152,7 +152,8 @@ export async function reviewFixture(server: Server, dir: string, importId: strin
   await server.post(`/sessions/${session.id}/finish`);
   await until(async () => {
     const { samples } = await server.api(`/samples?sessionId=${session.id}`);
-    return samples.length === 4 && samples.every((sample: any) => sample.state === "proposed") ? samples : undefined;
+    const positives = samples.filter((sample: any) => sample.labelOrdinal > 0);
+    return positives.length === 4 && positives.every((sample: any) => sample.state === "proposed") ? positives : undefined;
   }, "four persisted proposals");
   if (reconcile) await server.post(`/sessions/${session.id}/repair-boundaries`);
 

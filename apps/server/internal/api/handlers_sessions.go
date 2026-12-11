@@ -273,17 +273,12 @@ func (s *Server) handleSource(w http.ResponseWriter, r *http.Request) {
 		mapStoreError(w, err)
 		return
 	}
-	full, err := filepath.Abs(filepath.Join(root, filepath.FromSlash(asset.RelPath)))
+	full, _, err := registeredFile(root, asset.RelPath)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "internal", "bad path", nil)
-		return
-	}
-	if _, err := os.Stat(full); err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "source file missing", nil)
 		return
 	}
-	w.Header().Set("Content-Type", "video/webm")
+	w.Header().Set("Content-Type", store.MediaMime(asset.Kind, asset.Format, asset.RelPath))
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeFile(w, r, full)
 }
-

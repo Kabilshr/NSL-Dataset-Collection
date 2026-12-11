@@ -51,6 +51,24 @@ func (a *App) abs(volumeRoot, rel string) (string, error) { return paths.Join(vo
 
 func (a *App) HandleJob(ctx context.Context, j store.Job) error {
 	switch j.Kind {
+	case "extract_features", "export_sample_clip", "extract_sample_landmarks", "build_export":
+		work, release, err := a.Store.BeginBackgroundMedia(ctx)
+		if err != nil {
+			return err
+		}
+		defer release()
+		result := a.handleJob(work, j)
+		if result != nil && ctx.Err() == nil && errors.Is(work.Err(), context.Canceled) {
+			return store.ErrBackgroundBusy
+		}
+		return result
+	default:
+		return a.handleJob(ctx, j)
+	}
+}
+
+func (a *App) handleJob(ctx context.Context, j store.Job) error {
+	switch j.Kind {
 	case "concat_finalize":
 		return a.concatFinalize(ctx, j)
 	case "probe_source":
@@ -241,8 +259,8 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 			if s, ok := byKey[key]; ok {
 				anchors = append(anchors, boundary.Anchor{TMs: *e.ClientMediaMs, Type: e.Type, StartMs: prevMs})
 				anchorSample = append(anchorSample, s.ID)
-				prevMs = *e.ClientMediaMs
 			}
+			prevMs = *e.ClientMediaMs
 		}
 	}
 	if _, featuresErr := a.Store.Asset(ctx, p.SessionID, "features", ""); featuresErr != nil && a.Vision.Available() && a.Vision.ModelsPresent() {
@@ -270,7 +288,7 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 		if i >= len(anchorSample) {
 			break
 		}
-		if err := a.Store.ApplyProposal(ctx, anchorSample[i], prop.StartMs, prop.EndMs, prop.Confidence, prop.UncertaintyMs, "", boundary.AlgorithmVer); err != nil {
+		if err := a.Store.ApplyProposal(ctx, anchorSample[i], prop.StartMs, prop.EndMs, anchors[i].StartMs, anchors[i].TMs, prop.Confidence, prop.UncertaintyMs, "", boundary.AlgorithmVer); err != nil {
 			if errors.Is(err, store.ErrProposalSkipped) {
 				skippedProposals++
 				continue
@@ -308,11 +326,19 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 	return nil
 }
 
-func (a *App) extractFeatures(ctx context.Context, j store.Job) error {
+func (a *App) extractFeatures(ctx context.Context, j store.Job) (result error) {
 	p, err := decodePayload[sessionPayload](j)
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if result != nil && ctx.Err() == nil {
+			_, err := a.Store.ReconcileNegativeCoverage(ctx, p.SessionID, store.NegativeCoverageOptions{})
+			if err != nil && !errors.Is(err, store.ErrNotFound) {
+				result = errors.Join(result, err)
+			}
+		}
+	}()
 	if !a.Vision.Available() {
 		return jobs.Permanent(errors.New("vision worker not installed"))
 	}
@@ -602,7 +628,7 @@ func clipLandmarks(src, out string, startMs, endMs int64) (int, error) {
 	return count, nil
 }
 
-func (a *App) buildExport(ctx context.Context, j store.Job) error {
+func (a *App) buildExport(ctx context.Context, j store.Job) (result error) {
 	p, err := decodePayload[exportPayload](j)
 	if err != nil {
 		return err
@@ -614,6 +640,15 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 	if exp.State == "succeeded" {
 		return nil
 	}
+	defer func() {
+		if result != nil && ctx.Err() == nil {
+			if err := a.Store.UpdateExport(ctx, exp.ID, "failed", "", 0, 0, "", result.Error()); err != nil {
+				result = errors.Join(result, err)
+			} else {
+				result = jobs.Permanent(result)
+			}
+		}
+	}()
 	root, err := a.Store.VolumeRoot(ctx, exp.VolumeID)
 	if err != nil {
 		return jobs.Permanent(err)
@@ -626,8 +661,32 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 		return jobs.Permanent(fmt.Errorf("unknown export format %q", format))
 	}
 	slug := slugify(exp.Name)
-	dirRel := filepath.ToSlash(filepath.Join("exports", slug+"-"+exp.ID[len(exp.ID)-8:]))
-	dirAbs, err := a.abs(root, dirRel)
+	if raw, ok := strings.CutPrefix(exp.ID, "exp_"); !ok || len(raw) != 24 || strings.Trim(raw, "0123456789abcdef") != "" {
+		return fmt.Errorf("invalid registered export ID")
+	}
+	dirRel := filepath.Join("exports", slug+"-"+exp.ID)
+	stageRel := filepath.Join("exports", ".pending-"+exp.ID)
+	volume, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer volume.Close()
+	if _, err := volume.Lstat(dirRel); err == nil {
+		return errors.New("export destination already exists; retained for inspection")
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := volume.RemoveAll(stageRel); err != nil {
+		return err
+	}
+	if err := volume.MkdirAll(stageRel, 0o700); err != nil {
+		return err
+	}
+	defer volume.RemoveAll(stageRel)
+	if err := a.Store.ResetExportItems(ctx, exp.ID); err != nil {
+		return err
+	}
+	dirAbs, err := a.abs(root, stageRel)
 	if err != nil {
 		return jobs.Permanent(err)
 	}
@@ -656,6 +715,9 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 	}
 	exported := 0
 	for _, row := range rows {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if row.LabelOrdinal == 0 && !exp.Filters.IncludeNegatives {
 			manifest.Excluded = append(manifest.Excluded, struct {
 				SampleID string `json:"sampleId"`
@@ -674,7 +736,19 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 			}{SampleID: row.ID, Reason: "not approved"})
 			continue
 		}
-		nameBase := fmt.Sprintf("%s_%s_r%d_%s", safeName(row.ParticipantCode), safeName(pick(row.EffectiveSignID, row.NegativeClass, "sample")), row.RepetitionIndex, row.ID[len(row.ID)-6:])
+		trainingLabel := row.EffectiveSignID
+		if row.LabelOrdinal == 0 {
+			trainingLabel = row.NegativeClass
+			if exp.Filters.GroupNegativesAsUnknown {
+				trainingLabel = "UNKNOWN"
+			}
+		}
+		nameBase := fmt.Sprintf("%s_%s_r%d_%s", safeName(row.ParticipantCode), safeName(pick(trainingLabel, "sample")), row.RepetitionIndex, safeName(row.ID))
+		inputRoot, err := a.Store.SessionVolumeRoot(ctx, row.SessionID)
+		if err != nil {
+			return fmt.Errorf("resolve source volume for %s: %w", row.ID, err)
+		}
+		clipSHA, landSHA := "", ""
 		clipRel := ""
 		landRel := ""
 		landFrames := 0
@@ -689,10 +763,13 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 				}{SampleID: row.ID, Reason: "processed clip missing or outdated"})
 				continue
 			}
-			srcAbs, _ := a.abs(root, clipAsset.RelPath)
-			if cerr := copyFile(srcAbs, clipPathOut); cerr != nil {
+			if clipAsset.DurationMs == nil || *clipAsset.DurationMs <= 0 {
+				return fmt.Errorf("clip %s has no validated duration", row.ID)
+			}
+			if cerr := copyRegisteredAsset(inputRoot, clipAsset, clipPathOut); cerr != nil {
 				return fmt.Errorf("copy clip %s: %w", row.ID, cerr)
 			}
+			clipSHA = clipAsset.SHA256
 			clipRel = filepath.ToSlash(filepath.Join("clips", nameBase+".mp4"))
 		}
 		if format == "landmarks" || format == "both" {
@@ -712,11 +789,11 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 				}{SampleID: row.ID, Reason: "landmarks unavailable (no feature artifact)"})
 				continue
 			}
-			srcAbs, _ := a.abs(root, landAsset.RelPath)
 			landPathOut := filepath.Join(dirAbs, "landmarks", nameBase+".jsonl")
-			if cerr := copyFile(srcAbs, landPathOut); cerr != nil {
+			if cerr := copyRegisteredAsset(inputRoot, landAsset, landPathOut); cerr != nil {
 				return fmt.Errorf("copy landmarks %s: %w", row.ID, cerr)
 			}
+			landSHA = landAsset.SHA256
 			landFrames, _ = countLines(landPathOut)
 			if landFrames == 0 {
 				manifest.Excluded = append(manifest.Excluded, struct {
@@ -728,13 +805,6 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 				continue
 			}
 			landRel = filepath.ToSlash(filepath.Join("landmarks", nameBase+".jsonl"))
-		}
-		clipSHA, landSHA := "", ""
-		if clipRel != "" {
-			clipSHA, _ = fileSHA256(clipPathOut)
-		}
-		if landRel != "" {
-			landSHA, _ = fileSHA256(filepath.Join(dirAbs, filepath.FromSlash(landRel)))
 		}
 		// Keep sha256 meaningful for landmarks-only exports (legacy field) while
 		// recording the independent landmark hash for every manifest version.
@@ -748,7 +818,8 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 			EffectiveSignID:  row.EffectiveSignID,
 			EffectiveLabelNe: row.EffectiveLabelNe,
 			EffectiveLabelEn: row.EffectiveLabelEn,
-			SignID:           row.EffectiveSignID, LabelNe: row.EffectiveLabelNe, LabelEn: row.EffectiveLabelEn,
+			SignID:           trainingLabel, LabelNe: row.EffectiveLabelNe, LabelEn: row.EffectiveLabelEn,
+			TrainingLabel:   trainingLabel,
 			RepetitionIndex: row.RepetitionIndex, NegativeClass: row.NegativeClass,
 			StartMs: *row.StartMs, EndMs: *row.EndMs, RelPath: clipRel, SHA256: sum,
 			AnnotationVersion: row.Version, LandmarkPath: landRel, LandmarkFrames: landFrames,
@@ -764,7 +835,9 @@ func (a *App) buildExport(ctx context.Context, j store.Job) error {
 	if err != nil {
 		return err
 	}
-	if err := a.Store.UpdateExport(ctx, exp.ID, "succeeded", dirRel, exported, len(manifest.Excluded), manifestSHA, ""); err != nil {
+	if err := a.Store.PublishExport(ctx, exp.ID, filepath.ToSlash(dirRel), manifestSHA, manifest, func() error {
+		return volume.Rename(stageRel, dirRel)
+	}); err != nil {
 		return err
 	}
 	a.Bus.Publish("export", map[string]any{"exportId": exp.ID, "samples": exported})
@@ -845,12 +918,28 @@ func pick(vals ...string) string {
 	return ""
 }
 
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
+func copyRegisteredAsset(root string, asset store.MediaAsset, dst string) error {
+	digest, err := hex.DecodeString(asset.SHA256)
+	if err != nil || len(digest) != sha256.Size || asset.Bytes <= 0 {
+		return errors.New("registered asset size or checksum is missing")
+	}
+	volume, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer volume.Close()
+	in, err := volume.Open(filepath.FromSlash(asset.RelPath))
 	if err != nil {
 		return err
 	}
 	defer in.Close()
+	info, err := in.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() || info.Size() != asset.Bytes {
+		return errors.New("asset size differs from registration")
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -859,10 +948,16 @@ func copyFile(src, dst string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(out, in); err != nil {
+	defer os.Remove(tmp)
+	hash := sha256.New()
+	n, err := io.Copy(io.MultiWriter(out, hash), io.LimitReader(in, asset.Bytes+1))
+	if err != nil {
 		out.Close()
-		os.Remove(tmp)
 		return err
+	}
+	if n != asset.Bytes || hex.EncodeToString(hash.Sum(nil)) != asset.SHA256 {
+		out.Close()
+		return errors.New("asset checksum differs from registration")
 	}
 	if err := out.Sync(); err != nil {
 		out.Close()

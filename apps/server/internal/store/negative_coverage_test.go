@@ -630,7 +630,7 @@ func TestApplyProposalRejectsProtectedNegativeAndSyncsCoverage(t *testing.T) {
 		t.Fatal(err)
 	}
 	before, _ := st.GetSample(ctx, sample.ID)
-	if err := st.ApplyProposal(ctx, sample.ID, 0, 4000, 0.8, 500, "", "test-proposal"); !errors.Is(err, store.ErrProposalSkipped) {
+	if err := st.ApplyProposal(ctx, sample.ID, 0, 4000, 0, 4000, 0.8, 500, "", "test-proposal"); !errors.Is(err, store.ErrProposalSkipped) {
 		t.Fatalf("overlap skip not surfaced: %v", err)
 	}
 	after, _ := st.GetSample(ctx, sample.ID)
@@ -657,7 +657,7 @@ func TestApplyProposalRejectsProtectedNegativeAndSyncsCoverage(t *testing.T) {
 	if _, err := st.DB().ExecContext(ctx, `UPDATE samples SET state='pending' WHERE id=?`, second.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.ApplyProposal(ctx, second.ID, 4000, 8000, 0.7, 400, "", "test-proposal"); err != nil {
+	if err := st.ApplyProposal(ctx, second.ID, 4000, 8000, 4000, 8000, 0.7, 400, "", "test-proposal"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ := st.GetSample(ctx, second.ID)

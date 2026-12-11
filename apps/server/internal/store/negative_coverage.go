@@ -213,7 +213,7 @@ func (s *Store) reconcileCoverageTx(ctx context.Context, tx *sql.Tx, sessionID s
 		`SELECT COALESCE((SELECT MAX(e2.client_media_ms) FROM events e2
 		   WHERE e2.session_id=e.session_id AND e2.client_media_ms IS NOT NULL
 		     AND e2.client_media_ms < e.client_media_ms
-		     AND e2.type IN ('next','repetition_done','error','label_dismissed')), 0),
+		     AND e2.type IN ('next','repeat','skip','repetition_done','error','label_dismissed')), 0),
 		        e.client_media_ms
 		 FROM events e WHERE e.session_id=? AND e.type='error' AND e.client_media_ms IS NOT NULL`,
 		sessionID)

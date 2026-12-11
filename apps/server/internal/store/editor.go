@@ -133,15 +133,18 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		if in.State != nil {
 			newState = *in.State
 		}
-		if boundariesChanged && newState == "reviewed" {
-			// Substantive boundary change invalidates current approval.
-			newState = "proposed"
-		}
 		newNeg, newLabel := curNeg, curLabel
 		if in.CorrectedLabel != nil {
 			newLabel = deref(in.CorrectedLabel)
-			if newLabel != curLabel && newState == "reviewed" {
-				newState = "proposed" // approval invalidated by label change
+		}
+		if in.NegativeClass != nil {
+			var ordinal int
+			if err := tx.QueryRowContext(ctx, `SELECT label_ordinal FROM samples WHERE id=?`, sampleID).Scan(&ordinal); err != nil {
+				return err
+			}
+			newNeg = *in.NegativeClass
+			if ordinal != 0 || !negativeClasses[newNeg] {
+				return fmt.Errorf("%w: invalid negative classification", ErrInvalidBoundary)
 			}
 		}
 		provenance := editSourceOf
@@ -151,17 +154,15 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		if in.internalProvenance != "" {
 			provenance = in.internalProvenance
 		}
-		if boundariesChanged && newState == "reviewed" {
-			// Substantive boundary change invalidates current approval.
+		substantive := boundariesChanged || newLabel != curLabel || newNeg != curNeg
+		if substantive && (newState == "reviewed" || newState == "exported") {
 			newState = "proposed"
-		}
-		// Any substantive change invalidates the current processed assets.
-		if boundariesChanged || (in.CorrectedLabel != nil && newLabel != curLabel) {
-			_, _ = tx.ExecContext(ctx, `UPDATE samples SET processing_state='outdated' WHERE id=? AND processing_state<>''`, sampleID)
 		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=COALESCE(?, negative_class), note=?,
-			 corrected_label=COALESCE(?, corrected_label), edit_source=?, version=version+1, updated_at_ms=? WHERE id=?`,
+			 corrected_label=COALESCE(?, corrected_label), edit_source=?,
+			 processing_state=CASE WHEN processing_state IN ('ready','queued','processing') THEN 'outdated' ELSE processing_state END,
+			 version=version+1, updated_at_ms=? WHERE id=?`,
 			nullInt64(newStart), nullInt64(newEnd), newState, in.NegativeClass, note, in.CorrectedLabel, provenance, NowMs(), sampleID); err != nil {
 			return err
 		}
@@ -172,7 +173,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			        ?, ?, ?, ?, ?, ?, ?
 			 FROM samples WHERE id=?`,
 			ids.New("svs"), sampleID, nullInt64(newStart), nullInt64(newEnd), newState,
-			deref(in.NegativeClass), note, source, NowMs(), sampleID)
+			newNeg, note, source, NowMs(), sampleID)
 		if err != nil {
 			return err
 		}
@@ -518,8 +519,12 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 			undoEntries = append(undoEntries, map[string]any{"id": r.id, "start": us, "end": ue,
 				"state": r.state, "negativeClass": neg, "note": note, "correctedLabel": label, "editSource": r.editSource})
 			affected = append(affected, map[string]any{"id": r.id, "start": newStart, "end": newEnd})
+			redoState := r.state
+			if redoState == "reviewed" || redoState == "exported" {
+				redoState = "proposed"
+			}
 			redoEntries = append(redoEntries, map[string]any{"id": r.id, "start": newStart, "end": newEnd,
-				"state": r.state, "negativeClass": neg, "note": note, "correctedLabel": label, "editSource": "bulk"})
+				"state": redoState, "negativeClass": neg, "note": note, "correctedLabel": label, "editSource": "bulk"})
 		}
 		if preview {
 			result = map[string]any{"preview": true, "startOffsetMs": startOffsetMs, "endOffsetMs": endOffsetMs,
@@ -534,7 +539,7 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 			newState := ""
 			_ = tx.QueryRowContext(ctx, `SELECT state FROM samples WHERE id=?`, id).Scan(&oldState)
 			newState = oldState
-			if oldState == "reviewed" {
+			if oldState == "reviewed" || oldState == "exported" {
 				newState = "proposed" // approval invalidated by changed boundaries
 			}
 			nv, verr := nextAnnotationVersion(tx, id)
@@ -542,14 +547,15 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 				return verr
 			}
 			if _, err := tx.ExecContext(ctx,
-				`UPDATE samples SET start_ms=?, end_ms=?, state=?, edit_source='bulk', version=?, updated_at_ms=? WHERE id=?`,
+				`UPDATE samples SET start_ms=?, end_ms=?, state=?, edit_source='bulk', version=?, updated_at_ms=?,
+				 processing_state=CASE WHEN processing_state IN ('ready','queued','processing') THEN 'outdated' ELSE processing_state END WHERE id=?`,
 				ns, ne, newState, nv, NowMs(), id); err != nil {
 				return err
 			}
 			if _, err := tx.ExecContext(ctx,
 				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
 				 VALUES(?,?,?,?,?,?,?,?,?,?)`,
-				ids.New("svs"), id, nv, ns, ne, "", "bulk trim (absolute offsets from automatic proposal)", "bulk", NowMs(), NowMs()); err != nil {
+				ids.New("svs"), id, nv, ns, ne, newState, "", "bulk trim (absolute offsets from automatic proposal)", "bulk", NowMs()); err != nil {
 				return err
 			}
 		}
@@ -698,6 +704,15 @@ func (s *Store) Redo(ctx context.Context, sessionID string) (map[string]any, err
 	}
 	if err := json.Unmarshal([]byte(undoJSON), &undoEntries); err != nil {
 		return nil, err
+	}
+	if kind == "bulk_trim" {
+		// Older bulk history stored the pre-trim approval in the redo entry.
+		// Coverage entries never carry approval in a bulk redo.
+		for _, entry := range entries {
+			if entry["state"] == "reviewed" || entry["state"] == "exported" {
+				entry["state"] = "proposed"
+			}
+		}
 	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
 		before, serr := snapshotCoverageTx(ctx, tx, sessionID)

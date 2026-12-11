@@ -19,7 +19,7 @@ export interface TimelineProps {
   thumbCount: number;
 }
 
-type DragKind = "start" | "end" | "move" | null;
+type DragKind = "start" | "end" | "move";
 
 function msToPct(ms: number, zoom: { start: number; end: number }): number {
   const span = Math.max(1, zoom.end - zoom.start);
@@ -37,9 +37,18 @@ export function Timeline(props: TimelineProps) {
   const laneRef = useRef<HTMLDivElement | null>(null);
   const [tiles, setTiles] = useState<Array<{ tMs: number; url: string }>>([]);
   const [thumbsReady, setThumbsReady] = useState(false);
-  const [drag, setDrag] = useState<{ kind: DragKind; id: string; start0: number; end0: number; x0: number }>({ kind: null, id: "", start0: 0, end0: 0, x0: 0 });
-  const dragRef = useRef(drag);
-  dragRef.current = drag;
+  const dragRef = useRef<{ kind: DragKind; id: string; start0: number; end0: number; x0: number; pointerId: number } | null>(null);
+
+  useEffect(() => {
+    const cancel = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || !dragRef.current) return;
+      const drag = dragRef.current;
+      dragRef.current = null;
+      onDraftChange(drag.id, drag.start0, drag.end0);
+    };
+    window.addEventListener("keydown", cancel);
+    return () => window.removeEventListener("keydown", cancel);
+  }, [onDraftChange]);
 
   const active = useMemo(() => samples.find((s) => s.id === activeId) ?? null, [samples, activeId]);
 
@@ -82,16 +91,16 @@ export function Timeline(props: TimelineProps) {
   }
 
   function beginDrag(e: React.PointerEvent, kind: DragKind, sample: Sample) {
-    if (!kind || sample.startMs == null || sample.endMs == null) return;
+    if (e.button !== 0 || dragRef.current || sample.startMs == null || sample.endMs == null) return;
+    e.preventDefault();
     e.stopPropagation();
     (e.target as Element).setPointerCapture?.(e.pointerId);
-    setDrag({ kind, id: sample.id, start0: sample.startMs, end0: sample.endMs, x0: e.clientX });
-    onSelect(sample.id, false);
+    dragRef.current = { kind, id: sample.id, start0: sample.startMs, end0: sample.endMs, x0: e.clientX, pointerId: e.pointerId };
   }
 
-  function moveDrag(e: React.PointerEvent) {
+  function dragBounds(e: React.PointerEvent) {
     const d = dragRef.current;
-    if (!d.kind) return;
+    if (!d || d.pointerId !== e.pointerId) return;
     const delta = pctFromClientX(e.clientX) - pctFromClientX(d.x0);
     const dur = d.end0 - d.start0;
     let start = d.start0;
@@ -102,15 +111,29 @@ export function Timeline(props: TimelineProps) {
       start = Math.max(0, Math.min(durationMs - dur, d.start0 + delta));
       end = start + dur;
     }
-    onDraftChange(d.id, Math.round(start), Math.round(end));
+    return { ...d, start: Math.round(start), end: Math.round(end) };
   }
 
-  function endDrag() {
+  function moveDrag(e: React.PointerEvent) {
+    const bounds = dragBounds(e);
+    if (bounds) onDraftChange(bounds.id, bounds.start, bounds.end);
+  }
+
+  function endDrag(e: React.PointerEvent) {
+    const bounds = dragBounds(e);
+    if (!bounds) return;
+    dragRef.current = null;
+    onDraftChange(bounds.id, bounds.start, bounds.end);
+    if (bounds.start !== bounds.start0 || bounds.end !== bounds.end0) {
+      onCommit(bounds.id, bounds.start, bounds.end);
+    }
+  }
+
+  function cancelDrag(e: React.PointerEvent) {
     const d = dragRef.current;
-    if (!d.kind) return;
-    const s = samples.find((x) => x.id === d.id);
-    if (s && s.startMs != null && s.endMs != null) onCommit(d.id, s.startMs, s.endMs);
-    setDrag({ kind: null, id: "", start0: 0, end0: 0, x0: 0 });
+    if (!d || d.pointerId !== e.pointerId) return;
+    dragRef.current = null;
+    onDraftChange(d.id, d.start0, d.end0);
   }
 
   const stateClass = (s: Sample) => {
@@ -169,6 +192,8 @@ export function Timeline(props: TimelineProps) {
       <div className="timeline-body" ref={laneRef}
         onPointerMove={moveDrag}
         onPointerUp={endDrag}
+        onPointerCancel={cancelDrag}
+        onLostPointerCapture={cancelDrag}
         onClick={(e) => onSeek(pctFromClientX(e.clientX))}
       >
         <div className="timeline-thumbs">

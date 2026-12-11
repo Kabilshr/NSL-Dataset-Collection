@@ -3,13 +3,14 @@ import type { SampleDetail } from "@nsl/contracts";
 import type { ApiClient } from "../api/client";
 import { errorMessage } from "../api/client";
 
-const CLASSES = ["idle", "transition", "button_reach", "unrelated_movement", "no_signer", "other", "unknown"];
+export const NEGATIVE_CLASSES = ["idle", "transition", "button_reach", "unrelated_movement", "no_signer", "other", "unknown"] as const;
 
-export function NegativePanel({ api, sessionId, playheadMs, onCreated, onClose }: {
+export function NegativePanel({ api, sessionId, playheadMs, onCreated, onCoverage, onClose }: {
   api: ApiClient;
   sessionId: string;
   playheadMs: number;
   onCreated(detail: SampleDetail): void;
+  onCoverage(): void;
   onClose(): void;
 }) {
   const [start, setStart] = useState<number | null>(null);
@@ -20,6 +21,22 @@ export function NegativePanel({ api, sessionId, playheadMs, onCreated, onClose }
   const [error, setError] = useState<string | null>(null);
   const [suggestions, setSuggestions] = useState<Array<{ startMs: number; endMs: number; negativeClass: string; reason: string }>>([]);
   const [suggestBusy, setSuggestBusy] = useState(false);
+  const [coverageMessage, setCoverageMessage] = useState("");
+
+  async function generateCoverage() {
+    setBusy(true);
+    setError(null);
+    setCoverageMessage("");
+    try {
+      const result = await api.generateNegativeCoverage(sessionId);
+      setCoverageMessage(`Added ${result.created} UNKNOWN proposals.`);
+      onCoverage();
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -58,12 +75,18 @@ export function NegativePanel({ api, sessionId, playheadMs, onCreated, onClose }
       </div>
       <div className="row wrap" style={{ gap: 6 }}>
         <select value={cls} onChange={(e) => setCls(e.target.value)} aria-label="Negative class">
-          {CLASSES.map((c) => <option key={c} value={c}>{c}</option>)}
+          {NEGATIVE_CLASSES.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <input type="text" placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} style={{ minWidth: 180 }} />
         <button type="button" className="button primary" disabled={busy || start == null || end == null || end <= start} onClick={() => void create()}>
           Create negative (proposed)
         </button>
+      </div>
+      <div className="row wrap">
+        <button type="button" className="button small" disabled={busy} onClick={() => void generateCoverage()}>
+          Propose UNKNOWN from unassigned footage
+        </button>
+        {coverageMessage && <span role="status">{coverageMessage}</span>}
       </div>
       {error ? <p role="alert" style={{ color: "var(--bad)", fontSize: 12 }}>{error}</p> : null}
       <details>

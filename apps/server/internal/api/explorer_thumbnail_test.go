@@ -794,6 +794,12 @@ func TestExplorerThumbnailCancelsWhenRecordingStarts(t *testing.T) {
 		t.Fatal("renderer never started")
 	}
 	h.startOtherRecording(t)
+	if _, release, err := h.st.BeginBackgroundMedia(context.Background()); !errors.Is(err, store.ErrBackgroundBusy) {
+		if release != nil {
+			release()
+		}
+		t.Fatalf("new background work admitted during recording: %v", err)
+	}
 	select {
 	case got := <-done:
 		if got.status != http.StatusConflict || !strings.Contains(got.body, "recording started") {
@@ -1062,4 +1068,49 @@ func resetThumbCleanupGate(root string) {
 	explorerThumbnailCleanupGate.mu.Lock()
 	explorerThumbnailCleanupGate.last[root] = time.Time{}
 	explorerThumbnailCleanupGate.mu.Unlock()
+}
+
+func TestThumbnailCachesRequireActiveRetentionConsent(t *testing.T) {
+	h := newThumbHarness(t)
+	stubThumbRenderer(t, thumbFakeJPEG, nil)
+	if status, body, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("initial thumbnail status=%d body=%s", status, body)
+	}
+	session, err := h.st.GetSession(context.Background(), h.sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	consents, err := h.st.ListConsents(context.Background(), session.ParticipantID)
+	if err != nil || len(consents) != 1 {
+		t.Fatalf("consents: %+v %v", consents, err)
+	}
+	if _, err := h.st.DB().Exec(`UPDATE consents SET revoked_at_ms=? WHERE id=?`, store.NowMs(), consents[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{h.sampleURL(), h.sessionURL()} {
+		if status, body, _ := h.status(target); status != http.StatusForbidden || !strings.Contains(body, "retention") {
+			t.Fatalf("%s without retention: status=%d body=%s", target, status, body)
+		}
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /api/v1/sessions/{sessionId}/thumbs", h.host.handleSessionThumbs)
+	legacy := httptest.NewServer(mux)
+	defer legacy.Close()
+	resp, err := legacy.Client().Get(legacy.URL + "/api/v1/sessions/" + h.sessionID + "/thumbs?count=20")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(string(body), "retention") {
+		t.Fatalf("timeline thumbnails without retention: status=%d body=%s", resp.StatusCode, body)
+	}
+	if _, err := h.st.CreateConsent(context.Background(), session.ParticipantID, store.ConsentInput{
+		Version: "v2", ScopeTraining: true, ScopeRetention: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if status, body, _ := h.status(h.sampleURL()); status != http.StatusOK {
+		t.Fatalf("restored retention thumbnail status=%d body=%s", status, body)
+	}
 }

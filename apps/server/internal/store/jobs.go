@@ -113,6 +113,13 @@ func (s *Store) CompleteJob(ctx context.Context, id string) error {
 	return err
 }
 
+func (s *Store) DeferJob(ctx context.Context, id string) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', attempts=MAX(0, attempts-1),
+		run_after_ms=?, lease_owner='', lease_expires_at_ms=0, updated_at_ms=? WHERE id=? AND state='running'`,
+		NowMs()+1000, NowMs(), id)
+	return err
+}
+
 func (s *Store) FailJob(ctx context.Context, id string, cause error, retryable bool) error {
 	j, err := s.GetJob(ctx, id)
 	if err != nil {
@@ -152,6 +159,17 @@ func (s *Store) ResetStaleJobs(ctx context.Context) (int64, error) {
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE jobs SET state='queued', run_after_ms=? WHERE state='running' AND lease_expires_at_ms < ?`,
 		NowMs(), NowMs())
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// RecoverAbandonedJobs requires the caller to exclusively own the runner for
+// this database. A hard stop releases ownership, regardless of lease expiry.
+func (s *Store) RecoverAbandonedJobs(ctx context.Context) (int64, error) {
+	res, err := s.db.ExecContext(ctx, `UPDATE jobs SET state='queued', lease_owner='',
+		lease_expires_at_ms=0, run_after_ms=?, updated_at_ms=? WHERE state='running'`, NowMs(), NowMs())
 	if err != nil {
 		return 0, err
 	}

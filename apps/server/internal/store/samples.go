@@ -187,7 +187,7 @@ func (s *Store) PendingSamples(ctx context.Context, sessionID string) ([]Sample,
 // ApplyProposal writes an automatic boundary proposal (never auto-approves).
 // It refuses to overlap an active annotation (manual/approved negatives and
 // other samples) and reconciles automatic coverage inside the same transaction.
-func (s *Store) ApplyProposal(ctx context.Context, id string, start, end int64, conf float64, uncertaintyMs int64, negativeClass, algorithm string) error {
+func (s *Store) ApplyProposal(ctx context.Context, id string, start, end, attemptStart, attemptEnd int64, conf float64, uncertaintyMs int64, negativeClass, algorithm string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
 		var sessionID, curState string
 		var version int
@@ -201,12 +201,11 @@ func (s *Store) ApplyProposal(ctx context.Context, id string, start, end int64, 
 		_ = tx.QueryRowContext(ctx,
 			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
 			sessionID).Scan(&source)
-		if start < 0 {
-			start = 0
+		attemptStart = max(0, attemptStart)
+		if source.Valid && source.Int64 > 0 {
+			attemptEnd = min(attemptEnd, source.Int64)
 		}
-		if source.Valid && source.Int64 > 0 && end > source.Int64 {
-			end = source.Int64
-		}
+		start, end = max(start, attemptStart), min(end, attemptEnd)
 		if end <= start {
 			return fmt.Errorf("%w: interval is empty or inverted", ErrProposalSkipped)
 		}
@@ -223,8 +222,9 @@ func (s *Store) ApplyProposal(ctx context.Context, id string, start, end int64, 
 		now := NowMs()
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE samples SET state='proposed', start_ms=?, end_ms=?, start_source='proposal', end_source='proposal',
+			 auto_start_ms=?, auto_end_ms=?, attempt_start_ms=?, attempt_end_ms=?,
 			 confidence=?, uncertainty_ms=?, negative_class=?, algorithm_version=?, version=?, updated_at_ms=? WHERE id=?`,
-			start, end, conf, uncertaintyMs, negativeClass, algorithm, ver, now, id); err != nil {
+			start, end, start, end, attemptStart, attemptEnd, conf, uncertaintyMs, negativeClass, algorithm, ver, now, id); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,

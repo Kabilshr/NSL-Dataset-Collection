@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	_ "modernc.org/sqlite"
@@ -17,7 +18,9 @@ import (
 var schemaSQL string
 
 type Store struct {
-	db *sql.DB
+	db          *sql.DB
+	mediaMu     sync.Mutex
+	cancelMedia context.CancelFunc
 }
 
 func NowMs() int64 { return time.Now().UnixMilli() }

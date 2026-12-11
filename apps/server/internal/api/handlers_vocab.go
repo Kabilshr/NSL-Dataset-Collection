@@ -156,10 +156,17 @@ func (s *Server) handleRevokeConsent(w http.ResponseWriter, r *http.Request) {
 	if r.ContentLength > 0 && !decodeJSON(w, r, &in) {
 		return
 	}
+	thumbnailConsentMu.Lock()
+	defer thumbnailConsentMu.Unlock()
 	c, err := s.App.Store.RevokeConsent(r.Context(), pathID(r, "consentId"), in.Reason)
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", err.Error(), nil)
 		return
+	}
+	if !s.thumbnailRetentionAllowed(r.Context(), c.ParticipantID) {
+		if err := s.purgeParticipantThumbnails(r.Context(), c.ParticipantID); err != nil {
+			s.Log.Warn("thumbnail withdrawal cleanup incomplete", "err", err)
+		}
 	}
 	writeJSON(w, http.StatusOK, c)
 }

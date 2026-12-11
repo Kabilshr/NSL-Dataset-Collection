@@ -272,6 +272,8 @@ func (s *Store) transition(ctx context.Context, id, to string, from ...string) (
 }
 
 func (s *Store) StartSession(ctx context.Context, id string) (Session, error) {
+	s.mediaMu.Lock()
+	defer s.mediaMu.Unlock()
 	now := NowMs()
 	res, err := s.db.ExecContext(ctx,
 		`UPDATE sessions SET state='recording', started_at_ms=COALESCE(started_at_ms, ?) WHERE id=? AND state IN ('draft','interrupted')`, now, id)
@@ -284,6 +286,9 @@ func (s *Store) StartSession(ctx context.Context, id string) (Session, error) {
 			return sess, nil
 		}
 		return Session{}, ErrStateInvalid
+	}
+	if s.cancelMedia != nil {
+		s.cancelMedia()
 	}
 	s.Audit(ctx, "session.start", "session", id, nil)
 	return s.GetSession(ctx, id)
@@ -300,7 +305,9 @@ func (s *Store) ResumeSession(ctx context.Context, id string) (Session, error) {
 func (s *Store) FinishSession(ctx context.Context, id string) (Session, error) {
 	now := NowMs()
 	res, err := s.db.ExecContext(ctx,
-		`UPDATE sessions SET state='finalizing', ended_at_ms=? WHERE id=? AND state IN ('recording','paused')`, now, id)
+		`UPDATE sessions SET state='finalizing', ended_at_ms=? WHERE id=? AND
+		 (state IN ('recording','paused') OR (state='interrupted' AND EXISTS (
+		  SELECT 1 FROM chunks WHERE session_id=sessions.id AND durable=1)))`, now, id)
 	if err != nil {
 		return Session{}, err
 	}

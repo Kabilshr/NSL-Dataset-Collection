@@ -9,6 +9,7 @@ export function ExportsScreen() {
   const [name, setName] = useState("");
   const [format, setFormat] = useState<"videos" | "landmarks" | "both">("videos");
   const [includeNegatives, setIncludeNegatives] = useState(false);
+  const [groupNegativesAsUnknown, setGroupNegativesAsUnknown] = useState(false);
   const [validation, setValidation] = useState<{ id: string; valid: boolean; checked: number; clips: number; excluded: number; issues: Array<{ sampleId: string; problem: string }> } | null>(null);
   const [exports, setExports] = useState<ExportJob[]>([]);
   const [manifest, setManifest] = useState<Manifest | null>(null);
@@ -35,7 +36,7 @@ export function ExportsScreen() {
     setBusy(true);
     setError(null);
     try {
-      await api.createExport({ name: name.trim(), filters: { format, includeNegatives } });
+      await api.createExport({ name: name.trim(), filters: { format, includeNegatives, groupNegativesAsUnknown: includeNegatives && groupNegativesAsUnknown } });
       setName("");
       await load();
       notify("Export queued", "success");
@@ -71,6 +72,9 @@ export function ExportsScreen() {
           <label className="row" style={{ gap: 6 }}>
             <input type="checkbox" checked={includeNegatives} onChange={(e) => setIncludeNegatives(e.target.checked)} /> include approved negatives
           </label>
+          {includeNegatives ? <label className="row">
+            <input type="checkbox" checked={groupNegativesAsUnknown} onChange={(event) => setGroupNegativesAsUnknown(event.target.checked)} /> Group negatives as UNKNOWN
+          </label> : null}
           <button type="button" className="button primary" disabled={busy || !name.trim()} onClick={() => void create()}>
             {busy ? "Queuing…" : "Create export"}
           </button>

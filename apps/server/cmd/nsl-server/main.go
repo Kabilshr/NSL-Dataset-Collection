@@ -48,6 +48,20 @@ func main() {
 	if *dbPath == "" {
 		*dbPath = filepath.Join(absData, "nsl.db")
 	}
+	if err := os.MkdirAll(filepath.Dir(*dbPath), 0o755); err != nil {
+		log.Error("prepare database directory", "err", err)
+		os.Exit(1)
+	}
+	owner, err := os.OpenFile(*dbPath+".server.lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		log.Error("open database ownership lock", "err", err)
+		os.Exit(1)
+	}
+	defer owner.Close()
+	if err := lockDatabaseOwner(owner); err != nil {
+		log.Error("another server owns this database", "err", err)
+		os.Exit(1)
+	}
 	st, err := store.Open(*dbPath)
 	if err != nil {
 		log.Error("open database", "err", err)
@@ -95,7 +109,12 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
-	if n, _ := st.ResetStaleJobs(ctx); n > 0 {
+	n, err := st.RecoverAbandonedJobs(ctx)
+	if err != nil {
+		log.Error("recover abandoned jobs", "err", err)
+		os.Exit(1)
+	}
+	if n > 0 {
 		log.Info("requeued stale jobs", "count", n)
 	}
 	runner.Start(ctx)

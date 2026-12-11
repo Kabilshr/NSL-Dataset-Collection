@@ -93,20 +93,15 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   const seekTo = useCallback((ms: number) => {
     const video = videoRef.current;
     if (!video) return;
-    const gen = generationRef.current;
-    setStatus("seeking");
+    const target = Math.max(0, ms / 1000);
     try {
-      video.currentTime = Math.max(0, ms / 1000);
+      if (video.currentTime !== target) video.currentTime = target;
     } catch {
       setStatus("decode-error");
       return;
     }
-    const settle = () => {
-      if (generationRef.current !== gen) return;
-      setStatus("ready");
-      setPositionMs(ms);
-    };
-    video.addEventListener("seeked", settle, { once: true });
+    setStatus(video.seeking ? "seeking" : "ready");
+    setPositionMs(video.currentTime * 1000);
   }, []);
 
   // Interval enforcement via rVFC (fallback: timeupdate), cancelled on change/unmount.
@@ -233,6 +228,12 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
           if (interval.start > 0) seekTo(interval.start);
         }}
         onError={() => setStatus("unavailable")}
+        onSeeked={(event) => {
+          if (!event.currentTarget.seeking) {
+            setPositionMs(event.currentTarget.currentTime * 1000);
+            setStatus("ready");
+          }
+        }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
       />

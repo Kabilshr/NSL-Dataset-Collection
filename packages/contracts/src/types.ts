@@ -362,6 +362,7 @@ export interface Job {
 export interface ExportFilters {
   format?: "videos" | "landmarks" | "both";
   includeNegatives?: boolean;
+  groupNegativesAsUnknown?: boolean;
   participantIds?: string[];
   sessionIds?: string[];
   includeStates?: SampleState[];
@@ -392,6 +393,7 @@ export interface ExportJob {
 }
 
 export interface ManifestClip {
+  trainingLabel?: string;
   sampleId: string;
   participantCode: string;
   signId: string;

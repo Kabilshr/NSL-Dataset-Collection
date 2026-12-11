@@ -109,3 +109,36 @@ MediaRecorder and valid resumed timestamps are not established.
 mid-copy and verifies the incomplete export is unpublished after restart.
 Abrupt OS/power loss, real drive removal and browser/system memory under physical
 recording remain pending.
+
+## Integrated revision results (2026-12-11)
+
+Run on `integration/automated-acceptance` with system Chrome 158, isolated
+synthetic storage, and the on-demand vision worker enabled only for the
+`NSL_WORKER_E2E=1` regression gate. The audit baseline results above are kept as
+history; they are not combined-revision results.
+
+| Gate | Result |
+| --- | --- |
+| `NSL_WORKER_E2E=1 bun run test` | Passed: 63 contract paths, typecheck, Go, vet, 142 web |
+| `uv run --offline --locked pytest` | 60 passed |
+| `bun run qa:browser` | **15 passed, 0 failed** (Chrome, 1 worker) |
+| `bun run qa:recovery` | **13 passed, 0 failed** |
+| `bun run qa:inventory -- --interrupt-export` | Passed; 10,000 records, 1,000 files, hard stop survived |
+| `bun run qa:load` | Passed for 5/30/60-minute accelerated sources |
+
+The browser run covers actual pointer drags (start/end/move, Escape cancel,
+undo/redo, refresh), two absolute bulk operations, negative creation and class
+editing, approval, processing, export and Explorer preview, camera reload, and
+the landmark toggle with a fake camera. The toggle test asserts a stable
+`srcObject`, an unchanged session state, and no `next` event. This does **not**
+validate real-signer landmark alignment or physical recording performance.
+
+The recovery run converts the former characterizations into regressions:
+bulk redo, negative reapproval, failed proposals, cross-volume export, repair,
+fresh proposals, hard restart, replaced clip, automatic UNKNOWN export, and a
+same-size landmark tamper. The interrupted inventory run left 7 staged files,
+rebuilt all 1,000 after restart, and removed the abandoned staging directory.
+
+Screenshots: `dev-artifacts/qa/screenshots/` (four viewports, all admin,
+editor, bulk, activity, negative, processing and export states). Failed-run
+artifacts were superseded. No real recordings or participant frames were used.

@@ -33,6 +33,7 @@ async function visit(page: Page, route: string) {
 
 async function openEditor(page: Page, id: string) {
   await visit(page, `review/${id}`);
+  await page.getByLabel("Filter class").selectOption("positive");
   await expect(list(page)).toHaveCount(4);
 }
 
@@ -107,6 +108,10 @@ test("four viewport screenshots: populated admin and review panels, camera and r
   }
   await openEditor(page, id);
   await capture(page, "review");
+  for (const [width, height] of viewports) {
+    await page.setViewportSize({ width, height });
+    await button(page, "⟵ Start").click({ trial: true });
+  }
   for (const [trigger, region, name] of [
     ["Bulk trim…", "Bulk trim", "bulk"],
     ["+ Negative", "Negative annotation", "negative"],
@@ -126,6 +131,14 @@ test("four viewport screenshots: populated admin and review panels, camera and r
   await button(page, /Start/).click();
   await expect(button(page, /Next Space/)).toBeVisible();
   await capture(page, "volunteer-presentation");
+  for (const [width, height] of viewports) {
+    await page.setViewportSize({ width, height });
+    const panel = await page.getByRole("dialog", { name: "Sign presentation" }).boundingBox();
+    expect(panel).not.toBeNull();
+    expect(panel!.y).toBeGreaterThanOrEqual(0);
+    expect(panel!.y + panel!.height).toBeLessThanOrEqual(height + 1);
+    await page.locator("[data-presentation-continue]").click({ trial: true });
+  }
   await page.keyboard.press("Enter");
   await expect(button(page, /Next Space/)).toBeEnabled();
   await capture(page, "volunteer-recording");
@@ -134,6 +147,44 @@ test("four viewport screenshots: populated admin and review panels, camera and r
   await expect(page.getByText("End the session early?")).toBeVisible();
   await button(page, /End session/).click();
   await expect.poll(async () => (await server.api(`/sessions/${recordedId}`)).state).toBe("completed");
+});
+
+test("landmark toggle on the fake camera does not replace the stream or advance recording", async ({ page }) => {
+  const id = await openFakeCamera(page);
+  const prepOutline = button(page, /Outline/);
+  await expect(prepOutline).toHaveAttribute("aria-pressed", "false");
+  await prepOutline.click();
+  await expect(prepOutline).toHaveAttribute("aria-pressed", "true");
+  await expect(page.locator("canvas")).toBeVisible();
+  await prepOutline.click();
+  await expect(page.locator("canvas")).toBeHidden();
+  await button(page, /Start/).click();
+  const events = async () => (await server.api(`/sessions/${id}/timeline`)).events.map((event: any) => event.type);
+  await expect.poll(events).toContain("label_shown");
+  await page.keyboard.press("Enter");
+  await expect(button(page, /Next Space/)).toBeEnabled();
+  await expect.poll(events).toContain("label_dismissed");
+  const recordingOutline = button(page, /Outline/);
+  await expect(recordingOutline).toHaveAttribute("aria-pressed", "false");
+  await page.locator("video").evaluate((element: HTMLVideoElement) => {
+    Object.assign(element, { qaCapturedStream: element.srcObject });
+  });
+  await recordingOutline.click();
+  await expect(page.locator("canvas")).toBeVisible();
+  await expect(recordingOutline).not.toHaveAttribute("aria-busy", "true", { timeout: 15_000 });
+  await expect(page.getByText(/Outline unavailable/)).toHaveCount(0);
+  await recordingOutline.click();
+  await expect(page.locator("canvas")).toBeHidden();
+  expect(await page.locator("video").evaluate((element: HTMLVideoElement) =>
+    element.srcObject === (element as HTMLVideoElement & { qaCapturedStream?: unknown }).qaCapturedStream)).toBe(true);
+  expect(await events()).not.toContain("next");
+  await expect.poll(async () => (await server.api(`/sessions/${id}/timeline`)).chunks.length).toBeGreaterThan(0);
+  await button(page, /End E/).click();
+  await button(page, /End session/).click();
+  await expect.poll(async () => (await server.api(`/sessions/${id}`)).state).toBe("completed");
+  const source = await server.request(`/sessions/${id}/source`, { headers: { Range: "bytes=0-15" } });
+  expect(source.status).toBe(206);
+  expect((await source.arrayBuffer()).byteLength).toBe(16);
 });
 
 test("fake camera keyboard controls persist events and a readable source", async ({ page }) => {
@@ -170,7 +221,7 @@ test("fake camera keyboard controls persist events and a readable source", async
 test("editor playback modes, seek, play/pause, loop and draft keyboard shortcuts", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   await openEditor(page, id);
-  const samples = (await server.api(`/samples?sessionId=${id}`)).samples.sort((a: any, b: any) => a.endMs - b.endMs);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples.filter((s: any) => s.labelOrdinal > 0).sort((a: any, b: any) => a.endMs - b.endMs);
   const second = samples[1];
   const start = page.getByLabel("Start (ms)", { exact: true });
   const end = page.getByLabel("End (ms)", { exact: true });
@@ -216,7 +267,7 @@ test("editor playback modes, seek, play/pause, loop and draft keyboard shortcuts
 test("editor autosave, persisted history, reset, label correction, approval and rejection", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   await openEditor(page, id);
-  const samples = (await server.api(`/samples?sessionId=${id}`)).samples.sort((a: any, b: any) => a.endMs - b.endMs);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples.filter((s: any) => s.labelOrdinal > 0).sort((a: any, b: any) => a.endMs - b.endMs);
   const second = samples[1];
   const persisted = () => server.api(`/samples/${second.id}`);
   const start = page.getByLabel("Start (ms)", { exact: true });
@@ -254,7 +305,7 @@ for (const [name, selector, delta] of [
   test(`timeline drag: ${name} should persist new bounds`, async ({ page }) => {
     const id = await reviewFixture(server, box.dir, importId);
     await openEditor(page, id);
-    const samples = (await server.api(`/samples?sessionId=${id}`)).samples.sort((a: any, b: any) => a.endMs - b.endMs);
+    const samples = (await server.api(`/samples?sessionId=${id}`)).samples.filter((s: any) => s.labelOrdinal > 0).sort((a: any, b: any) => a.endMs - b.endMs);
     const sample = samples[1];
     await list(page).nth(1).click();
     const persisted = () => server.api(`/samples/${sample.id}`);
@@ -264,13 +315,30 @@ for (const [name, selector, delta] of [
         body: JSON.stringify({ expectedVersion: sample.version, startMs: sample.startMs + 500, endMs: sample.endMs - 500 }),
       });
       await page.reload();
+      await page.getByLabel("Filter class").selectOption("positive");
       await list(page).nth(1).click();
     }
     const before = await persisted();
     const handle = await page.locator(selector).boundingBox();
     if (!handle) throw new Error(`Missing drag target ${selector}`);
+    const lane = await page.locator(".timeline-body").boundingBox();
+    if (!lane) throw new Error("Missing timeline");
     const x = handle.x + handle.width / 2;
     const y = handle.y + handle.height / 2;
+    const toMs = (clientX: number) => Math.round((clientX - lane.x) / lane.width * 24_000);
+    const displacement = toMs(x + delta) - toMs(x);
+    const expectedStart = before.startMs + (name !== "end handle" ? displacement : 0);
+    const expectedEnd = before.endMs + (name !== "start handle" ? displacement : 0);
+
+    // Escape must return to the saved interval without making an edit.
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + delta, y, { steps: 5 });
+    await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(expectedStart));
+    await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue(String(expectedEnd));
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    expect(await persisted()).toMatchObject({ version: before.version, startMs: before.startMs, endMs: before.endMs });
     const saved = page.waitForResponse((r) => r.url().endsWith(`/samples/${sample.id}`) && r.request().method() === "PATCH");
     await page.mouse.move(x, y);
     await page.mouse.down();
@@ -279,24 +347,35 @@ for (const [name, selector, delta] of [
     expect((await saved).ok()).toBe(true);
     const after = await persisted();
     expect(after.version).toBe(before.version + 1);
+    expect(after).toMatchObject({ startMs: expectedStart, endMs: expectedEnd });
     expect(after.startMs !== before.startMs).toBe(name !== "end handle");
     expect(after.endMs !== before.endMs).toBe(name !== "start handle");
     if (name === "whole interval") expect(after.startMs - before.startMs).toBe(after.endMs - before.endMs);
+    await button(page, "Undo").click();
+    await expect.poll(persisted).toMatchObject({ startMs: before.startMs, endMs: before.endMs });
+    await button(page, "Redo").click();
+    await expect.poll(persisted).toMatchObject({ startMs: expectedStart, endMs: expectedEnd });
+    await openEditor(page, id);
+    await list(page).nth(1).click();
+    await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(expectedStart));
+    await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue(String(expectedEnd));
   });
 }
 
 test("multi-selection and two absolute bulk operations with persisted undo/redo", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   await openEditor(page, id);
-  const samples = (await server.api(`/samples?sessionId=${id}`)).samples.sort((a: any, b: any) => a.endMs - b.endMs);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples.filter((s: any) => s.labelOrdinal > 0).sort((a: any, b: any) => a.endMs - b.endMs);
   await list(page).nth(1).click();
   await list(page).nth(2).click({ modifiers: ["Shift"] });
   await expect(page.locator(".editor-item.selected")).toHaveCount(2);
-  const verify = async (begin: number, end: number) => {
+  const verify = async (offsets?: [number, number]) => {
     await expect.poll(async () => {
       const result = await Promise.all(samples.map((sample: any) => server.api(`/samples/${sample.id}`)));
       return result.map((sample, i) => [sample.startMs - samples[i].autoStartMs, samples[i].autoEndMs - sample.endMs]);
-    }).toEqual([[0, 0], [begin, end], [begin, end], [0, 0]]);
+    }).toEqual(samples.map((sample: any, index: number) =>
+      offsets && (index === 1 || index === 2) ? offsets
+        : [sample.startMs - sample.autoStartMs, sample.autoEndMs - sample.endMs]));
   };
   for (const [begin, end, previousBegin, previousEnd] of [[200, 300, 0, 0], [100, 150, 200, 300]]) {
     await button(page, "Bulk trim…").click();
@@ -305,17 +384,18 @@ test("multi-selection and two absolute bulk operations with persisted undo/redo"
     await panel.getByRole("spinbutton", { name: /Beginning/ }).fill(String(begin));
     await panel.getByRole("spinbutton", { name: /Ending/ }).fill(String(end));
     await expect(panel.getByText(new RegExp(`Affected 2 .* remove ${begin + end} ms each`))).toBeVisible();
-    await verify(previousBegin, previousEnd);
+    await verify(previousBegin || previousEnd ? [previousBegin, previousEnd] : undefined);
     await panel.getByRole("button", { name: "Apply to 2 samples" }).click();
     await expect(panel).toHaveCount(0);
-    await verify(begin, end);
+    await verify([begin, end]);
   }
   await page.reload();
+  await page.getByLabel("Filter class").selectOption("positive");
   await expect(list(page)).toHaveCount(4);
   await button(page, "Undo").click();
-  await verify(200, 300);
+  await verify([200, 300]);
   await button(page, "Redo").click();
-  await verify(100, 150);
+  await verify([100, 150]);
 });
 
 test("manual negative marks follow the playhead and persist a proposed class", async ({ page }) => {
@@ -345,7 +425,7 @@ test("manual negative marks follow the playhead and persist a proposed class", a
     const { samples } = await server.api(`/samples?sessionId=${id}`);
     return samples.find((sample: any) => sample.negativeClass === "transition");
   }).toMatchObject({ state: "proposed", editSource: "manual", labelOrdinal: 0 });
-  const created = (await server.api(`/samples?sessionId=${id}`)).samples.find((sample: any) => sample.labelOrdinal === 0);
+  const created = (await server.api(`/samples?sessionId=${id}`)).samples.find((sample: any) => sample.labelOrdinal === 0 && sample.negativeClass === "transition" && sample.editSource === "manual");
   expect(Math.abs(created.startMs - 500)).toBeLessThan(50);
   expect(Math.abs(created.endMs - 2000)).toBeLessThan(50);
 });

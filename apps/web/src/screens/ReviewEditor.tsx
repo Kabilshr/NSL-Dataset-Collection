@@ -5,7 +5,7 @@ import { SourcePreview, type SourcePreviewHandle } from "../components/SourcePre
 import { Timeline } from "../components/Timeline";
 import { BulkTrimPanel } from "../components/BulkTrimPanel";
 import { ActivityTrack, type ActivityPoints } from "../components/ActivityTrack";
-import { NegativePanel } from "../components/NegativePanel";
+import { NEGATIVE_CLASSES, NegativePanel } from "../components/NegativePanel";
 import { ProcessPanel } from "../components/ProcessPanel";
 import { useApp } from "../state/AppProvider";
 
@@ -131,7 +131,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     return (Number.isFinite(s) && s !== active.startMs) || (Number.isFinite(e) && e !== active.endMs) || draft.note !== (active.note ?? "");
   }, [active, draft]);
 
-  const save = useCallback(async (overrides?: { state?: SampleState }): Promise<SampleDetail | null> => {
+  const save = useCallback(async (overrides?: { state?: SampleState; negativeClass?: string }): Promise<SampleDetail | null> => {
     if (!active) return null;
     const start = Number.parseInt(draft.start, 10);
     const end = Number.parseInt(draft.end, 10);
@@ -140,6 +140,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     if (Number.isFinite(end) && end !== active.endMs) patch.endMs = end;
     if (draft.note !== (active.note ?? "")) patch.note = draft.note;
     if (overrides?.state) patch.state = overrides.state;
+    if (overrides?.negativeClass) patch.negativeClass = overrides.negativeClass;
     if (Object.keys(patch).length === 1 && !overrides?.state) return active;
     setSaveState("saving");
     setError(null);
@@ -424,6 +425,14 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                 proposal {active.autoStartMs != null ? fmt((active.autoEndMs ?? 0) - active.autoStartMs) : "n/a"} ·
                 v{active.version} · {active.state}
               </div>
+              {active.labelOrdinal === 0 ? <label className="field">
+                <span className="field-label">Negative class</span>
+                <select value={active.negativeClass ?? ""} disabled={saveState === "saving" || active.state === "invalid"}
+                  onChange={(event) => void save({ negativeClass: event.target.value })}>
+                  <option value="" disabled>Select class</option>
+                  {NEGATIVE_CLASSES.map((cls) => <option key={cls} value={cls}>{cls}</option>)}
+                </select>
+              </label> : <>
               <label className="field" style={{ marginBottom: 0 }}>
                 <span className="field-label">Corrected label</span>
                 <div className="row" style={{ gap: 4 }}>
@@ -436,6 +445,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               <button type="button" className="button small" onClick={() => { setLabelChoice(active.signId); void applyLabel(); }}>
                 Restore expected label
               </button>
+              </>}
               <label className="field" style={{ marginBottom: 0 }}>
                 <span className="field-label">Note</span>
                 <textarea rows={2} value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} onBlur={() => void save()} />
@@ -472,6 +482,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
       {showProcess ? (
         <ProcessPanel
+          selectedIds={selectedIds}
           api={api}
           sessionId={sessionId}
           onClose={() => setShowProcess(false)}
@@ -484,6 +495,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           api={api}
           sessionId={sessionId}
           playheadMs={playheadMs}
+          onCoverage={() => void loadSamples()}
           onCreated={(created) => {
             setShowNegative(false);
             setSamples((list) => [...list, created as unknown as Sample]);

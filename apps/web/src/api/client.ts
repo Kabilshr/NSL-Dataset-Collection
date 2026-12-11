@@ -331,8 +331,14 @@ export function createApiClient(options: ApiClientOptions = {}) {
     processSession: (sessionId: string, input: { scope: "approved" | "selected"; sampleIds?: string[]; includeNegative?: boolean }) =>
       request<{ eligible: number; alreadyReady: number; queued: number; excluded: Array<{ id: string; reason: string }> }>(
         `/sessions/${encodeURIComponent(sessionId)}/process`, jsonInit("POST", input)),
-    processingSummary: (sessionId: string) =>
-      request<Record<string, number>>(`/sessions/${encodeURIComponent(sessionId)}/processing-summary`),
+    processingSummary: (sessionId: string, options?: { sampleIds?: string[]; includeNegative?: boolean }) => {
+      const query = new URLSearchParams();
+      if (options?.includeNegative) query.set("includeNegative", "true");
+      for (const id of options?.sampleIds ?? []) query.append("sampleId", id);
+      return request<Record<string, number>>(`/sessions/${encodeURIComponent(sessionId)}/processing-summary?${query}`);
+    },
+    generateNegativeCoverage: (sessionId: string) =>
+      request<{ created: number }>(`/sessions/${encodeURIComponent(sessionId)}/negative-coverage`, jsonInit("POST", {})),
     validateExport: (exportId: string) =>
       request<{ valid: boolean; checked: number; clips: number; excluded: number; issues: Array<{ sampleId: string; problem: string }> }>(
         `/exports/${encodeURIComponent(exportId)}/validate`, { method: "POST" }),

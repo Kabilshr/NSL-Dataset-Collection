@@ -17,7 +17,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
   const { detail, position, currentLabel, presentationLabel, restCue, recordedMs, samplesRecorded, snapshot, stream, engineState } =
     controller;
   const liveStream = stream ?? null;
-  const quality = useQualityMonitor(videoRef, Boolean(liveStream));
+  const quality = useQualityMonitor(videoRef, Boolean(liveStream) && !landmarksOn);
   const landmark = useLandmarkGuide(videoRef, landmarksOn && Boolean(liveStream));
 
   useEffect(() => {
@@ -334,4 +334,3 @@ export function VolunteerSummary({ detail, onDone }: { detail: SessionDetail | n
     </div>
   );
 }
-
