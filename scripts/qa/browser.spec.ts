@@ -316,10 +316,12 @@ test("editor autosave, persisted history, reset, label correction, approval and 
   await page.getByLabel("Corrected label", { exact: true }).selectOption("QA2");
   await button(page, "Apply").click();
   await expect.poll(async () => (await persisted()).effectiveSignId).toBe("QA2");
+  await expect(button(page, "Approve & next")).toBeEnabled();
   await page.locator("body").press("a");
   await expect.poll(async () => (await persisted()).state).toBe("reviewed");
   await button(page, "Trim").click();
   await expect(end).toHaveValue(String(samples[2].endMs));
+  await expect(button(page, "Reject")).toBeEnabled();
   await page.locator("body").press("r");
   await expect.poll(async () => (await server.api(`/samples/${samples[2].id}`)).state).toBe("invalid");
 });
