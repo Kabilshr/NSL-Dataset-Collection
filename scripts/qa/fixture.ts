@@ -1,0 +1,184 @@
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { Database } from "bun:sqlite";
+import { findBin, root, toolEnv } from "../lib/tools";
+
+export const artifacts = join(root, "dev-artifacts", "qa");
+export const defaultVolume = (dir: string) => join(dir, "volumes", "default");
+export const longNepali = "यो स्वचालित परीक्षणका लागि बनाइएको असाधारण रूपमा लामो नेपाली शब्दावलीको उदाहरण हो";
+export const longEnglish = "An intentionally long synthetic English vocabulary label for acceptance screenshots and overflow checks";
+export const csv = `sign_id,label_ne,label_en,repetitions\nQA1,${longNepali},${longEnglish},2\nQA2,पानी,Water,2\n`;
+const binary = join(root, "apps/server/bin", process.platform === "win32" ? "nsl-server.exe" : "nsl-server");
+
+export async function sandbox() {
+  if (!(await Bun.file(binary).exists())) throw new Error("Run bun run build first");
+  mkdirSync(artifacts, { recursive: true });
+  const dir = mkdtempSync(join(artifacts, "sandbox-"));
+  const db = join(dir, "synthetic.sqlite");
+  try {
+    const start = async () => {
+      let address = "";
+      let logs = "";
+      const proc = Bun.spawn([
+        binary, "--addr", "127.0.0.1:0", "--data", dir, "--db", db,
+        "--web", join(root, "apps/web/dist"), "--dev-origin", "",
+      ], {
+        cwd: dir,
+        env: {
+          ...toolEnv(),
+          NSL_WORKER_PYTHON: join(dir, "disabled-python"),
+          NSL_WORKER_SCRIPT: join(dir, "disabled-worker"),
+          NSL_WORKER_MODELS: join(dir, "disabled-models"),
+        },
+        stdout: "ignore", stderr: "pipe",
+      });
+      const stderr = (async () => {
+        for await (const line of proc.stderr.pipeThrough(new TextDecoderStream())) {
+          logs = (logs + line).slice(-16_384);
+          address ||= logs.match(/url=(http:\/\/127\.0\.0\.1:\d+)/)?.[1] ?? "";
+        }
+      })();
+      const stop = async (signal: "SIGTERM" | "SIGKILL" = "SIGTERM") => {
+        if (proc.exitCode === null && proc.signalCode === null) proc.kill(signal);
+        const deadline = setTimeout(() => {
+          if (proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL");
+        }, 12_000);
+        try {
+          await proc.exited;
+          await stderr;
+        } finally {
+          clearTimeout(deadline);
+        }
+      };
+      try {
+        await until(() => {
+          if (proc.exitCode !== null) throw new Error(logs);
+          return address || undefined;
+        }, "isolated server");
+      } catch (error) {
+        await stop();
+        throw error;
+      }
+      const request = (path: string, init?: RequestInit) => fetch(`${address}/api/v1${path}`, {
+        signal: AbortSignal.timeout(10_000), ...init, redirect: "error",
+      });
+      async function api<T = any>(path: string, init?: RequestInit): Promise<T> {
+        const response = await request(path, init);
+        if (!response.ok) throw new Error(`${path}: ${response.status} ${await response.text()}`);
+        return response.json() as Promise<T>;
+      }
+      const post = (path: string, body?: unknown, headers?: HeadersInit) =>
+        api(path, json("POST", body, headers));
+      return { address, request, api, post, stop, pid: proc.pid };
+    };
+    return { dir, db, start, clean: () => rmSync(dir, { recursive: true, force: true }) };
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
+export type Server = Awaited<ReturnType<Awaited<ReturnType<typeof sandbox>>["start"]>>;
+
+export function json(method: string, body?: unknown, headers?: HeadersInit): RequestInit {
+  const merged = new Headers(headers);
+  merged.set("Content-Type", "application/json");
+  return { method, headers: merged, body: body === undefined ? undefined : JSON.stringify(body) };
+}
+
+export async function until<T>(check: () => T | undefined | Promise<T | undefined>, description: string, timeout = 30_000): Promise<T> {
+  const end = performance.now() + timeout;
+  do {
+    const result = await check();
+    if (result !== undefined) return result;
+    await Bun.sleep(100);
+  } while (performance.now() < end);
+  throw new Error(`Timed out waiting for ${description}`);
+}
+
+export async function vocabulary(server: Server) {
+  const form = new FormData();
+  form.append("file", new Blob([csv]), "synthetic-vocabulary.csv");
+  const imported = await server.api("/vocabulary/imports", { method: "POST", body: form });
+  await server.api("/collection/config", json("PUT", { importId: imported.id }));
+  return imported.id as string;
+}
+
+export async function startRecording(server: Server, importId: string) {
+  const participant = await server.post("/participants", {});
+  await server.post(`/participants/${participant.id}/consents`, {
+    version: "synthetic-qa", scopeTraining: true, scopeRetention: true, scopeSharing: false,
+  });
+  const session = await server.post("/sessions", { participantId: participant.id, vocabularyImportId: importId });
+  const started = await server.post(`/sessions/${session.id}/start`);
+  if (!started.ingestToken) throw new Error("Synthetic session has no ingest token");
+  return { id: session.id as string, token: started.ingestToken as string };
+}
+
+export function generateVideo(path: string, seconds: number, moving = true) {
+  if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) throw new Error("Expected 1–3600 seconds");
+  const ffmpeg = findBin("ffmpeg");
+  if (!ffmpeg) throw new Error("FFmpeg is required");
+  const source = moving ? "testsrc2=size=160x120:rate=12" : "color=c=blue:size=160x120:rate=5";
+  const run = Bun.spawnSync([
+    ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-f", "lavfi", "-i", source,
+    "-t", String(seconds), "-threads", "1", "-c:v", "libvpx", "-deadline", "realtime",
+    "-g", "24", "-b:v", "100k", "-an", path,
+  ], { env: toolEnv(), timeout: 180_000 });
+  if (run.exitCode !== 0) throw new Error(`FFmpeg fixture failed: ${run.stderr}`);
+}
+
+export function chunk(server: Server, { id, token }: { id: string; token: string }, seq: number, body: Uint8Array<ArrayBuffer>, hash?: string) {
+  const sha = hash ?? new Bun.CryptoHasher("sha256").update(body).digest("hex");
+  return server.request(`/sessions/${id}/chunks?seq=${seq}&sha256=${sha}&mediaMs=0&wallMs=1`, {
+    method: "POST", headers: { "X-NSL-Ingest": token, "Content-Type": "application/octet-stream" }, body,
+  });
+}
+
+export async function reviewFixture(server: Server, dir: string, importId: string, videoName = "review.webm", reconcile = true) {
+  const session = await startRecording(server, importId);
+  const path = join(dir, videoName);
+  generateVideo(path, 24);
+  const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+  const response = await chunk(server, session, 1, bytes);
+  if (!response.ok) throw new Error(`Fixture ingest: ${response.status} ${await response.text()}`);
+  await response.body?.cancel();
+  for (const [i, ms] of [4500, 9000, 13500, 18000].entries()) {
+    await server.post(`/sessions/${session.id}/events`, {
+      seq: i + 1, clientEventId: `synthetic-next-${i}`, type: "next",
+      labelOrdinal: i < 2 ? 1 : 2, repetitionIndex: i % 2 + 1, mediaMs: ms, wallMs: 1,
+    }, { "X-NSL-Ingest": session.token });
+  }
+  await server.post(`/sessions/${session.id}/finish`);
+  await until(async () => {
+    const { samples } = await server.api(`/samples?sessionId=${session.id}`);
+    return samples.length === 4 && samples.every((sample: any) => sample.state === "proposed") ? samples : undefined;
+  }, "four persisted proposals");
+  if (reconcile) await server.post(`/sessions/${session.id}/repair-boundaries`);
+
+  // Explicitly register synthetic features to test activity and slicing independently
+  // of the optional MediaPipe models. This is the fixture's private database.
+  const rel = `sessions/${session.id}/features/features-v1.jsonl`;
+  const featuresPath = join(defaultVolume(dir), rel);
+  mkdirSync(join(defaultVolume(dir), `sessions/${session.id}/features`), { recursive: true });
+  const frames = Array.from({ length: 240 }, (_, index) => {
+    const point = [{ x: (index % 13) / 13, y: 0.5, z: 0 }];
+    return JSON.stringify({
+      tMs: index * 100, hands: { left: point, right: point }, pose: point, face: point,
+      coverage: { hands: 1, pose: 1, face: 1 },
+    });
+  }).join("\n") + "\n";
+  writeFileSync(featuresPath, frames);
+  const db = new Database(join(dir, "synthetic.sqlite"), { readwrite: true, create: false });
+  try {
+    db.exec("PRAGMA busy_timeout=3000");
+    db.run(
+      "INSERT INTO media_assets(id,session_id,kind,relpath,bytes,sha256,format,created_at_ms) VALUES(?,?,?,?,?,?,?,?)",
+      [crypto.randomUUID(), session.id, "features", rel, statSync(featuresPath).size,
+        new Bun.CryptoHasher("sha256").update(frames).digest("hex"), "jsonl", Date.now()],
+    );
+  } finally {
+    db.close();
+  }
+  return session.id;
+}

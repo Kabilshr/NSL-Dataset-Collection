@@ -1,5 +1,12 @@
 # Project state
 
+## Combined automated acceptance (in progress)
+
+- Integrated the implementation and independent QA histories on
+  `integration/automated-acceptance`. Both original worktrees remain separate.
+- Combined baseline and per-finding verification are pending. No researcher
+  or physical acceptance checks have been completed.
+
 ## Final integrity work (in progress)
 - Automatic negatives, optional live landmarks, and Explorer safety are being
   independently audited and developed. Researcher and physical acceptance
@@ -12,6 +19,23 @@
   Passing automated tests do not establish researcher acceptance.
 - Thumbnail recording protection remains polling-based and is not atomic with
   recording startup. Physical camera and researcher checks remain pending.
+
+## Independent QA branch (2026-12-11)
+
+- Audited committed baseline `d441f272a9c29bed394d1384dcb997cf5e79cb98` on
+  `qa/acceptance-reliability`. Added only synthetic acceptance/reliability
+  harnesses, test tooling and QA documentation. No implementation changes.
+- Browser: 10 passed, 4 failed (three pointer mutations and processing a fresh
+  approval), 76 screenshots. Recovery: 12 passed, including characterizations
+  of known defects. Regression: build, contracts, typecheck, vet, 95 Go, 121 web
+  and 60 Python tests passed with the on-demand worker enabled for integration.
+- Five-, 30- and 60-minute accelerated sources finalized exactly. Ran 10,000
+  inventory/timeline records, 1,000-file landmark export and hard-stop recovery.
+  See [QA-AUDIT.md](QA-AUDIT.md), [AUTOMATED-ACCEPTANCE.md](AUTOMATED-ACCEPTANCE.md)
+  and [PERFORMANCE-BASELINE.md](PERFORMANCE-BASELINE.md).
+- Integration: recheck the findings in [PENDING-FIXES.md](PENDING-FIXES.md) against
+  the implementation workstream once it is ready; re-run the unmodified desired
+  browser assertions. Researcher manual and physical acceptance remain pending.
 
 ## Dataset Explorer refinement (automated; acceptance pending)
 - Added manifest-backed export files and source-midpoint thumbnails, SQL

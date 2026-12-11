@@ -17,9 +17,14 @@
     "typecheck": "bunx tsc -p packages/contracts --noEmit && bunx tsc -p apps/web --noEmit",
     "contracts:check": "bun run scripts/check-contracts.ts",
     "bench": "bun run scripts/benchmark.ts",
+    "qa:browser": "bun node_modules/@playwright/test/cli.js test --config scripts/qa/playwright.config.ts",
+    "qa:load": "bun run scripts/qa/load.ts",
+    "qa:recovery": "bun test scripts/qa/recovery.test.ts",
+    "qa:inventory": "bun run scripts/qa/inventory.ts",
     "bench:smoke": "bun run scripts/benchmark.ts --minutes 0.5 --interval-ms 1000"
   },
   "devDependencies": {
+    "@playwright/test": "1.65.2",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "typescript": "^5.7.0",

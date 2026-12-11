@@ -4,6 +4,19 @@ Accepted: React/Vite/Bun, Go, SQLite, FFmpeg, on-demand Python/uv/MediaPipe; loc
 configurable external storage; three parallel development subagents by default; one
 processing worker by default; no fixed trimming.
 
+## Independent QA (2026-12-11)
+
+- Use a separate QA branch and committed application baseline while the
+  implementation worktree is active. Resolve agents in that QA location before
+  delegation; the OpenAI parent performed the work directly because the resolved
+  subagents all selected another provider.
+- Keep browser, API and accelerated workload fixtures synthetic and ephemeral.
+  Use the normal production-mode binary with a new database, new volume and an
+  OS-assigned loopback port. Keep generated evidence in ignored local artifacts.
+- Keep baseline defect characterizations distinct from desired-behavior
+  assertions. Report both independently of the existing regression gate and
+  researcher acceptance.
+
 ## Phase 0 (2026-12-07)
 
 - Toolchain: OpenCode 2.4.4, Bun 1.3.14, uv 0.11.14, Python 3.11.9, SQLite 3.54.0.
