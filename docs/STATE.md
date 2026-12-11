@@ -1,5 +1,31 @@
 # Project state
 
+## Runtime identity: stale served build explained the "failed" drags (2026-12-11)
+- The process on :8787 was started from the **main** worktree
+  (`NSL-Dataset-Collection/apps/server/bin/nsl-server`, `--web
+  .../NSL-Dataset-Collection/apps/web/dist`, commit `5c54684`, index
+  `index-DgZMT6KK.js`, built 01:27). It predated the timeline refactor, so the
+  lanes and live-drag code were never in the browser. The QA suite serves the
+  integration worktree's `dist` (`index-CthEJULF.js`), which is why 29 tests
+  passed while all manual checks failed.
+- No frontend assets are embedded in the Go binary (only `schema.sql`), so the
+  stale UI was a checkout/worktree mismatch, not a missing binary rebuild.
+- Permanent identification added: `bun run build` injects commit/branch/builtAt
+  into the Go binary and the Vite bundle; `index.html` carries
+  `<meta name="nsl-build">`; `GET /api/v1/health` reports backend identity plus
+  the served `web.main`/`web.css`; Settings shows Frontend / Backend / Served UI
+  and warns on a mismatch. `index.html` is `no-cache`; hashed assets are
+  immutable.
+- New `bun run qa:browser:served` runs the identical 30-test suite through
+  `bun run start` with isolated synthetic data, proving the normal startup path
+  serves the fixed UI.
+- Found while testing the served path: two quick successive gesture commits
+  could race and one would 409 with a stale `expectedVersion`, making a drag
+  appear ignored. Editor commits are now serialized and read the latest sample
+  version from a ref; the rapid second-drag regression passes repeatedly.
+- Physical acceptance still pending: the researcher must start the integration
+  checkout against the real data directory and retest.
+
 ## Timeline dragging: researcher-observed failure fixed (2026-12-11)
 - Root causes (reproduced with real pointer events):
   1. Intervals rendered only from persisted samples; `onDraftChange` updated the

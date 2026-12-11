@@ -10,6 +10,7 @@ bun install --frozen-lockfile
 bun run build
 bunx playwright install chromium             # when Playwright Chromium is missing
 bun run qa:browser                          # one worker; use QA_CHROME_CHANNEL=chrome for system Chrome
+bun run qa:browser:served                   # same 30 tests through `bun run start` (QA_USE_START=1)
 bun run qa:recovery
 bun run qa:load
 bun run qa:inventory
@@ -30,6 +31,23 @@ and landmark slicing need them. The live fake camera uses Chromium-generated
 media. Browser routing rejects other HTTP origins for the test page. Tests close
 the server and remove the test storage tree. For fault tests SQL changes only a
 newly created synthetic database. Never substitute real recordings for fixtures.
+
+## Runtime identity
+
+The server reports the builds it is actually running, not the working-tree HEAD:
+
+- `GET /api/v1/health` → `commit`, `branch`, `builtAt`, and `web.main`/`web.css`
+  parsed from the served `index.html`.
+- `index.html` carries `<meta name="nsl-build" content="<commit>">`, so a stale
+  checkout is visible with `curl` alone.
+- Settings shows Frontend / Backend / Served UI identifiers and warns when the
+  browser bundle and server commit differ.
+- `index.html` is served `Cache-Control: no-cache`; hashed `/assets/*` are
+  immutable.
+
+Before acceptance, compare `git log -1 --oneline` with health and the meta tag.
+The synthetic suites default to a directly spawned binary; `qa:browser:served`
+runs the identical tests through the normal `bun run start` entry point.
 
 ## Browser coverage
 
@@ -121,7 +139,7 @@ history; they are not combined-revision results.
 | --- | --- |
 | `NSL_WORKER_E2E=1 bun run test` | Passed: 63 contract paths, typecheck, Go, vet, 142 web |
 | `uv run --offline --locked pytest` | 60 passed |
-| `bun run qa:browser` | **29 passed, 0 failed** (Chrome, 1 worker) |
+| `bun run qa:browser` | **30 passed, 0 failed** (Chrome, 1 worker) |
 | `bun run qa:recovery` | **13 passed, 0 failed** |
 | `bun run qa:inventory -- --interrupt-export` | Passed; 10,000 records, 1,000 files, hard stop survived |
 | `bun run qa:load` | Passed for 5/30/60-minute accelerated sources |

@@ -14,25 +14,41 @@ export async function sandbox() {
   if (!(await Bun.file(binary).exists())) throw new Error("Run bun run build first");
   mkdirSync(artifacts, { recursive: true });
   const dir = mkdtempSync(join(artifacts, "sandbox-"));
-  const db = join(dir, "synthetic.sqlite");
+  // `bun run start` uses the default database name inside NSL_DATA; the fixture
+  // must write synthetic feature rows into the same file it serves.
+  const db = join(dir, process.env.QA_USE_START === "1" ? "nsl.db" : "synthetic.sqlite");
   try {
     const start = async () => {
+      const served = process.env.QA_USE_START === "1";
       let address = "";
       let logs = "";
-      const proc = Bun.spawn([
-        binary, "--addr", "127.0.0.1:0", "--data", dir, "--db", db,
-        "--web", join(root, "apps/web/dist"), "--dev-origin", "",
-      ], {
-        cwd: dir,
-        env: {
-          ...toolEnv(),
-          NSL_WORKER_PYTHON: join(dir, "disabled-python"),
-          NSL_WORKER_SCRIPT: join(dir, "disabled-worker"),
-          NSL_WORKER_MODELS: join(dir, "disabled-models"),
-        },
-        stdout: "ignore", stderr: "pipe",
-      });
-      const stderr = (async () => {
+      let proc: ReturnType<typeof Bun.spawn>;
+      let stderr: Promise<void>;
+      const env = {
+        ...toolEnv(),
+        NSL_WORKER_PYTHON: join(dir, "disabled-python"),
+        NSL_WORKER_SCRIPT: join(dir, "disabled-worker"),
+        NSL_WORKER_MODELS: join(dir, "disabled-models"),
+      };
+      if (served) {
+        // Exercise the real `bun run start` path (prepare + build staleness +
+        // binary), not a directly spawned server with an explicit --web.
+        const probe = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("") });
+        const port = probe.port;
+        probe.stop(true);
+        address = `http://127.0.0.1:${port}`;
+        proc = Bun.spawn(["bun", "run", "start"], {
+          cwd: root,
+          env: { ...env, NSL_DATA: dir, NSL_PORT: String(port) },
+          stdout: "ignore", stderr: "pipe",
+        });
+      } else {
+        proc = Bun.spawn([
+          binary, "--addr", "127.0.0.1:0", "--data", dir, "--db", db,
+          "--web", join(root, "apps/web/dist"), "--dev-origin", "",
+        ], { cwd: dir, env, stdout: "ignore", stderr: "pipe" });
+      }
+      stderr = (async () => {
         for await (const line of proc.stderr.pipeThrough(new TextDecoderStream())) {
           logs = (logs + line).slice(-16_384);
           address ||= logs.match(/url=(http:\/\/127\.0\.0\.1:\d+)/)?.[1] ?? "";
@@ -51,10 +67,20 @@ export async function sandbox() {
         }
       };
       try {
-        await until(() => {
+        await until(async () => {
           if (proc.exitCode !== null) throw new Error(logs);
-          return address || undefined;
-        }, "isolated server");
+          if (!address) return;
+          try {
+            const response = await fetch(`${address}/api/v1/health`, { signal: AbortSignal.timeout(1000) });
+            if (response.ok) {
+              await response.body?.cancel();
+              return true;
+            }
+          } catch {
+            /* not listening yet */
+          }
+          return;
+        }, served ? "served bun run start" : "isolated server");
       } catch (error) {
         await stop();
         throw error;
@@ -170,7 +196,9 @@ export async function reviewFixture(server: Server, dir: string, importId: strin
     });
   }).join("\n") + "\n";
   writeFileSync(featuresPath, frames);
-  const db = new Database(join(dir, "synthetic.sqlite"), { readwrite: true, create: false });
+  const db = new Database(join(dir, process.env.QA_USE_START === "1" ? "nsl.db" : "synthetic.sqlite"), {
+    readwrite: true, create: false,
+  });
   try {
     db.exec("PRAGMA busy_timeout=3000");
     db.run(

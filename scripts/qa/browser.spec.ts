@@ -1035,3 +1035,14 @@ test("ruler scrubbing and the playhead grip seek without creating revisions", as
   await page.mouse.up();
   await expect.poll(async () => Number(await playhead.getAttribute("aria-valuenow"))).toBeLessThan(before + 500);
 });
+
+test("Settings reports the running frontend and backend build identifiers", async ({ page }) => {
+  await visit(page, "settings");
+  await expect(page.getByTestId("build-frontend")).toContainText(/Frontend [0-9a-z]+/);
+  await expect(page.getByTestId("build-backend")).toContainText(/Backend [0-9a-z]+/);
+  await expect(page.getByTestId("build-served-ui")).toContainText(/Served UI assets\/index-/);
+  // Both identifiers come from the same build in the acceptance environment.
+  await expect(page.getByTestId("build-mismatch")).toHaveCount(0);
+  const meta = await page.locator('meta[name="nsl-build"]').getAttribute("content");
+  expect(meta).toMatch(/^[0-9a-f]{7,}$/);
+});

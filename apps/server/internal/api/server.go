@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -243,6 +244,8 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	health := map[string]any{
 		"ok": true, "version": s.Version, "dataDir": s.App.DataDir,
+		"commit": s.App.Commit, "branch": s.App.Branch, "builtAt": s.App.BuiltAt,
+		"web":     webBuildInfo(s.App.WebDist),
 		"storage": map[string]any{"volumeId": vol.ID, "freeBytes": vol.FreeBytes, "writable": vol.Writable, "lowSpace": vol.LowSpace},
 	}
 	ff := map[string]any{"available": s.App.Tools.Available()}
@@ -381,7 +384,39 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, st)
 }
 
+// webBuildInfo reports the frontend build actually on disk, so a running server
+// can be compared with the assets a browser loaded. It parses only the hashed
+// entry names from index.html; no files are written.
+func webBuildInfo(dist string) map[string]any {
+	info := map[string]any{"main": "", "css": "", "builtAt": int64(0)}
+	raw, err := os.ReadFile(filepath.Join(dist, "index.html"))
+	if err != nil {
+		return info
+	}
+	info["main"] = firstAsset(raw, "js")
+	info["css"] = firstAsset(raw, "css")
+	if fi, err := os.Stat(filepath.Join(dist, "index.html")); err == nil {
+		info["builtAt"] = fi.ModTime().UnixMilli()
+	}
+	return info
+}
+
+func firstAsset(index []byte, ext string) string {
+	re := regexp.MustCompile(`assets/index-[A-Za-z0-9_-]+\.` + ext)
+	if match := re.Find(index); match != nil {
+		return string(match)
+	}
+	return ""
+}
+
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	// index.html must revalidate so a new build is picked up; hashed assets are
+	// safe to cache forever.
+	if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, "/index.html") {
+		w.Header().Set("Cache-Control", "no-cache")
+	} else if strings.HasPrefix(r.URL.Path, "/assets/") {
+		w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+	}
 	if strings.HasPrefix(r.URL.Path, "/api/") {
 		writeError(w, http.StatusNotFound, "not_found", "no such endpoint", nil)
 		return

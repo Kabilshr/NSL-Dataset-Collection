@@ -1,5 +1,13 @@
 # Physical acceptance checklist (researcher)
 
+## Before every session
+- [ ] Start from the checkout under test:
+      `cd NSL-Dataset-Collection-Integration && NSL_DATA=../NSL-Dataset-Collection/data bun run start`
+      (stop any server already using :8787 first).
+- [ ] Settings shows matching **Frontend** and **Backend** commits, and the
+      Served UI asset matches the build. If they differ, the wrong build is
+      running; do not perform acceptance checks.
+
 Automated evidence exists for: ingest durability, ingestion/recovery, annotation revisions,
 bulk trim atomicity, approval invalidation, processing version safety, landmark slicing,
 export eligibility/validation, UI workspace (browser, desktop viewport), shortcuts.

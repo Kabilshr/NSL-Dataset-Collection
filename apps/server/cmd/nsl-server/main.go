@@ -23,7 +23,12 @@ import (
 	"nslcollector/internal/vision"
 )
 
-var version = "0.1.0-dev"
+var (
+	version = "0.1.0-dev"
+	commit  = ""
+	branch  = ""
+	builtAt = ""
+)
 
 func main() {
 	var (
@@ -94,7 +99,8 @@ func main() {
 	bus := events.NewBus()
 	a := &app.App{
 		Store: st, Tools: tools, Vision: visionClient, Bus: bus,
-		DataDir: absData, Version: version, WebDist: *webDist, Log: log,
+		DataDir: absData, Version: version, Commit: commit, Branch: branch, BuiltAt: builtAt,
+		WebDist: *webDist, Log: log,
 	}
 
 	recoverInterrupted(context.Background(), st, log)

@@ -2,6 +2,9 @@
 
 ## Start
 `bun run start` → http://localhost:8787. Ctrl+C stops cleanly.
+Before collecting or reviewing, confirm Settings shows the intended Frontend and
+Backend commits (and that they match). A server started from a different
+checkout serves that checkout's build.
 
 ## Collection
 Collect → enter volunteer name → NSLxx ID is reserved and shown → write it on the external

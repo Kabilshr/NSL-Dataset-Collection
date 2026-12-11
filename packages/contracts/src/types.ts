@@ -75,6 +75,12 @@ export interface Health {
   ok: boolean;
   version: string;
   dataDir: string;
+  /** Build identity of the running backend (not the working-tree HEAD). */
+  commit?: string;
+  branch?: string;
+  builtAt?: string;
+  /** Frontend assets actually on disk next to the served index.html. */
+  web?: { main?: string; css?: string; builtAt?: number };
   storage: {
     volumeId: string;
     freeBytes: number;

@@ -8,6 +8,7 @@ import { Input } from "../components/ui/input";
 import { Checkbox } from "../components/ui/checkbox";
 import { Select } from "../components/ui/select";
 import { Table, TBody, TD, TH, THead, TR } from "../components/ui/table";
+import { frontendBuild } from "../lib/build";
 
 export function SettingsScreen() {
   const { api, settings, volumes, setSettings, notify, refreshVolumes } = useApp();
@@ -171,6 +172,9 @@ export function SettingsScreen() {
 
 function StorageCard() {
   const { health } = useApp();
+  const frontend = frontendBuild();
+  const backend = health?.commit || "unknown";
+  const mismatch = backend !== "unknown" && frontend.commit !== backend;
   return (
     <div className="card">
       <h2>Service</h2>
@@ -179,6 +183,16 @@ function StorageCard() {
         <span className="hint">Landmark worker: {health?.worker?.available ? "ready" : (health?.worker?.note ?? "not installed")}</span>
         <span className="hint">Data dir: {health?.dataDir}</span>
       </div>
+      <div className="row wrap" style={{ gap: 24, marginTop: 6 }}>
+        <span className="hint mono" data-testid="build-frontend">Frontend {frontend.commit}{frontend.builtAt ? ` · ${frontend.builtAt.replace("T", " ").slice(0, 16)}` : ""}</span>
+        <span className="hint mono" data-testid="build-backend">Backend {backend}{health?.branch ? ` · ${health.branch}` : ""}</span>
+        <span className="hint mono" data-testid="build-served-ui">Served UI {health?.web?.main || "unknown"}</span>
+      </div>
+      {mismatch ? (
+        <p className="hint" role="alert" data-testid="build-mismatch" style={{ color: "var(--warn)", marginTop: 6 }}>
+          The browser is running frontend {frontend.commit} while the server is {backend}. Run <span className="mono">bun run start</span> from the checkout you are testing.
+        </p>
+      ) : null}
     </div>
   );
 }

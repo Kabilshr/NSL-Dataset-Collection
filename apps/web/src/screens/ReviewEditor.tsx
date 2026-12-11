@@ -57,6 +57,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const [activity, setActivity] = useState<ActivityPoints>([]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [labelChoice, setLabelChoice] = useState("");
+  const samplesRef = useRef<Sample[]>([]);
+  samplesRef.current = samples;
+  const commitQueue = useRef<Promise<unknown>>(Promise.resolve());
   const [narrow, setNarrow] = useState(false);
   const [leftOpen, setLeftOpen] = useState(true);
   const [rightOpen, setRightOpen] = useState(true);
@@ -240,24 +243,32 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     advance(next.id);
   }, [active, advance, notify, save]);
 
-  const persistDraft = useCallback(async (id: string, start: number, end: number) => {
-    const target = samples.find((s) => s.id === id);
-    if (!target) return { ok: false, message: "This annotation is no longer loaded." };
-    setSaveState("saving");
-    try {
-      const next = await api.updateSample(id, { expectedVersion: target.version, startMs: start, endMs: end } as never);
-      mergeDetail(next);
-      setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
-      setSaveState("saved");
-      setError(null);
-      return { ok: true };
-    } catch (err) {
-      const message = errorMessage(err);
-      setSaveState("failed");
-      setError(message);
-      return { ok: false, message };
-    }
-  }, [api, mergeDetail, samples]);
+  // Commits are serialized: a second drag can begin before the first PATCH
+  // resolves, and it must use the version produced by that first commit rather
+  // than a stale closure value.
+  const persistDraft = useCallback((id: string, start: number, end: number) => {
+    const run = async () => {
+      const target = samplesRef.current.find((s) => s.id === id);
+      if (!target) return { ok: false, message: "This annotation is no longer loaded." };
+      setSaveState("saving");
+      try {
+        const next = await api.updateSample(id, { expectedVersion: target.version, startMs: start, endMs: end } as never);
+        mergeDetail(next);
+        setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
+        setSaveState("saved");
+        setError(null);
+        return { ok: true };
+      } catch (err) {
+        const message = errorMessage(err);
+        setSaveState("failed");
+        setError(message);
+        return { ok: false, message };
+      }
+    };
+    const next = commitQueue.current.then(run, run);
+    commitQueue.current = next.then(() => undefined, () => undefined);
+    return next;
+  }, [api, mergeDetail]);
 
   const undo = useCallback(async () => {
     try {

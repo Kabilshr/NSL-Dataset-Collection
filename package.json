@@ -21,7 +21,8 @@
     "qa:load": "bun run scripts/qa/load.ts",
     "qa:recovery": "bun test scripts/qa/recovery.test.ts",
     "qa:inventory": "bun run scripts/qa/inventory.ts",
-    "bench:smoke": "bun run scripts/benchmark.ts --minutes 0.5 --interval-ms 1000"
+    "bench:smoke": "bun run scripts/benchmark.ts --minutes 0.5 --interval-ms 1000",
+    "qa:browser:served": "QA_USE_START=1 bun node_modules/@playwright/test/cli.js test --config scripts/qa/playwright.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.65.2",

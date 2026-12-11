@@ -35,6 +35,9 @@ type App struct {
 	Bus     *events.Bus
 	DataDir string
 	Version string
+	Commit  string
+	Branch  string
+	BuiltAt string
 	WebDist string
 	Log     *slog.Logger
 }
