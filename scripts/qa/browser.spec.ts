@@ -273,6 +273,19 @@ test("editor playback modes, seek, play/pause, loop and draft keyboard shortcuts
   await expect(end).toHaveValue(String(second.endMs));
 });
 
+test("playback controls recover when the initial metadata event is missed", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await page.addInitScript(() => {
+    document.addEventListener("loadedmetadata", (event) => event.stopImmediatePropagation(), { capture: true });
+  });
+  await openEditor(page, id);
+  await expect(button(page, "⟵ Start")).toBeEnabled();
+  await expect(button(page, "Play")).toBeEnabled();
+  await expect(page.getByText("Loading source recording…")).toBeHidden();
+  await button(page, "Play").click();
+  await expect.poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
+});
+
 test("editor autosave, persisted history, reset, label correction, approval and rejection", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   await openEditor(page, id);

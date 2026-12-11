@@ -20,7 +20,13 @@
 - Integration verification passed: 63 API paths, typecheck, Go tests and vet,
   146 web tests, 35 browser tests in each startup mode, 13 recovery tests and
   the production build. The served suite included a stale frontend rebuild
-  through `bun run start`. Next: fast-forward and verify the original checkout.
+  through `bun run start`.
+- The first post-merge served run caught a rendered source that was still
+  marked as loading. The playback toolbar now synchronizes from the video
+  element's ready state even if the initial metadata event is missed. The
+  screenshot and playback checks plus a missed-event regression passed twice
+  through `bun run start`. Next: full regression on the final main commit and
+  read-only verification of the research data.
 
 ## Runtime identity: stale served build explained the "failed" drags (2026-12-11)
 - The process on :8787 was started from the **main** worktree

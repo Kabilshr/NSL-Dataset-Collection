@@ -98,6 +98,19 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     setPositionMs(video.currentTime * 1000);
   }, []);
 
+  const syncMetadata = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || video.readyState < HTMLMediaElement.HAVE_METADATA) return;
+    const duration = video.duration * 1000;
+    setDurationMs(Number.isFinite(duration) ? duration : 0);
+    setStatus("ready");
+    const { start } = intervalRef.current;
+    if (start > 0) seekTo(start);
+  }, [seekTo]);
+
+  // Buffered media can reach HAVE_METADATA before React observes the event.
+  useEffect(() => { syncMetadata(); }, [src, syncMetadata]);
+
   // Interval enforcement via rVFC (fallback: timeupdate), cancelled on change/unmount.
   useEffect(() => {
     const video = videoRef.current as (HTMLVideoElement & {
@@ -213,13 +226,8 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         playsInline
         aria-label="Source recording preview"
         src={src}
-        onLoadedMetadata={() => {
-          const video = videoRef.current;
-          const d = video ? video.duration * 1000 : 0;
-          setDurationMs(Number.isFinite(d) ? d : 0);
-          setStatus("ready");
-          if (interval.start > 0) seekTo(interval.start);
-        }}
+        onLoadedMetadata={syncMetadata}
+        onLoadedData={() => { if (status === "loading") syncMetadata(); }}
         onError={() => setStatus("unavailable")}
         onSeeked={(event) => {
           if (!event.currentTarget.seeking) {
