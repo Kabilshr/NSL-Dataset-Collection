@@ -33,6 +33,12 @@ Work through these points and report findings as `file:line` items. Fix or file 
 - [ ] Controls meet minimum target sizes; state is not conveyed by color alone; no time-limited interactions that punish slow users.
 - [ ] Do not claim full WCAG 2.2 AA compliance without an audit; list what was checked.
 
+## Component system
+- [ ] Reuses `components/ui` primitives instead of a near-identical local control.
+- [ ] No duplicate primitive implementations, dead component files or orphaned CSS.
+- [ ] Radix primitives are not mixed with an equivalent Base UI implementation for the same role.
+- [ ] Domain-only controls (timeline, playback, overlay) remain custom and are not replaced by generic widgets.
+
 ## Function
 - [ ] Data comes from the API; loading, empty and error states exist for every async view.
 - [ ] Recording continuity: the camera stream never remounts on state changes; presentation overlay is a sibling of the video element.

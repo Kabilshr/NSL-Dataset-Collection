@@ -32,6 +32,18 @@ This is a research recording station, not a commercial SaaS dashboard.
 - Session completion ends with a "Next volunteer" action that clears the previous participant's name, reference and temporary state while retaining configuration.
 - Review and exports remain administrator tools: proposed boundaries always require human approval; exports exclude material without the needed external permission and record exclusions.
 
+## Shared component system
+
+- Use the primitives in `apps/web/src/components/ui/` (`Button`, `Toggle`,
+  `Slider`, `Accordion`, `Sheet`, `Tooltip`) before creating a new control.
+  They follow the shadcn/ui API on Radix primitives, styled with the existing
+  CSS tokens; do not introduce a second styling system or duplicate a primitive.
+- Domain controls stay custom: timeline intervals and drag handles, the video
+  playback controller, MediaPipe overlay, annotation versioning, negative
+  reconciliation and Explorer data handling.
+- New UI must not reintroduce `.button`-style one-off markup where a shared
+  primitive exists. Check imports for orphaned or duplicated components.
+
 ## Reference skills
 
 Load `frontend-design` for visual direction and `web-design-guidelines` for review checklists when they add value beyond these rules; this skill wins on conflict.

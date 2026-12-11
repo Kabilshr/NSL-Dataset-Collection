@@ -43,6 +43,6 @@ Automated verification passing does not imply physical-device validation; that d
 | 9 Keyboard review | Pending | Mappings in contract; approve-advance after save. |
 | 10 Deferred processing | Passed | Explicit Process API/UI, snapshot jobs, states, validation. |
 | 11 Landmarks + export | Passed (core) | Landmark slicing, effective-label manifests, format options, validation. |
-| 12 Perf/accessibility | Partially verified | Desktop browser checks; viewport matrix pending. | One video element; virtualized list; bounded caches. |
+| 12 Perf/accessibility | Automated (six viewports) | 1024/1280/1440/1512/900/480 assertions: no overflow, controls visible, drawers, resize. Physical pending. | One video element; bounded caches. |
 | 13 Regression/E2E | Pending | Decoded-frame + SSIM + browser workflows. |
 | 14 Docs/integration | Passed | workflows, physical checklist, handoff. | Skills + README update at completion. |

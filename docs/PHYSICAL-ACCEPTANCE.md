@@ -23,6 +23,10 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
       camera and signer; verify the saved recording contains no overlay.
 - [ ] Review automatic UNKNOWN proposals, protected attempts and undo/redo on
       consented material before relying on them for research.
+- [ ] Drag both bulk-trim handles and confirm the numeric fields, retained
+      interval and persisted offsets on the collection laptop.
+- [ ] Resize the timeline and collapse both panels at 1024×768 and below; open
+      the Sheet drawers on the tablet/phone widths used in the field.
 
 ## Known limitations
 - Safari/mp4 capture unverified and disabled.

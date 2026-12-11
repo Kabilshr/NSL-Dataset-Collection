@@ -1,5 +1,25 @@
 # Project state
 
+## Review Editor UX + shared components (2026-12-11)
+- Bulk trim now uses a real dual-thumb Radix slider: beginning grows from the
+  left, ending from the right, one coordinate system, numeric fields synced,
+  pointer + keyboard (arrows/Page/Home/End), absolute proposal offsets.
+- Sign repetitions are grouped per effective sign with expected/available/missing
+  counts and original repetition numbers (never renumbered); negatives are a
+  separate group; group and individual selection both feed bulk trim.
+- Timeline height is pointer/keyboard resizable (140–420 px, persisted), side
+  panels collapse (hidden via visibility so grid tracks stay correct), and
+  ≤960 px switches to Sheet drawers with focus trapping.
+- Playback state follows real element events (`onEnded` handled); a deterministic
+  pause/resume bug was fixed by deriving direction from the persisted session
+  state instead of the lagging engine snapshot.
+- Shared primitives in `apps/web/src/components/ui` (Button, Toggle, Slider,
+  Accordion, Sheet, Tooltip) on Radix with existing tokens; legacy custom slider,
+  `<details>` groups and drawer styling removed. Bundle grew from 378→494 kB
+  (113→154 kB gzip); documented in `docs/COMPONENTS.md`.
+- Browser acceptance: 21/21 (15 preserved + 6 new) plus recovery 13/13, full
+  regression and typecheck. Researcher manual and physical checks still pending.
+
 ## Combined automated acceptance: PASSED (2026-12-11)
 
 - Integrated the implementation and independent QA histories on
