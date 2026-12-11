@@ -143,13 +143,13 @@ describe("quality checklist", () => {
     );
     expect(html).toContain("क्यामेरा जाँच");
     expect(html).toContain("अनुहार देखिएको छ");
-    expect(html).toContain("दुवै हात देखिएका छन्");
+    expect(html).toContain("हात देखिएका छन्");
     expect(html).toContain("प्रकाश पर्याप्त छ");
     expect(html).not.toContain("Quality: OK");
     expect(html).not.toContain("गुणस्तर: ठीक");
     // zero hands must not render a green check on that row
     const rows = html.split("quality-item").slice(1);
-    expect(rows.some((row) => row.includes("दुवै हात") && row.includes("quality-warn"))).toBe(true);
+    expect(rows.some((row) => row.includes("हात देखिएका") && row.includes("quality-warn"))).toBe(true);
   });
 
   it("marks every item unavailable when monitoring is unavailable", () => {

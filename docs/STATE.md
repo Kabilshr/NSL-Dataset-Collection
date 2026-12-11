@@ -1,5 +1,36 @@
 # Project state
 
+## Review navigation, split progress, proposal commit and camera gate (2026-12-11)
+
+- `#/review` without an id now opens a review queue instead of an empty editor;
+  direct `#/review/<id>` links are unchanged. The queue reuses session metadata,
+  paginates samples and shows participant, date, split progress, status and
+  Start/Continue. At ≤760px it becomes compact cards instead of wrapping every
+  table cell.
+- Header progress is split: `Hand` positive signs and `CircleMinus` negatives,
+  each reviewed/total with tooltip and accessible name. Denominator excludes
+  rejected/skipped; reviewed means reviewed/exported; automatic negatives affect
+  only the negative count. Filters never change these counts.
+- “Use proposal” now commits immediately through the serialized versioned PATCH:
+  identical bounds are a no-op, failure restores only bounds and surfaces the
+  error, and success keeps a typed note draft. The action suppresses the field
+  blur on mouse-down so a dirty note/start cannot save and disable it first;
+  independent review found that blocker and it is now covered by a one-PATCH
+  regression. Undo/redo, approval invalidation,
+  processing-outdated state and UNKNOWN reconciliation stay server-side.
+- Camera Start gates only hard prerequisites (attached stream, no reopen, writable
+  storage); a track `ended` disables it with a recovery message. Framing/tracking
+  advisories are debounced over 3s and never toggle the gate; one visible hand is
+  a pass, and face/upper-body warnings use state-dependent labels. Missing models
+  and missing tracking remain explicit.
+- Skills `impeccable` (Apache-2.0, `bc91dceb`) and `interface-design` (MIT,
+  `2f9be320`) installed project-locally with provenance; executable installers
+  and provider wrappers were not installed.
+- Verification: 171 web tests, 42 browser tests in each startup mode, 13 recovery
+  tests and production build. Evidence under
+  `dev-artifacts/design-audit/after-phase2/` with before captures in
+  `before-phase2/`. Physical camera acceptance remains pending.
+
 ## Review Editor sample sidebar refinement (2026-12-11)
 
 - Filter values keep their `Status:` / `Type:` prefixes; the earlier

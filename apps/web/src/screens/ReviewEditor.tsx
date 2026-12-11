@@ -9,7 +9,9 @@ import { ActivityTrack, type ActivityPoints } from "../components/ActivityTrack"
 import { NEGATIVE_CLASSES, NegativePanel } from "../components/NegativePanel";
 import { ProcessPanel } from "../components/ProcessPanel";
 import { SampleBrowser } from "../components/SampleBrowser";
-import { AnnotationDetails, SampleOverview } from "../components/SampleOverview";
+import { SampleOverview, AnnotationDetails } from "../components/SampleOverview";
+import { ReviewProgress } from "../components/ReviewProgress";
+import { reviewProgress } from "../lib/review-progress";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { Input, Textarea } from "../components/ui/input";
@@ -278,16 +280,27 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   // Commits are serialized: a second drag can begin before the first PATCH
   // resolves, and it must use the version produced by that first commit rather
   // than a stale closure value.
-  const persistDraft = useCallback((id: string, start: number, end: number) => {
-    const run = async () => {
+  const persistDraft = useCallback((id: string, start: number, end: number, note?: string) => {
+    const run = async (): Promise<{ ok: true; unchanged?: boolean } | { ok: false; message: string }> => {
       const target = samplesRef.current.find((s) => s.id === id);
       if (!target || target.sessionId !== sessionId) return { ok: false, message: "This annotation is no longer loaded." };
+      const noteChanged = note !== undefined && note !== (target.note ?? "");
+      // Committing identical bounds and note is a no-op: no revision, no flicker.
+      if (target.startMs === start && target.endMs === end && !noteChanged) {
+        if (requestedSample.current === id) {
+          setDraft((current) => ({ ...current, start: String(start), end: String(end) }));
+        }
+        return { ok: true, unchanged: true };
+      }
       setSaveState("saving");
       try {
-        const next = await api.updateSample(id, { expectedVersion: target.version, startMs: start, endMs: end } as never);
+        const patch: Record<string, unknown> = { expectedVersion: target.version, startMs: start, endMs: end };
+        if (noteChanged) patch.note = note;
+        const next = await api.updateSample(id, patch as never);
         mergeDetail(next);
         if (requestedSample.current === id) {
-          setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
+          // Keep an in-progress note draft; this action only changes bounds.
+          setDraft((current) => ({ ...current, start: String(next.startMs ?? ""), end: String(next.endMs ?? "") }));
         }
         setSaveState("saved");
         setError(null);
@@ -303,6 +316,31 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     commitQueue.current = next.then(() => undefined, () => undefined);
     return next;
   }, [api, mergeDetail, sessionId]);
+
+  const applyProposal = useCallback(async () => {
+    if (!active || active.autoStartMs == null || active.autoEndMs == null) return;
+    const start = active.autoStartMs;
+    const end = active.autoEndMs;
+    // The click may arrive while an input still holds focus. Commit any dirty
+    // note with the proposal in one revision instead of letting blur save the
+    // manual bounds first and swallow the action.
+    const note = draft.note;
+    setDraft((current) => ({ ...current, start: String(start), end: String(end) }));
+    const result = await persistDraft(active.id, start, end, note);
+    if (!result.ok) {
+      // The displayed draft must not imply a saved state that failed.
+      const saved = samplesRef.current.find((sample) => sample.id === active.id);
+      if (saved && requestedSample.current === saved.id) {
+        // Restore only the bounds this action changed; keep a typed note.
+        setDraft((current) => ({
+          ...current,
+          start: String(saved.startMs ?? ""),
+          end: String(saved.endMs ?? ""),
+        }));
+      }
+      notify(result.message, "error");
+    }
+  }, [active, draft.note, notify, persistDraft]);
 
   const undo = useCallback(async () => {
     try {
@@ -423,11 +461,8 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     if (id !== requestedSample.current || !add) void selectSample(id, !add);
   }, [selectSample]);
 
-  const progress = useMemo(() => {
-    const total = samples.filter((s) => s.labelOrdinal > 0 && s.state !== "invalid" && s.state !== "skipped").length;
-    const reviewed = samples.filter((s) => s.state === "reviewed").length;
-    return { total, reviewed };
-  }, [samples]);
+  // Progress comes from every sample in the session, never the active filter.
+  const progress = useMemo(() => reviewProgress(samples), [samples]);
 
   const signOptions = useMemo(() => {
     const map = new Map<string, string>();
@@ -626,7 +661,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         <div className="row" style={{ gap: 8 }}>
           <Button size="sm" onClick={onBack}>← Recordings</Button>
           <strong>{detail?.participantCode ?? sessionId.slice(0, 10)}</strong>
-          <span className="hint">{progress.reviewed}/{progress.total} reviewed</span>
+          <ReviewProgress progress={progress} />
         </div>
         <div className="row" style={{ gap: 8 }}>
           <Tooltip>
@@ -812,7 +847,11 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           <Button size="sm" onClick={() => setShowNegative(true)}>+ Negative</Button>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          <Button size="sm" onClick={() => setDraft((d) => ({ ...d, start: String(active?.autoStartMs ?? ""), end: String(active?.autoEndMs ?? "") }))} disabled={!hasProposal}>
+          <Button size="sm"
+            // Keep focus in the dirty field: a blur-save must not disable this
+            // explicit action before its click is delivered.
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => void applyProposal()} disabled={!hasProposal}>
             Use proposal
           </Button>
           <Button onClick={() => void reject()} disabled={!active || saveState === "saving"}>Reject</Button>

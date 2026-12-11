@@ -37,6 +37,20 @@ processing worker by default; no fixed trimming.
   consent, no retention purge, ungated source/clip streams and a narrow
   name-leak scan need a separate implementation decision.
 
+## Review navigation, progress and camera gating (2026-12-11)
+
+- `#/review` without an id is a session queue, not an empty editor; direct deep
+  links stay unchanged and a stale `reviewSessionId` cannot reopen an old
+  session. Progress is split into positive signs and negative samples from all
+  samples; rejected/skipped rows leave both denominators and automatic negatives
+  never touch positive coverage.
+- Start in the camera check gates only hard prerequisites (stream, reopen,
+  writable storage). Framing/tracking remain advisory and are debounced over 3 s
+  so detector noise cannot flicker the button; one-handed signs are valid.
+- “Use proposal” commits through the serialized versioned PATCH immediately,
+  no-ops on identical bounds, participates in undo/redo and keeps a typed note
+  draft on success/failure.
+
 ## Review Editor sample sidebar (2026-12-11)
 
 - Keep native selects and put the category in the option text. Replace the

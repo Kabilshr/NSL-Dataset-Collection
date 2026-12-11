@@ -44,6 +44,24 @@ unchanged. Expected counts come from each **original** sign's session snapshot, 
 correcting a label to another sign keeps `from <original sign>` provenance instead
 of inheriting the target label's plan.
 
+## Review landing, progress and camera readiness
+
+- `#/review` opens a session queue (`ReviewQueue`) inside the normal admin shell:
+  participant code, session date, separate positive/negative progress, review
+  status and Start/Continue. It reuses `Recordings`-level session metadata and
+  paginates `listSamples`, adding no backend endpoint. `#/review/<id>` still
+  opens the editor directly.
+- Header progress uses `ReviewProgress`: `Hand` = positive signs,
+  `CircleMinus` = negative samples, each `reviewed/total` with a full tooltip and
+  accessible name. Denominators come from all session samples, exclude
+  `invalid`/`skipped`, and count `reviewed`/`exported` as reviewed. Automatic
+  UNKNOWN rows only affect the negative denominator.
+- Camera check gates Start on hard prerequisites only (camera stream present, no
+  device reopen, storage not blocked). Framing/tracking advisories are stabilized
+  over 3 s and never toggle an already-usable Start; one visible hand is enough,
+  and state-dependent labels report missing face/upper body. Storage and
+  unavailable-model states stay truthful.
+
 ## Review Editor sidebars
 
 - The sample browser uses the shared native `Select` and `Input` controls.

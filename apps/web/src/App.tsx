@@ -12,6 +12,7 @@ const ExportsScreen = lazy(() => import("./screens/ExportsScreen").then((m) => (
 const ExplorerScreen = lazy(() => import("./screens/ExplorerScreen").then((m) => ({ default: m.ExplorerScreen })));
 const RecordingsScreen = lazy(() => import("./screens/RecordingsScreen").then((m) => ({ default: m.RecordingsScreen })));
 const ReviewEditor = lazy(() => import("./screens/ReviewEditor").then((m) => ({ default: m.ReviewEditor })));
+const ReviewQueue = lazy(() => import("./screens/ReviewQueue").then((m) => ({ default: m.ReviewQueue })));
 const SettingsScreen = lazy(() => import("./screens/SettingsScreen").then((m) => ({ default: m.SettingsScreen })));
 const VocabularyScreen = lazy(() => import("./screens/VocabularyScreen").then((m) => ({ default: m.VocabularyScreen })));
 
@@ -29,13 +30,25 @@ const NAV: Array<{ id: View; label: string }> = [
   { id: "settings", label: "Settings" },
 ];
 
-function currentHash(): { volunteerSessionId: string | null; view: View } {
+interface HashRoute {
+  volunteerSessionId: string | null;
+  view: View;
+  reviewSessionId: string | null;
+}
+
+function currentHash(): HashRoute {
   const raw = window.location.hash.replace(/^#\/?/, "");
   const [hash = ""] = raw.split("?");
   const [part, id] = hash.split("/");
-  if (part === "volunteer" && id) return { volunteerSessionId: id, view: "collect" };
+  if (part === "volunteer" && id) {
+    return { volunteerSessionId: id, view: "collect", reviewSessionId: null };
+  }
   const known = NAV.find((item) => item.id === part);
-  return { volunteerSessionId: null, view: known?.id ?? "collect" };
+  return {
+    volunteerSessionId: null,
+    view: known?.id ?? "collect",
+    reviewSessionId: part === "review" && id ? id : null,
+  };
 }
 
 function openVolunteer(sessionId: string): void {
@@ -51,11 +64,11 @@ export function Shell() {
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  const reviewMatch = window.location.hash.match(/^#\/review\/(.+)$/);
+  const reviewMatch = route.reviewSessionId;
   if (reviewMatch) {
     return (
       <Suspense fallback={<RouteFallback />}>
-        <ReviewEditor key={reviewMatch[1]} sessionId={reviewMatch[1] ?? ""} onBack={() => { window.location.hash = "#/recordings"; setRoute(currentHash()); }} />
+        <ReviewEditor key={reviewMatch} sessionId={reviewMatch} onBack={() => { window.location.hash = "#/recordings"; setRoute(currentHash()); }} />
       </Suspense>
     );
   }
@@ -75,7 +88,7 @@ export function Shell() {
 }
 
 function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (sessionId: string) => void }) {
-  const { setView, health, healthError, loading, loadError, toasts, dismissToast, refreshHealth, refreshCollect, reviewSessionId } = useApp();
+  const { setView, health, healthError, loading, loadError, toasts, dismissToast, refreshHealth, refreshCollect } = useApp();
 
   const storageProblem =
     health && health.ok === false
@@ -145,7 +158,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
           {view === "collect" ? <CollectScreen onOpenVolunteer={onOpenVolunteer} /> : null}
           {view === "vocabulary" ? <VocabularyScreen /> : null}
           {view === "recordings" ? <RecordingsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
-          {view === "review" ? <ReviewEditor key={reviewSessionId} sessionId={reviewSessionId || ""} onBack={() => { setView("recordings"); window.location.hash = "#/recordings"; }} /> : null}
+          {view === "review" ? <ReviewQueue /> : null}
           {view === "explorer" ? <ExplorerScreen /> : null}
           {view === "exports" ? <ExportsScreen /> : null}
           {view === "settings" ? <SettingsScreen /> : null}

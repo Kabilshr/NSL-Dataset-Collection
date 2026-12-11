@@ -14,7 +14,7 @@ import { Select } from "../components/ui/select";
  * session id arrives through the URL hash from the administrator dashboard.
  */
 export function VolunteerApp({ sessionId, onExit }: { sessionId: string; onExit: () => void }) {
-  const { settings } = useApp();
+  const { settings, health } = useApp();
   const [summarySession, setSummarySession] = useState<SessionDetail | null>(null);
   const controller = useVolunteerSession(sessionId, () => {
     void api
@@ -90,6 +90,7 @@ export function VolunteerApp({ sessionId, onExit }: { sessionId: string; onExit:
     return (
       <CameraPrep
         settings={settings}
+        health={health}
         onCancel={onExit}
         onReady={(stream) => {
           void controller

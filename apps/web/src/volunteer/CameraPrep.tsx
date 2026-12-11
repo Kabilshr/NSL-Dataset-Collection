@@ -1,17 +1,21 @@
 import { useEffect, useRef, useState } from "react";
-import type { Settings } from "@nsl/contracts";
+import type { Health, Settings } from "@nsl/contracts";
 import { cameraErrorMessage, listVideoDevices, openCamera, stopStream, type VideoDevice } from "../recording/browser";
 import { LandmarkCanvas, LandmarkStatus, LandmarkToggle, useLandmarkGuide } from "./LandmarkControl";
 import { QualityChecklist, useLightingCheck, useQualityMonitor } from "./QualityPanel";
+import { INITIAL_START_GATE_MEMORY, evaluateStartGate, storageReadiness } from "./quality-gate";
 import { Button } from "../components/ui/button";
 import { Select } from "../components/ui/select";
 
 export function CameraPrep({
   settings,
+  health,
   onCancel,
   onReady,
 }: {
   settings: Settings;
+  /** Backend health; storage readiness is a hard prerequisite for Start. */
+  health?: Health | null;
   onCancel: () => void;
   onReady: (stream: MediaStream) => void;
 }) {
@@ -23,6 +27,7 @@ export function CameraPrep({
   const [error, setError] = useState<string | null>(null);
   const [opening, setOpening] = useState(false);
   const [camerasChecked, setCamerasChecked] = useState(false);
+  const [attached, setAttached] = useState(false);
   const [landmarksOn, setLandmarksOn] = useState(false);
 
   async function attach(device?: string) {
@@ -33,6 +38,16 @@ export function CameraPrep({
       if (streamRef.current) stopStream(streamRef.current);
       transferredRef.current = false;
       streamRef.current = stream;
+      setAttached(true);
+      // A physically disconnected camera must drop the hard readiness gate.
+      stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+        if (streamRef.current !== stream) return;
+        stopStream(stream);
+        streamRef.current = null;
+        if (videoRef.current) videoRef.current.srcObject = null;
+        setAttached(false);
+        setError("Camera disconnected. Reconnect it and try again.");
+      }, { once: true });
       if (videoRef.current) {
         videoRef.current.srcObject = stream;
         await videoRef.current.play().catch(() => undefined);
@@ -42,6 +57,7 @@ export function CameraPrep({
       setCamerasChecked(true);
     } catch (err) {
       setError(cameraErrorMessage(err));
+      setAttached(false);
       setCamerasChecked(true);
     } finally {
       setOpening(false);
@@ -64,6 +80,23 @@ export function CameraPrep({
   const lighting = useLightingCheck(videoRef, Boolean(stream));
   const landmark = useLandmarkGuide(videoRef, landmarksOn && Boolean(stream));
 
+  // Fold detector snapshots into a stable gate. Advisory warnings arrive every
+  // ~2 s; brief framing/tracking loss must not make Start flicker. Only a
+  // missing stream, an in-flight reopen or blocked storage disables it.
+  const gateMemory = useRef(INITIAL_START_GATE_MEMORY);
+  const storage = storageReadiness(health);
+  const gate = evaluateStartGate(gateMemory.current, {
+    hasStream: attached && Boolean(stream),
+    opening,
+    storage,
+    qualityStatus: quality.status,
+    warning: quality.warning,
+    lastSampleAtMs: quality.metrics.lastSampleAtMs,
+  });
+  useEffect(() => {
+    gateMemory.current = gate.memory;
+  }, [gate.memory]);
+
   return (
     <div className="volunteer">
       <div className="volunteer-stage">
@@ -80,7 +113,13 @@ export function CameraPrep({
       </div>
       <div className="volunteer-side">
         <div id="camera-quality-checklist">
-          <QualityChecklist snapshot={quality} videoRef={videoRef} lighting={lighting} />
+          <QualityChecklist
+            snapshot={quality}
+            videoRef={videoRef}
+            lighting={lighting}
+            advisory={gate.advisory}
+            storage={storage}
+          />
         </div>
         <LandmarkStatus status={landmark.status} reason={landmark.reason} enabled={landmarksOn} />
       </div>
@@ -111,7 +150,7 @@ export function CameraPrep({
             transferredRef.current = true; // ownership moves to the recording engine
             onReady(streamRef.current);
           }}
-          disabled={!streamRef.current || opening || quality.warning === "framing"}
+          disabled={!gate.startEnabled}
           aria-describedby="camera-quality-checklist"
         >
           सुरु / Start

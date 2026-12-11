@@ -196,6 +196,54 @@ test("landmark toggle on the fake camera does not replace the stream or advance 
   expect((await source.arrayBuffer()).byteLength).toBe(16);
 });
 
+test("camera check keeps Start stable while advisory framing samples fluctuate", async ({ page }) => {
+  await visit(page, "collect");
+  await page.getByPlaceholder("Full name (local only)").fill("Synthetic readiness volunteer");
+  const saved = page.waitForResponse((response) =>
+    response.url().endsWith("/collection/start") && response.request().method() === "POST");
+  await button(page, "Start session").click();
+  const response = await saved;
+  const { session } = await response.json();
+  // Intro -> camera check; the intro Start does not begin recording yet.
+  await button(page, /Start/).click();
+  await expect(page.getByLabel("Camera check")).toBeVisible();
+  await expect.poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.videoWidth)).toBeGreaterThan(0);
+  const start = page.getByRole("button", { name: /^सुरु \/ Start$/ });
+  const states: boolean[] = [];
+  for (let second = 0; second < 7; second++) {
+    states.push(await start.isDisabled());
+    expect(await page.locator("video").evaluate((video: HTMLVideoElement) => video.srcObject !== null)).toBe(true);
+    await page.waitForTimeout(1000);
+  }
+  // Advisory framing/tracking warnings may appear, but they never toggle the
+  // hard readiness gate once a camera stream and storage are available.
+  expect(states.every((disabled) => disabled === false)).toBe(true);
+  await start.click();
+  await expect(button(page, /Next Space/)).toBeVisible();
+  expect((await server.api(`/sessions/${session.id}`)).state).toBe("recording");
+});
+
+test("a camera track that ends disables Start and explains recovery", async ({ page }) => {
+  await visit(page, "collect");
+  await page.getByPlaceholder("Full name (local only)").fill("Synthetic disconnect volunteer");
+  const saved = page.waitForResponse((response) =>
+    response.url().endsWith("/collection/start") && response.request().method() === "POST");
+  await button(page, "Start session").click();
+  await saved;
+  await button(page, /Start/).click();
+  await expect(page.getByLabel("Camera check")).toBeVisible();
+  await expect.poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.videoWidth)).toBeGreaterThan(0);
+  const start = page.getByRole("button", { name: /^सुरु \/ Start$/ });
+  await expect(start).toBeEnabled();
+  await page.evaluate(() => {
+    const stream = (document.querySelector("video") as HTMLVideoElement | null)?.srcObject as MediaStream | null;
+    stream?.getVideoTracks().forEach((track) => track.dispatchEvent(new Event("ended")));
+  });
+  await expect(page.getByText("Camera disconnected. Reconnect it and try again.")).toBeVisible();
+  await expect(start).toBeDisabled();
+  await expect(page.getByLabel("Camera check")).toBeVisible();
+});
+
 test("fake camera keyboard controls persist events and a readable source", async ({ page }) => {
   const id = await openFakeCamera(page);
   await button(page, /Start/).click();
@@ -325,6 +373,167 @@ test("editor autosave, persisted history, reset, label correction, approval and 
   await expect(button(page, "Reject")).toBeEnabled();
   await page.locator("body").press("r");
   await expect.poll(async () => (await server.api(`/samples/${samples[2].id}`)).state).toBe("invalid");
+});
+
+test("Review navigation opens a session queue with split progress and keeps deep links", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await visit(page, "recordings");
+  await button(page, "Review").click();
+  await expect(page.getByRole("heading", { name: "Review", exact: true })).toBeVisible();
+  const table = page.getByRole("table", { name: "Sessions ready for review" });
+  await expect(table.getByRole("row")).toHaveCount(2);
+  await expect(table.getByRole("columnheader", { name: "Positive signs" })).toBeVisible();
+  await expect(table.getByRole("columnheader", { name: "Negative samples" })).toBeVisible();
+  await expect(table.getByRole("group", { name: /Positive signs reviewed 0 of 4/ })).toBeVisible();
+  await expect(table.getByRole("group", { name: /Negative samples reviewed 0 of/ })).toBeVisible();
+  await table.getByRole("button", { name: /review for NSL/ }).click();
+  await expect(page.locator("video")).toBeVisible();
+  expect(new URL(page.url()).hash).toBe(`#/review/${id}`);
+  await page.reload();
+  await expect(page.getByRole("button", { name: "← Recordings" })).toBeVisible();
+  await expect(page.locator("video")).toBeVisible();
+});
+
+test("review progress separates positive signs from negative samples and ignores filters", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const positive = page.getByRole("group", { name: /Positive signs reviewed 0 of 4/ });
+  const negative = page.getByRole("group", { name: /Negative samples reviewed 0 of/ });
+  await expect(positive).toBeVisible();
+  await expect(negative).toBeVisible();
+  const negativeBefore = await negative.getAttribute("aria-label");
+
+  // A positive review updates only the positive indicator.
+  await button(page, "Approve & next").click();
+  await expect(page.getByRole("group", { name: /Positive signs reviewed 1 of 4/ })).toBeVisible();
+  await expect(page.getByRole("group", { name: negativeBefore! })).toBeVisible();
+
+  // Filtering does not change either denominator.
+  await page.getByLabel("Filter by status").selectOption("invalid");
+  await expect(page.getByRole("group", { name: /Positive signs reviewed 1 of 4/ })).toBeVisible();
+  await expect(page.getByRole("group", { name: negativeBefore! })).toBeVisible();
+
+  // A negative approval updates only the negative indicator.
+  await page.getByLabel("Filter by sample type").selectOption("negative");
+  await page.getByLabel("Filter by status").selectOption("proposed");
+  await expect(list(page).first()).toBeVisible();
+  await list(page).first().click();
+  await button(page, "Approve & next").click();
+  const positiveAfter = await page.getByRole("group", { name: /Positive signs reviewed/ }).getAttribute("aria-label");
+  expect(positiveAfter).toContain("reviewed 1 of 4");
+  await expect(page.getByRole("group", { name: /Negative samples reviewed 1 of/ })).toBeVisible();
+});
+
+test("Use proposal persists immediately, is a no-op when unchanged, and invalidates a prior approval", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.endMs - b.endMs);
+  const target = samples[1];
+  const read = () => server.api(`/samples/${target.id}`);
+  await list(page).nth(1).click();
+  await button(page, "Trim").click();
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  await start.fill(String(target.startMs + 600));
+  await start.press("Tab");
+  await expect.poll(async () => (await read()).startMs).toBe(target.startMs + 600);
+  const moved = await read();
+
+  // Explicit action: no unrelated blur is needed before the bounds persist.
+  const saved = page.waitForResponse((response) =>
+    response.url().endsWith(`/samples/${target.id}`) && response.request().method() === "PATCH");
+  await button(page, "Use proposal").click();
+  expect((await saved).ok()).toBe(true);
+  await expect.poll(read).toMatchObject({ startMs: target.autoStartMs, endMs: target.autoEndMs });
+  const applied = await read();
+  expect(applied.version).toBe(moved.version + 1);
+  expect(applied.startMs).toBe(target.autoStartMs);
+
+  // Reapplying identical bounds must not create another revision.
+  await button(page, "Use proposal").click();
+  await expect.poll(read).toMatchObject({ startMs: target.autoStartMs, endMs: target.autoEndMs });
+  expect((await read()).version).toBe(applied.version);
+
+  // The commit participates in the existing undo/redo history.
+  await button(page, "Undo").click();
+  await expect.poll(read).toMatchObject({ startMs: moved.startMs, endMs: moved.endMs });
+  await button(page, "Redo").click();
+  await expect.poll(read).toMatchObject({ startMs: target.autoStartMs, endMs: target.autoEndMs });
+
+  // A reviewed sample returns to proposed when its bounds change.
+  const current = await read();
+  await server.api(`/samples/${target.id}`, json("PATCH", {
+    expectedVersion: current.version, startMs: target.autoStartMs + 300,
+  }));
+  const edited = await server.api(`/samples/${target.id}`);
+  await server.api(`/samples/${target.id}`, json("PATCH", { expectedVersion: edited.version, state: "reviewed" }));
+  await page.reload();
+  await page.getByLabel("Filter by status").selectOption("reviewed");
+  await page.locator(".editor-sample-row").filter({ hasText: "Rep 2" }).locator("button.editor-item").first().click();
+  await button(page, "Use proposal").click();
+  await expect.poll(read).toMatchObject({
+    startMs: target.autoStartMs, endMs: target.autoEndMs, state: "proposed",
+  });
+});
+
+test("Use proposal from a focused dirty field applies the proposal in one revision", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const samples = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.endMs - b.endMs);
+  const target = samples[1];
+  const read = () => server.api(`/samples/${target.id}`);
+  await list(page).nth(1).click();
+  await button(page, "Trim").click();
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  await start.fill(String(target.startMs + 600));
+  const bodies: any[] = [];
+  const record = (request: any) => {
+    if (request.method() === "PATCH" && request.url().endsWith(`/samples/${target.id}`)) {
+      bodies.push(JSON.parse(request.postData() ?? "{}"));
+    }
+  };
+  page.on("request", record);
+  try {
+    // No Tab/blur: the click itself must commit the proposal, not the dirty field.
+    await button(page, "Use proposal").click();
+    await expect.poll(async () => (await read()).startMs).toBe(target.autoStartMs);
+  } finally {
+    page.off("request", record);
+  }
+  await expect.poll(read).toMatchObject({
+    startMs: target.autoStartMs,
+    endMs: target.autoEndMs,
+  });
+  expect(bodies).toHaveLength(1);
+  expect(bodies[0]).toMatchObject({ startMs: target.autoStartMs, endMs: target.autoEndMs });
+  expect(bodies[0].startMs).not.toBe(target.startMs + 600);
+  expect(bodies[0].note).toBeUndefined();
+  await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(target.autoStartMs));
+
+  // A dirty note is committed with the same explicit action, not by a blur.
+  const noteBodies: any[] = [];
+  const recordNote = (request: any) => {
+    if (request.method() === "PATCH" && request.url().endsWith(`/samples/${target.id}`)) {
+      noteBodies.push(JSON.parse(request.postData() ?? "{}"));
+    }
+  };
+  page.on("request", recordNote);
+  try {
+    await page.locator(".editor-inspector textarea").fill("Synthetic note with proposal");
+    await button(page, "Use proposal").click();
+    await expect.poll(async () => (await read()).note).toBe("Synthetic note with proposal");
+  } finally {
+    page.off("request", recordNote);
+  }
+  expect(noteBodies).toHaveLength(1);
+  expect(noteBodies[0]).toMatchObject({
+    note: "Synthetic note with proposal",
+    startMs: target.autoStartMs,
+    endMs: target.autoEndMs,
+  });
 });
 
 for (const [name, selector, delta] of [

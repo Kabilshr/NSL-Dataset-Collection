@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import type { QualityWarning, StorageReadiness } from "./quality-gate";
 
 /**
  * Interop layer for the quality monitor. The monitor itself is a pure module
@@ -143,22 +144,28 @@ export function QualityChecklist({
   snapshot,
   videoRef,
   lighting,
+  advisory,
+  storage,
 }: {
   snapshot: QualitySnapshot;
   videoRef: React.RefObject<HTMLVideoElement | null>;
   lighting: "pending" | "ok" | "low" | "unavailable";
+  /** Stabilised advisory from the start gate; defaults to the live warning. */
+  advisory?: QualityWarning;
+  /** Omitted when the backend health is not known to this screen. */
+  storage?: StorageReadiness;
 }) {
   const face: ItemState =
     snapshot.status === "running" ? (snapshot.metrics.faceVisible === true ? "pass" : snapshot.metrics.faceVisible === false ? "warn" : "pending") : "off";
+  // One visible hand is a pass: one-handed signs are valid. Zero is a warning,
+  // never a Start blocker.
   const hands: ItemState =
     snapshot.status === "running"
-      ? snapshot.metrics.handsVisible === 2
+      ? snapshot.metrics.handsVisible !== null && snapshot.metrics.handsVisible >= 1
         ? "pass"
-        : snapshot.metrics.handsVisible === 1
+        : snapshot.metrics.handsVisible === 0
           ? "warn"
-          : snapshot.metrics.handsVisible === 0
-            ? "warn"
-            : "pending"
+          : "pending"
       : "off";
   const upper: ItemState =
     snapshot.status === "running"
@@ -169,10 +176,13 @@ export function QualityChecklist({
           : "pending"
       : "off";
   const camera: ItemState = snapshot.status === "running" && (videoRef.current?.videoWidth ?? 0) > 0 ? "pass" : snapshot.status === "unavailable" ? "off" : "pending";
+  const storageState: ItemState =
+    storage === undefined ? "off" : storage === "ready" ? "pass" : storage === "blocked" ? "warn" : "pending";
+  const liveAdvisory = advisory ?? snapshot.warning;
 
   const handsHint: Record<number, string> = {
     0: "दुवै हात फ्रेमभित्र देखाउनुहोस् / Show both hands in the frame",
-    1: "एउटा हात मात्र देखियो — दोस्रो हात पनि देखाउनुहोस् / Only one hand — show the other too",
+    1: "एक हात भएको संकेत पनि ठीक छ / One-handed signs are fine",
   };
 
   return (
@@ -185,20 +195,46 @@ export function QualityChecklist({
         </p>
       ) : null}
       <Item state={camera} ne="क्यामेरा तयार छ" en="Camera ready" />
-      <Item state={face} ne="अनुहार देखिएको छ" en="Face visible" />
-      <Item state={hands} ne="दुवै हात देखिएका छन्" en="Both hands visible" />
-      <Item state={upper} ne="माथिल्लो शरीर देखिएको छ" en="Upper body visible" />
+      <Item
+        state={face}
+        ne={face === "warn" ? "अनुहार देखिएको छैन" : "अनुहार देखिएको छ"}
+        en={face === "warn" ? "Face not visible" : "Face visible"}
+      />
+      <Item state={hands} ne="हात देखिएका छन्" en="Hands visible" />
+      <Item
+        state={upper}
+        ne={upper === "warn" ? "माथिल्लो शरीर देखिएको छैन" : "माथिल्लो शरीर देखिएको छ"}
+        en={upper === "warn" ? "Upper body not visible" : "Upper body visible"}
+      />
       <Item
         state={lighting === "ok" ? "pass" : lighting === "low" ? "warn" : lighting === "pending" ? "pending" : "off"}
         ne="प्रकाश पर्याप्त छ"
         en="Lighting adequate"
       />
-      {hands === "warn" && snapshot.metrics.handsVisible !== null ? (
+      {storage !== undefined ? (
+        <Item
+          state={storageState}
+          ne={
+            storage === "blocked"
+              ? "भण्डारणमा लेख्न सकिँदैन"
+              : storage === "ready"
+                ? "भण्डारण तयार छ"
+                : "भण्डारण जाँच हुँदैछ"
+          }
+          en={storage === "blocked" ? "Storage not writable" : storage === "ready" ? "Storage writable" : "Checking storage"}
+        />
+      ) : null}
+      {hands !== "off" && snapshot.metrics.handsVisible !== null && snapshot.metrics.handsVisible < 2 ? (
         <p className="quality-hint" lang="en">
           {handsHint[snapshot.metrics.handsVisible]}
         </p>
       ) : null}
-      {snapshot.warning === "tracking" ? (
+      {storage === "blocked" ? (
+        <p className="quality-hint" lang="ne">
+          भण्डारणमा लेख्न सकिँदैन — व्यवस्थापकलाई भन्नुहोस् / Storage is not writable — ask the administrator
+        </p>
+      ) : null}
+      {liveAdvisory === "tracking" ? (
         <p className="quality-hint" lang="ne">
           क्यामेराले तपाईंलाई भेट्न छाड्यो — ढाँचामा फर्कनुहोस् / Camera lost track of you — return to the frame
         </p>

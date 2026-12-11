@@ -25,6 +25,24 @@ approves a sample.
 Writes are optimistic: the client sends `expectedVersion`. A stale review receives
 `409 version_conflict` and must reload; nothing is silently overwritten.
 
+## Progress
+
+Progress is reported separately for positive signs and negative samples. It is
+always computed from the session's samples, never from the current filter.
+
+- **Positive denominator:** samples with `labelOrdinal > 0` in any state except
+  `invalid` and `skipped`. Rejected/excluded repetitions remain visible in the
+  sign coverage statistics but are not review work.
+- **Negative denominator:** samples with `labelOrdinal = 0`, same exclusions.
+  Automatically proposed UNKNOWN coverage counts only here; it never changes
+  positive sign coverage.
+- **Reviewed:** `reviewed` or `exported`.
+- Missing repetitions (expected but never captured) are a coverage fact, not a
+  progress denominator; they are reported per sign plan.
+
+The Review landing (`#/review`) shows both counts per session; direct
+`#/review/<sessionId>` links keep the editor's compact per-session indicators.
+
 ## Negative candidates
 
 When features exist, the proposal pass also emits reviewable negatives:
