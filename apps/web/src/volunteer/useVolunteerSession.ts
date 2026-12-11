@@ -253,17 +253,28 @@ export function useVolunteerSession(sessionId: string, onSummary: () => void): V
     setRestCue(true);
   }, [labels, position.labelIndex, position.repetitionIndex]);
 
+  const detailRef = useRef<SessionDetail | null>(null);
+  detailRef.current = detail;
+
+  // The persisted session state is authoritative for the pause/resume
+  // direction: the engine's in-memory state can lag a command that just
+  // completed, which previously made a second toggle issue the same request
+  // again and leave the UI stuck. Engine errors are still surfaced.
   const togglePause = useCallback(async () => {
     const engine = engineRef.current;
     if (!engine) return;
-    const state = engine.snapshot().state;
+    const engineState = engine.snapshot().state;
+    const serverState = detailRef.current?.state;
+    const paused = serverState === "paused" || (serverState === undefined && engineState === "paused");
     try {
-      if (state === "paused") {
+      if (paused) {
         await api.resumeSession(sessionId);
         engine.resume();
-      } else if (state === "recording" || state === "backpressured") {
+        setDetail((current) => (current ? { ...current, state: "recording" } : current));
+      } else if (serverState === "recording" || engineState === "recording" || engineState === "backpressured") {
         await api.pauseSession(sessionId);
         engine.pause();
+        setDetail((current) => (current ? { ...current, state: "paused" } : current));
       }
     } catch (err) {
       setError(errorMessage(err));

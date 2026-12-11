@@ -3,6 +3,8 @@ import type { Sample } from "@nsl/contracts";
 
 export interface TimelineProps {
   sessionId: string;
+  /** Rendered height in CSS pixels; the editor resizer owns the value. */
+  heightPx?: number;
   durationMs: number;
   samples: Sample[];
   selectedIds: string[];
@@ -33,7 +35,7 @@ function fmt(ms: number): string {
 }
 
 export function Timeline(props: TimelineProps) {
-  const { sessionId, durationMs, samples, selectedIds, activeId, playheadMs, zoom, onZoomChange, onSeek, onSelect, onDraftChange, onCommit, thumbCount, onThumbCountChange, onThumbs } = props;
+  const { sessionId, heightPx = 190, durationMs, samples, selectedIds, activeId, playheadMs, zoom, onZoomChange, onSeek, onSelect, onDraftChange, onCommit, thumbCount, onThumbCountChange, onThumbs } = props;
   const laneRef = useRef<HTMLDivElement | null>(null);
   const [tiles, setTiles] = useState<Array<{ tMs: number; url: string }>>([]);
   const [thumbsReady, setThumbsReady] = useState(false);
@@ -154,7 +156,7 @@ export function Timeline(props: TimelineProps) {
   }, [zoom]);
 
   return (
-    <div className="timeline">
+    <div className="timeline" style={{ flexBasis: heightPx }}>
       <div className="timeline-toolbar row space-between">
         <div className="row" style={{ gap: 4 }}>
           <button type="button" className="button small" onClick={() => onZoomChange({ start: 0, end: durationMs })}>Fit</button>

@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import type { SampleDetail } from "@nsl/contracts";
 import type { ApiClient } from "../api/client";
 import { errorMessage } from "../api/client";
+import { Button } from "./ui/button";
 
 export const NEGATIVE_CLASSES = ["idle", "transition", "button_reach", "unrelated_movement", "no_signer", "other", "unknown"] as const;
 
@@ -66,11 +67,11 @@ export function NegativePanel({ api, sessionId, playheadMs, onCreated, onCoverag
     <section className="bulk-panel" aria-label="Negative annotation">
       <div className="row space-between">
         <strong>Negative annotation</strong>
-        <button type="button" className="button small" onClick={onClose}>Close</button>
+        <Button size="sm" onClick={onClose}>Close</Button>
       </div>
       <div className="row wrap" style={{ gap: 6 }}>
-        <button type="button" className="button small" onClick={() => setStart(Math.round(playheadMs))}>Mark in at playhead ({Math.round(playheadMs)} ms)</button>
-        <button type="button" className="button small" onClick={() => setEnd(Math.round(playheadMs))}>Mark out</button>
+        <Button size="sm" onClick={() => setStart(Math.round(playheadMs))}>Mark in at playhead ({Math.round(playheadMs)} ms)</Button>
+        <Button size="sm" onClick={() => setEnd(Math.round(playheadMs))}>Mark out</Button>
         <span className="hint mono">{start ?? "—"} → {end ?? "—"} ({start != null && end != null && end > start ? end - start : 0} ms)</span>
       </div>
       <div className="row wrap" style={{ gap: 6 }}>
@@ -78,14 +79,14 @@ export function NegativePanel({ api, sessionId, playheadMs, onCreated, onCoverag
           {NEGATIVE_CLASSES.map((c) => <option key={c} value={c}>{c}</option>)}
         </select>
         <input type="text" placeholder="Note (optional)" value={note} onChange={(e) => setNote(e.target.value)} style={{ minWidth: 180 }} />
-        <button type="button" className="button primary" disabled={busy || start == null || end == null || end <= start} onClick={() => void create()}>
+        <Button variant="primary" disabled={busy || start == null || end == null || end <= start} onClick={() => void create()}>
           Create negative (proposed)
-        </button>
+        </Button>
       </div>
       <div className="row wrap">
-        <button type="button" className="button small" disabled={busy} onClick={() => void generateCoverage()}>
+        <Button size="sm" disabled={busy} onClick={() => void generateCoverage()}>
           Propose UNKNOWN from unassigned footage
-        </button>
+        </Button>
         {coverageMessage && <span role="status">{coverageMessage}</span>}
       </div>
       {error ? <p role="alert" style={{ color: "var(--bad)", fontSize: 12 }}>{error}</p> : null}
@@ -95,9 +96,9 @@ export function NegativePanel({ api, sessionId, playheadMs, onCreated, onCoverag
           {suggestions.map((s) => (
             <li key={`${s.startMs}-${s.endMs}`}>
               {Math.round(s.startMs)}–{Math.round(s.endMs)} ms · {s.negativeClass}
-              <button type="button" className="button small" style={{ marginLeft: 6 }} onClick={() => { setStart(Math.round(s.startMs)); setEnd(Math.round(s.endMs)); }}>
+              <Button size="sm" style={{ marginLeft: 6 }} onClick={() => { setStart(Math.round(s.startMs)); setEnd(Math.round(s.endMs)); }}>
                 Use range
-              </button>
+              </Button>
             </li>
           ))}
           {suggestions.length === 0 && !suggestBusy ? <li>No conservative suggestions.</li> : null}

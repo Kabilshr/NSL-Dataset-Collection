@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/client";
 import { errorMessage } from "../api/client";
+import { Button } from "./ui/button";
 
 export function ProcessPanel({ api, sessionId, selectedIds, onClose, onChanged }: {
   api: ApiClient; sessionId: string; selectedIds: string[]; onClose(): void; onChanged(): void;
@@ -52,7 +53,7 @@ export function ProcessPanel({ api, sessionId, selectedIds, onClose, onChanged }
     <section className="bulk-panel" aria-label="Process approved samples">
       <div className="row space-between">
         <strong>Process approved samples</strong>
-        <button type="button" className="button small" onClick={onClose}>Close</button>
+        <Button size="sm" onClick={onClose}>Close</Button>
       </div>
       <div className="hint">
         approved {summary["approved"] ?? 0} · ready {summary["ready"] ?? 0} · outdated {summary["outdated"] ?? 0} ·
@@ -66,9 +67,9 @@ export function ProcessPanel({ api, sessionId, selectedIds, onClose, onChanged }
         <label className="row" style={{ gap: 6 }}>
           <input type="checkbox" checked={includeNegative} onChange={(e) => setIncludeNegative(e.target.checked)} /> include approved negatives
         </label>
-        <button type="button" className="button primary" onClick={() => void run()} disabled={busy || pending === 0}>
+        <Button variant="primary" onClick={() => void run()} disabled={busy || pending === 0}>
           {busy ? "Queuing…" : `Process ${pending} requiring processing`}
-        </button>
+        </Button>
       </div>
       {message ? <p className="hint">{message}</p> : null}
       {error ? <p role="alert" style={{ color: "var(--bad)", fontSize: 12 }}>{error}</p> : null}

@@ -236,6 +236,20 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         }}
         onPlay={() => setPlaying(true)}
         onPause={() => setPlaying(false)}
+        onEnded={() => {
+          // The media reached its physical end (possible in Full source mode).
+          // Reflect the real element state instead of leaving an optimistic
+          // "Pause" label on a stopped video.
+          const { start, end } = intervalRef.current;
+          if (loop && end > start) {
+            seekTo(start);
+            void videoRef.current?.play().catch(() => setPlaying(false));
+            return;
+          }
+          setPlaying(false);
+          if (end > 0) seekTo(end);
+        }}
+        onRateChange={(event) => setSpeed(event.currentTarget.playbackRate)}
       />
 
       <div className="row wrap" role="group" aria-label="Preview mode">
@@ -254,7 +268,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         ))}
       </div>
 
-      <div className="row wrap">
+      <div className="row wrap playback-toolbar" role="toolbar" aria-label="Playback">
         <button type="button" className="button" onClick={() => void togglePlay()} disabled={status !== "ready"}>
           {playing ? "Pause" : "Play"}
         </button>
@@ -274,7 +288,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
             </option>
           ))}
         </select>
-        <span className="hint">
+        <span className="hint mono" aria-label="Playback position">
           {fmt(positionMs)} / {fmt(interval.end)} · interval {fmt(interval.end - interval.start)}
           {effectiveMode !== "full" ? ` · from ${fmt(interval.start)}` : ""}
         </span>

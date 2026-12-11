@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import type { Sample } from "@nsl/contracts";
 import type { ApiClient } from "../api/client";
 import { errorMessage } from "../api/client";
+import { Button } from "./ui/button";
+import { Slider } from "./ui/slider";
 
 export interface BulkTrimPanelProps {
   api: ApiClient;
@@ -90,40 +92,41 @@ export function BulkTrimPanel({ api, sessionId, filtered, selectedIds, onApplied
   }, [beginMs, endMs, scope, includeApproved, includeEdited, dismissed]);
 
   const totalRemoved = beginMs + endMs;
-  const trackStart = (beginMs / maxOffset) * 50;
-  const trackEnd = 100 - (endMs / maxOffset) * 50;
 
   return (
     <section className="bulk-panel" aria-label="Bulk trim">
       <div className="row space-between wrap">
         <strong>Bulk trim · absolute offsets from automatic proposals</strong>
-        <button type="button" className="button small" onClick={onClose}>Close</button>
+        <Button size="sm" onClick={onClose}>Close</Button>
       </div>
 
-      <div className="bulk-range" role="group" aria-label="Double-ended trim range">
-        <span className="bulk-removed" style={{ left: 0, width: `${trackStart}%` }} />
-        <span className="bulk-removed" style={{ right: 0, width: `${100 - trackEnd}%` }} />
-        <span className="bulk-kept" style={{ left: `${trackStart}%`, right: `${100 - trackEnd}%` }} />
-        <input
-          type="range" min={0} max={maxOffset} step={50} value={beginMs}
-          aria-label="Beginning removal (ms)"
-          onChange={(e) => setBeginMs(Math.min(Number(e.target.value), maxOffset))}
-        />
-        <input
-          type="range" min={0} max={maxOffset} step={50} value={endMs}
-          aria-label="Ending removal (ms)"
-          onChange={(e) => setEndMs(Math.min(Number(e.target.value), maxOffset))}
-        />
-      </div>
+      <Slider
+        className="bulk-slider"
+        min={0}
+        max={maxOffset}
+        step={50}
+        minStepsBetweenThumbs={1}
+        value={[beginMs, maxOffset - endMs]}
+        onValueChange={(values) => {
+          const [nextBegin = 0, nextKeptEnd = 0] = values;
+          setBeginMs(Math.max(0, Math.min(maxOffset, nextBegin)));
+          setEndMs(Math.max(0, Math.min(maxOffset, maxOffset - nextKeptEnd)));
+        }}
+        thumbAriaText={(index, value) =>
+          index === 0
+            ? `Beginning removal ${value} milliseconds`
+            : `Ending removal ${maxOffset - value} milliseconds`}
+        aria-label="Double-ended trim range"
+      />
 
       <div className="row wrap" style={{ gap: 12 }}>
         <label className="field" style={{ marginBottom: 0 }}>
           <span className="field-label">Beginning −{beginMs} ms</span>
-          <input type="number" min={0} max={maxOffset} step={50} value={beginMs} onChange={(e) => setBeginMs(Math.max(0, Math.min(maxOffset, Number(e.target.value) || 0)))} style={{ width: 110 }} />
+          <input type="number" aria-label="Beginning removal (ms)" min={0} max={maxOffset} step={50} value={beginMs} onChange={(e) => setBeginMs(Math.max(0, Math.min(maxOffset, Number(e.target.value) || 0)))} style={{ width: 110 }} />
         </label>
         <label className="field" style={{ marginBottom: 0 }}>
           <span className="field-label">Ending −{endMs} ms</span>
-          <input type="number" min={0} max={maxOffset} step={50} value={endMs} onChange={(e) => setEndMs(Math.max(0, Math.min(maxOffset, Number(e.target.value) || 0)))} style={{ width: 110 }} />
+          <input type="number" aria-label="Ending removal (ms)" min={0} max={maxOffset} step={50} value={endMs} onChange={(e) => setEndMs(Math.max(0, Math.min(maxOffset, Number(e.target.value) || 0)))} style={{ width: 110 }} />
         </label>
         <select value={scope} onChange={(e) => setScope(e.target.value as Scope)} aria-label="Bulk scope">
           {Object.entries(SCOPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
@@ -173,10 +176,10 @@ export function BulkTrimPanel({ api, sessionId, filtered, selectedIds, onApplied
       {error ? <p role="alert" style={{ color: "var(--bad)" }}>{error}</p> : null}
 
       <div className="row">
-        <button type="button" className="button primary" disabled={busy || !preview || preview.affected.length === 0} onClick={() => void apply()}>
+        <Button variant="primary" disabled={busy || !preview || preview.affected.length === 0} onClick={() => void apply()}>
           Apply to {preview?.affected.length ?? 0} sample{(preview?.affected.length ?? 0) === 1 ? "" : "s"}
-        </button>
-        <button type="button" className="button small" onClick={() => { setBeginMs(0); setEndMs(0); setDismissed(new Set()); }}>Reset offsets</button>
+        </Button>
+        <Button size="sm" onClick={() => { setBeginMs(0); setEndMs(0); setDismissed(new Set()); }}>Reset offsets</Button>
       </div>
     </section>
   );

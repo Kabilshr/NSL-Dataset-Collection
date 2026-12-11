@@ -553,3 +553,222 @@ test("repeated editor session switching and sample selection collect Chromium he
   expect(observations.every((sample) => (sample.jsHeapUsedBytes ?? 0) > 0)).toBe(true);
   await Bun.write(join(artifacts, "chromium-heap.json"), JSON.stringify(observations, null, 2));
 });
+
+const allViewports = [[1024, 768], [1280, 800], [1440, 900], [1512, 982], [900, 900], [480, 844]] as const;
+
+async function dragBy(page: Page, handle: ReturnType<Page["locator"]>, dx: number) {
+  const box = await handle.boundingBox();
+  if (!box) throw new Error("Missing drag handle");
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + dx, y, { steps: 8 });
+  await page.mouse.up();
+}
+
+test("bulk trim: both handles drag, numeric fields sync, exact offsets persist with undo/redo", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const positive = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.endMs - b.endMs);
+  const target = positive[0];
+  await list(page).nth(0).click();
+  await button(page, "Bulk trim…").click();
+  const panel = page.getByRole("region", { name: "Bulk trim" });
+  const beginHandle = panel.getByRole("slider", { name: "Beginning removal handle" });
+  const endHandle = panel.getByRole("slider", { name: "Ending removal handle" });
+  const beginInput = panel.getByLabel("Beginning removal (ms)");
+  const endInput = panel.getByLabel("Ending removal (ms)");
+
+  await dragBy(page, beginHandle, 70);
+  await expect.poll(async () => Number(await beginInput.inputValue())).toBeGreaterThan(0);
+  expect(Number(await beginInput.inputValue())).toBe(Number(await beginHandle.getAttribute("aria-valuenow")));
+
+  await dragBy(page, endHandle, -60);
+  await expect.poll(async () => Number(await endInput.inputValue())).toBeGreaterThan(0);
+  expect(Number(await endInput.inputValue())).toBe(
+    Number(await endHandle.getAttribute("aria-valuemax")) - Number(await endHandle.getAttribute("aria-valuenow")),
+  );
+
+  const beginMs = Number(await beginInput.inputValue());
+  const endMs = Number(await endInput.inputValue());
+  await panel.getByRole("button", { name: /Apply to/ }).click();
+  await expect(panel).toHaveCount(0);
+  const read = () => server.api(`/samples/${target.id}`);
+  await expect.poll(read).toMatchObject({
+    startMs: target.autoStartMs + beginMs,
+    endMs: target.autoEndMs - endMs,
+    state: "proposed",
+  });
+  await button(page, "Undo").click();
+  await expect.poll(read).toMatchObject({ startMs: target.startMs, endMs: target.endMs });
+  await button(page, "Redo").click();
+  await expect.poll(read).toMatchObject({ startMs: target.autoStartMs + beginMs, endMs: target.autoEndMs - endMs });
+});
+
+test("sign repetitions group with expected, available and missing counts without renumbering", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const positive = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.endMs - b.endMs);
+  await expect(page.getByText(/QA1 · 2\/2 reps/)).toBeVisible();
+  await expect(page.getByText(/QA2 · 2\/2 reps/)).toBeVisible();
+  await page.getByLabel("Select all QA2 repetitions").check();
+  const qa2 = page.locator(".ui-accordion-item").filter({ hasText: "QA2" });
+  await expect(qa2.locator(".editor-item.selected")).toHaveCount(2);
+  await server.api(`/samples/${positive[1].id}`, json("PATCH", { state: "invalid", expectedVersion: positive[1].version }));
+  await page.reload();
+  await page.getByLabel("Filter class").selectOption("positive");
+  await expect(list(page)).toHaveCount(3);
+  await expect(page.getByText(/QA1 · 1\/2 reps · missing 2/)).toBeVisible();
+  await expect(page.getByText(/QA2 · 2\/2 reps/)).toBeVisible();
+  // The surviving first repetition keeps its original number.
+  await expect(list(page).first()).toContainText("rep 1");
+});
+
+test("timeline resizes, panels collapse and the layout never scrolls horizontally", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const timeline = page.locator(".timeline");
+  const before = (await timeline.boundingBox())?.height ?? 0;
+  await dragBy(page, page.getByRole("separator", { name: "Resize timeline" }), 0);
+  const separator = page.getByRole("separator", { name: "Resize timeline" });
+  const separatorBox = await separator.boundingBox();
+  if (!separatorBox) throw new Error("Missing timeline separator");
+  await page.mouse.move(separatorBox.x + separatorBox.width / 2, separatorBox.y + separatorBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(separatorBox.x + separatorBox.width / 2, separatorBox.y - 70, { steps: 8 });
+  await page.mouse.up();
+  await expect.poll(async () => (await timeline.boundingBox())?.height ?? 0).toBeGreaterThan(before + 30);
+  const resized = (await timeline.boundingBox())?.height ?? 0;
+
+  const centre = page.locator(".editor-center");
+  const wide = (await centre.boundingBox())?.width ?? 0;
+  await page.getByRole("button", { name: "Toggle samples panel" }).click();
+  await expect(page.locator(".editor-sidebar")).toBeHidden();
+  await expect.poll(async () => (await centre.boundingBox())?.width ?? 0).toBeGreaterThan(wide + 100);
+  await page.getByRole("button", { name: "Toggle samples panel" }).click();
+  await expect(page.locator(".editor-sidebar")).toBeVisible();
+  await page.getByRole("button", { name: "Toggle annotation inspector" }).click();
+  await expect(page.locator(".editor-inspector")).toBeHidden();
+  await page.getByRole("button", { name: "Toggle annotation inspector" }).click();
+  await expect(page.locator(".editor-inspector")).toBeVisible();
+
+  const overflow = await page.evaluate(() => {
+    const doc = document.scrollingElement!;
+    return doc.scrollWidth - doc.clientWidth;
+  });
+  expect(overflow).toBeLessThanOrEqual(1);
+  await page.reload();
+  await page.getByLabel("Filter class").selectOption("positive");
+  await expect.poll(async () => (await page.locator(".timeline").boundingBox())?.height ?? 0).toBeGreaterThan(resized - 3);
+});
+
+test("playback controls reflect the real video element and stay clickable at every viewport", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  const play = page.getByRole("button", { name: "Play", exact: true });
+  for (const [width, height] of allViewports) {
+    await page.setViewportSize({ width, height });
+    await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
+    if (width <= 960) {
+      await expect(page.locator(".editor-sidebar")).toHaveCount(0);
+    } else {
+      await expect(page.locator(".editor-sidebar")).toBeVisible();
+    }
+    const toolbar = page.getByRole("toolbar", { name: "Playback" });
+    const box = await toolbar.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.y + box!.height).toBeLessThanOrEqual(height + 1);
+    expect(box!.y).toBeGreaterThanOrEqual(0);
+    const playBox = await page.getByRole("button", { name: /Play|Pause/, exact: true }).boundingBox();
+    expect(playBox).not.toBeNull();
+    const probe = await page.evaluate(({ x, y }) => {
+      const element = document.elementFromPoint(x, y);
+      return {
+        hit: Boolean(element?.closest('[role="toolbar"][aria-label="Playback"]')),
+        tag: element?.tagName ?? null,
+        cls: element?.className ?? null,
+      };
+    }, { x: playBox!.x + playBox!.width / 2, y: playBox!.y + playBox!.height / 2 });
+    expect(probe.hit, `${width}x${height} ${JSON.stringify(probe)}`).toBe(true);
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await play.click();
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+  await page.getByRole("button", { name: "Pause", exact: true }).click();
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
+  await page.locator("body").click();
+  await page.keyboard.press("Space");
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
+  await page.keyboard.press("Space");
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(true);
+  await page.getByLabel("Playback speed").selectOption("1.5");
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.playbackRate)).toBe(1.5);
+  await page.getByLabel("Playback speed").selectOption("1");
+  await page.getByRole("checkbox", { name: "Loop" }).uncheck();
+  await page.getByRole("button", { name: "⟵ Start" }).click();
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused), { timeout: 15_000 }).toBe(true);
+});
+
+test("narrow and mobile layouts use sheets, keep the action bar and avoid overflow", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  for (const [width, height] of [[900, 900], [480, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await visit(page, `review/${id}`);
+    await expect(page.getByRole("button", { name: "Approve & next" })).toBeVisible();
+    await expect(page.locator(".editor-sidebar")).toHaveCount(0);
+    await page.getByRole("button", { name: "Toggle samples panel" }).click();
+    const sheet = page.getByRole("dialog", { name: "Samples" });
+    await expect(sheet).toBeVisible();
+    await sheet.getByLabel("Filter class").selectOption("positive");
+    await expect(sheet.getByRole("listbox", { name: "Samples" }).first()).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(sheet).toHaveCount(0);
+    await page.getByRole("button", { name: "Toggle annotation inspector" }).click();
+    await expect(page.getByRole("dialog", { name: "Annotation inspector" })).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("button", { name: "Approve & next" })).toBeVisible();
+    await expect(page.getByRole("toolbar", { name: "Playback" })).toBeVisible();
+    const overflow = await page.evaluate(() => {
+      const doc = document.scrollingElement!;
+      return doc.scrollWidth - doc.clientWidth;
+    });
+    expect(overflow).toBeLessThanOrEqual(1);
+    const dir = join(artifacts, "screenshots");
+    mkdirSync(dir, { recursive: true });
+    await page.screenshot({ path: join(dir, `responsive-${width}x${height}.png`), animations: "disabled" });
+  }
+});
+
+test("automatic UNKNOWN coverage reconciles with a trim and restores through undo/redo", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const positive = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.endMs - b.endMs);
+  const target = positive[1];
+  const coverage = async () => {
+    const { samples } = await server.api(`/samples?sessionId=${id}`);
+    return samples
+      .filter((sample: any) => sample.labelOrdinal === 0 && sample.state !== "invalid" && sample.state !== "skipped")
+      .reduce((sum: number, sample: any) => sum + Math.max(0, (sample.endMs ?? 0) - (sample.startMs ?? 0)), 0);
+  };
+  const before = await coverage();
+  await server.api(`/samples/${target.id}`, json("PATCH", {
+    expectedVersion: target.version, startMs: target.startMs + 600, endMs: target.endMs - 600,
+  }));
+  await page.reload();
+  await page.getByLabel("Filter class").selectOption("positive");
+  await expect.poll(coverage).toBeGreaterThan(before);
+  await button(page, "Undo").click();
+  await expect.poll(coverage).toBe(before);
+  await button(page, "Redo").click();
+  await expect.poll(coverage).toBeGreaterThan(before);
+});

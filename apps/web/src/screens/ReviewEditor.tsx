@@ -7,6 +7,11 @@ import { BulkTrimPanel } from "../components/BulkTrimPanel";
 import { ActivityTrack, type ActivityPoints } from "../components/ActivityTrack";
 import { NEGATIVE_CLASSES, NegativePanel } from "../components/NegativePanel";
 import { ProcessPanel } from "../components/ProcessPanel";
+import { SampleBrowser } from "../components/SampleBrowser";
+import { Button } from "../components/ui/button";
+import { Toggle } from "../components/ui/toggle";
+import { Sheet, SheetContent } from "../components/ui/sheet";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../components/ui/tooltip";
 import { useApp } from "../state/AppProvider";
 
 type SaveState = "idle" | "saving" | "saved" | "failed";
@@ -52,6 +57,15 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const [activity, setActivity] = useState<ActivityPoints>([]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [labelChoice, setLabelChoice] = useState("");
+  const [narrow, setNarrow] = useState(false);
+  const [leftOpen, setLeftOpen] = useState(true);
+  const [rightOpen, setRightOpen] = useState(true);
+  const [timelineHeight, setTimelineHeight] = useState(() => {
+    const saved = Number(window.localStorage.getItem("nsl.editor.timelineHeight"));
+    return Number.isFinite(saved) && saved >= 140 && saved <= 420 ? saved : 190;
+  });
+  const layoutRef = useRef<HTMLDivElement | null>(null);
+  const timelineResize = useRef<{ y0: number; h0: number; pointerId: number } | null>(null);
 
   const durationMs = useMemo(() => {
     if (detail?.durationMs) return detail.durationMs;
@@ -92,6 +106,49 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   useEffect(() => {
     void loadSamples();
   }, [loadSamples]);
+
+  useEffect(() => {
+    window.localStorage.setItem("nsl.editor.timelineHeight", String(timelineHeight));
+  }, [timelineHeight]);
+
+  useEffect(() => {
+    const query = window.matchMedia("(max-width: 960px)");
+    const apply = () => {
+      setNarrow(query.matches);
+      if (query.matches) {
+        setLeftOpen(false);
+        setRightOpen(false);
+      }
+    };
+    apply();
+    query.addEventListener("change", apply);
+    return () => query.removeEventListener("change", apply);
+  }, []);
+
+  const clampTimeline = useCallback((height: number) => {
+    const available = layoutRef.current?.clientHeight ?? 700;
+    return Math.round(Math.max(140, Math.min(Math.min(420, available - 200), height)));
+  }, []);
+
+  const beginTimelineResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    timelineResize.current = { y0: event.clientY, h0: timelineHeight, pointerId: event.pointerId };
+  }, [timelineHeight]);
+
+  const moveTimelineResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = timelineResize.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    setTimelineHeight(clampTimeline(drag.h0 - (event.clientY - drag.y0)));
+  }, [clampTimeline]);
+
+  const endTimelineResize = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    const drag = timelineResize.current;
+    if (!drag || drag.pointerId !== event.pointerId) return;
+    timelineResize.current = null;
+    event.currentTarget.releasePointerCapture?.(event.pointerId);
+  }, []);
 
   const selectSample = useCallback(async (id: string) => {
     setActiveId(id);
@@ -292,6 +349,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     return () => window.removeEventListener("keydown", onKey);
   }, [active, activeId, advance, approve, filtered, playheadMs, redo, reject, selectSample, undo]);
 
+  const selectMany = useCallback((ids: string[], add: boolean) => {
+    setSelectedIds((prev) => (add ? [...new Set([...prev, ...ids])] : prev.filter((id) => !ids.includes(id))));
+  }, []);
+
   const toggleSelect = useCallback((id: string, add: boolean) => {
     setSelectedIds((prev) => (add ? (prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]) : [id]));
     if (!add) void selectSample(id);
@@ -330,31 +391,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const indexed = filtered.length;
   const activePosition = filtered.findIndex((s) => s.id === activeId);
 
-  return (
-    <div className="editor">
-      <header className="editor-header">
-        <div className="row" style={{ gap: 8 }}>
-          <button type="button" className="button small" onClick={onBack}>← Recordings</button>
-          <strong>{detail?.participantCode ?? sessionId.slice(0, 10)}</strong>
-          <span className="hint">{progress.reviewed}/{progress.total} reviewed</span>
-        </div>
-        <div className="row" style={{ gap: 8 }}>
-          <span className={`editor-save editor-save-${saveState}`}>
-            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : saveState === "failed" ? "Save failed" : ""}
-          </span>
-          <button type="button" className="button small" onClick={() => setShortcutsOpen((v) => !v)}>Shortcuts</button>
-        </div>
-      </header>
+  const samplesPanel = (
+    <>
 
-      {shortcutsOpen ? (
-        <div className="editor-shortcuts">
-          Space play/pause · I start at playhead · O end at playhead · J/K sample · A approve · R reject ·
-          Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Esc close
-        </div>
-      ) : null}
-
-      <div className="editor-main">
-        <aside className="editor-sidebar">
           <input type="search" placeholder="Search labels" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search samples" />
           <div className="row" style={{ gap: 4 }}>
             <select value={stateFilter} onChange={(e) => setStateFilter(e.target.value as SampleState | "")} aria-label="Filter state">
@@ -369,43 +408,20 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           <button type="button" className="button small" onClick={() => setSelectedIds(filtered.map((s) => s.id))}>
             Select all ({filtered.length})
           </button>
-          <ul className="editor-list" role="listbox" aria-label="Samples">
-            {filtered.map((s) => (
-              <li key={s.id}>
-                <button
-                  type="button"
-                  className={`editor-item${activeId === s.id ? " active" : ""}${selectedIds.includes(s.id) ? " selected" : ""} state-${s.state}`}
-                  onClick={(e) => toggleSelect(s.id, e.metaKey || e.ctrlKey || e.shiftKey)}
-                >
-                  <span lang="ne" className="editor-item-ne">{s.labelOrdinal > 0 ? s.labelNe : `− ${s.negativeClass}`}</span>
-                  <span className="editor-item-meta">
-                    {s.labelOrdinal > 0 ? `${s.labelEn || s.signId} · rep ${s.repetitionIndex}` : "negative"} · {fmt((s.endMs ?? 0) - (s.startMs ?? 0))}
-                  </span>
-                  <span className="editor-item-state">{s.state}{s.editSource && s.editSource !== "automatic" ? ` · ${s.editSource}` : ""}</span>
-                </button>
-              </li>
-            ))}
-            {indexed === 0 ? <li className="hint" style={{ padding: 8 }}>No samples match this filter.</li> : null}
-          </ul>
-        </aside>
+          <SampleBrowser
+            samples={filtered}
+            detail={detail}
+            selectedIds={selectedIds}
+            activeId={activeId}
+            onSelect={toggleSelect}
+            onSelectMany={selectMany}
+          />
+    </>
+  );
 
-        <section className="editor-center">
-          <div className="editor-preview">
-            <SourcePreview
-              ref={previewRef}
-              key={sessionId}
-              src={api.sourceUrl(sessionId)}
-              startMs={Number.isFinite(Number.parseInt(draft.start, 10)) ? Number.parseInt(draft.start, 10) : active?.startMs ?? null}
-              endMs={Number.isFinite(Number.parseInt(draft.end, 10)) ? Number.parseInt(draft.end, 10) : active?.endMs ?? null}
-              autoStartMs={active?.autoStartMs ?? null}
-              autoEndMs={active?.autoEndMs ?? null}
-              seekRequestMs={seekRequest}
-              onPlayheadChange={setPlayheadMs}
-            />
-          </div>
-        </section>
+  const inspectorPanel = (
+    <>
 
-        <aside className="editor-inspector">
           <h2 style={{ fontSize: 13 }}>Annotation</h2>
           {active ? (
             <>
@@ -439,12 +455,12 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                   <select value={labelChoice} onChange={(e) => setLabelChoice(e.target.value)} aria-label="Corrected label">
                     {signOptions.map(([id, ne]) => <option key={id} value={id}>{id} — {ne}</option>)}
                   </select>
-                  <button type="button" className="button small" onClick={() => void applyLabel()} disabled={!labelChoice}>Apply</button>
+                  <Button size="sm" onClick={() => void applyLabel()} disabled={!labelChoice}>Apply</Button>
                 </div>
               </label>
-              <button type="button" className="button small" onClick={() => { setLabelChoice(active.signId); void applyLabel(); }}>
+              <Button size="sm" onClick={() => { setLabelChoice(active.signId); void applyLabel(); }}>
                 Restore expected label
-              </button>
+              </Button>
               </>}
               <label className="field" style={{ marginBottom: 0 }}>
                 <span className="field-label">Note</span>
@@ -452,15 +468,118 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               </label>
               <div className="row">
                 <span className="hint">Changes save when you leave a field; approval saves first.</span>
-                <button type="button" className="button small" onClick={() => void reset()}>Reset bounds</button>
+                <Button size="sm" onClick={() => void reset()}>Reset bounds</Button>
               </div>
             </>
           ) : <p className="hint">Select a sample.</p>}
           {error ? <p role="alert" style={{ color: "var(--bad)", fontSize: 12 }}>{error}</p> : null}
-        </aside>
+    </>
+  );
+
+  return (
+    <div className="editor">
+      <TooltipProvider delayDuration={400}>
+      <header className="editor-header">
+        <div className="row" style={{ gap: 8 }}>
+          <Button size="sm" onClick={onBack}>← Recordings</Button>
+          <strong>{detail?.participantCode ?? sessionId.slice(0, 10)}</strong>
+          <span className="hint">{progress.reviewed}/{progress.total} reviewed</span>
+        </div>
+        <div className="row" style={{ gap: 8 }}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Toggle className="editor-panel-toggle" pressed={leftOpen} aria-controls="editor-samples"
+                onPressedChange={setLeftOpen} aria-label="Toggle samples panel">Samples</Toggle>
+            </TooltipTrigger>
+            <TooltipContent>Show or hide the repetition browser</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Toggle className="editor-panel-toggle" pressed={rightOpen} aria-controls="editor-inspector"
+                onPressedChange={setRightOpen} aria-label="Toggle annotation inspector">Inspector</Toggle>
+            </TooltipTrigger>
+            <TooltipContent>Show or hide annotation details</TooltipContent>
+          </Tooltip>
+          <span className={`editor-save editor-save-${saveState}`}>
+            {saveState === "saving" ? "Saving…" : saveState === "saved" ? "Saved" : saveState === "failed" ? "Save failed" : ""}
+          </span>
+          <Button size="sm" onClick={() => setShortcutsOpen((v) => !v)}>Shortcuts</Button>
+        </div>
+      </header>
+
+      {shortcutsOpen ? (
+        <div className="editor-shortcuts">
+          Space play/pause · I start at playhead · O end at playhead · J/K sample · A approve · R reject ·
+          Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Esc close
+        </div>
+      ) : null}
+
+      <div
+        className={`editor-main${leftOpen ? "" : " is-left-collapsed"}${rightOpen ? "" : " is-right-collapsed"}`}
+        ref={layoutRef}
+      >
+        {narrow ? null : (
+          <aside className="editor-sidebar" id="editor-samples" aria-label="Samples">
+            {samplesPanel}
+          </aside>
+        )}
+
+        <section className="editor-center">
+          <div className="editor-preview">
+            <SourcePreview
+              ref={previewRef}
+              key={sessionId}
+              src={api.sourceUrl(sessionId)}
+              startMs={Number.isFinite(Number.parseInt(draft.start, 10)) ? Number.parseInt(draft.start, 10) : active?.startMs ?? null}
+              endMs={Number.isFinite(Number.parseInt(draft.end, 10)) ? Number.parseInt(draft.end, 10) : active?.endMs ?? null}
+              autoStartMs={active?.autoStartMs ?? null}
+              autoEndMs={active?.autoEndMs ?? null}
+              seekRequestMs={seekRequest}
+              onPlayheadChange={setPlayheadMs}
+            />
+          </div>
+        </section>
+
+        {narrow ? null : (
+          <aside className="editor-inspector" id="editor-inspector" aria-label="Annotation inspector">
+            {inspectorPanel}
+          </aside>
+        )}
       </div>
 
+      {narrow ? (
+        <>
+          <Sheet open={leftOpen} onOpenChange={setLeftOpen}>
+            <SheetContent side="left" label="Samples">{samplesPanel}</SheetContent>
+          </Sheet>
+          <Sheet open={rightOpen} onOpenChange={setRightOpen}>
+            <SheetContent side="right" label="Annotation inspector">{inspectorPanel}</SheetContent>
+          </Sheet>
+        </>
+      ) : null}
+
+      <div
+        className="timeline-resizer"
+        role="separator"
+        aria-orientation="horizontal"
+        aria-label="Resize timeline"
+        aria-valuemin={140}
+        aria-valuemax={420}
+        aria-valuenow={timelineHeight}
+        tabIndex={0}
+        onPointerDown={beginTimelineResize}
+        onPointerMove={moveTimelineResize}
+        onPointerUp={endTimelineResize}
+        onPointerCancel={endTimelineResize}
+        onKeyDown={(event) => {
+          if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+          event.preventDefault();
+          setTimelineHeight((height) => clampTimeline(height + (event.key === "ArrowUp" ? 20 : -20)));
+        }}
+      />
+
       <Timeline
+        heightPx={timelineHeight}
         sessionId={sessionId}
         durationMs={durationMs}
         samples={samples}
@@ -520,31 +639,32 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
       <footer className="editor-actions">
         <div className="row" style={{ gap: 6 }}>
-          <button type="button" className="button small" disabled={activePosition <= 0} onClick={() => {
+          <Button size="sm" disabled={activePosition <= 0} onClick={() => {
             const prev = filtered[activePosition - 1];
             if (prev) void selectSample(prev.id);
-          }}>← Prev</button>
-          <button type="button" className="button small" disabled={activePosition < 0 || activePosition >= filtered.length - 1} onClick={() => {
+          }}>← Prev</Button>
+          <Button size="sm" disabled={activePosition < 0 || activePosition >= filtered.length - 1} onClick={() => {
             const next = filtered[activePosition + 1];
             if (next) void selectSample(next.id);
-          }}>Next →</button>
+          }}>Next →</Button>
           <span className="hint">{activePosition + 1}/{filtered.length}</span>
-          <button type="button" className="button small" onClick={() => void undo()}>Undo</button>
-          <button type="button" className="button small" onClick={() => void redo()}>Redo</button>
-          <button type="button" className="button small" onClick={() => setShowBulk(true)}>Bulk trim…</button>
-          <button type="button" className="button small" onClick={() => setShowProcess(true)}>Process…</button>
-          <button type="button" className="button small" onClick={() => setShowNegative(true)}>+ Negative</button>
+          <Button size="sm" onClick={() => void undo()}>Undo</Button>
+          <Button size="sm" onClick={() => void redo()}>Redo</Button>
+          <Button size="sm" onClick={() => setShowBulk(true)}>Bulk trim…</Button>
+          <Button size="sm" onClick={() => setShowProcess(true)}>Process…</Button>
+          <Button size="sm" onClick={() => setShowNegative(true)}>+ Negative</Button>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          <button type="button" className="button small" onClick={() => setDraft((d) => ({ ...d, start: String(active?.autoStartMs ?? ""), end: String(active?.autoEndMs ?? "") }))} disabled={!active?.autoStartMs}>
+          <Button size="sm" onClick={() => setDraft((d) => ({ ...d, start: String(active?.autoStartMs ?? ""), end: String(active?.autoEndMs ?? "") }))} disabled={!active?.autoStartMs}>
             Use proposal
-          </button>
-          <button type="button" className="button" onClick={() => void reject()} disabled={!active}>Reject</button>
-          <button type="button" className="button primary" onClick={() => void approve()} disabled={!active || saveState === "saving"}>
+          </Button>
+          <Button onClick={() => void reject()} disabled={!active}>Reject</Button>
+          <Button variant="primary" onClick={() => void approve()} disabled={!active || saveState === "saving"}>
             Approve &amp; next
-          </button>
+          </Button>
         </div>
       </footer>
+      </TooltipProvider>
     </div>
   );
 }
