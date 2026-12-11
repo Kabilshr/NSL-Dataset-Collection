@@ -36,7 +36,8 @@ integration gates and the three-subagent limit.
 | Schema, revisions, checksums, manifests, path safety | `nsl-dataset-integrity` | `sqlite-metadata`, `differential-review` |
 | Consent, retention, pseudonymity, media access | `nsl-dataset-privacy` | `nsl-dataset-integrity` |
 | Training readiness, exports, labels, splits, coverage | `nsl-dataset-ml-readiness` | `nsl-dataset-integrity`, `nsl-dataset-privacy` |
-| Any administrator/volunteer UI | `nsl-collection-ux`, `nsl-ui-review` | `frontend-design`, `web-design-guidelines`, `shadcn` |
+| Any administrator/volunteer UI | `nsl-collection-ux`, `nsl-ui-review` | `impeccable`, `interface-design`, `frontend-design`, `web-design-guidelines`, `shadcn` |
+| UI critique, polish or visual system | `impeccable` | `interface-design`, `nsl-collection-ux` |
 | Review video/playback | `nsl-media-playback` | `nsl-responsive-editor` |
 | Timeline, drag, bulk trim | `nsl-timeline-interactions` | `nsl-media-playback`, `nsl-responsive-editor`, `nsl-dataset-integrity` |
 | React/Vite performance | `vercel-react-best-practices` | measure first; do not add dependencies |
@@ -54,7 +55,7 @@ integration gates and the three-subagent limit.
 | --- | --- | --- |
 | `architect` | `nsl-dataset-integrity`, `nsl-recording-reliability`, `nsl-dataset-privacy`, `nsl-dataset-ml-readiness` | Contracts/docs only; distinguish enforced invariants from gaps. |
 | `backend` | `nsl-recording-reliability`, `nsl-dataset-integrity`, `nsl-dataset-privacy`, `nsl-dataset-ml-readiness`, matching `golang-*` | Synthetic storage; no optional tool installs; no assertion weakening. |
-| `frontend` | `nsl-collection-ux`, `nsl-ui-review`, `nsl-recording-reliability`, `nsl-media-playback`, `nsl-responsive-editor`, `shadcn`, `vercel-react-best-practices` | React/Vite only; no Next.js; existing components; synthetic media. |
+| `frontend` | `nsl-collection-ux`, `nsl-ui-review`, `impeccable`, `interface-design`, `nsl-recording-reliability`, `nsl-media-playback`, `nsl-responsive-editor`, `shadcn`, `vercel-react-best-practices` | React/Vite only; no Next.js; existing components; synthetic media. |
 | `vision` | `nsl-mediapipe-pipeline`, `nsl-video-processing`, `nsl-dataset-ml-readiness`, `golang-testing`, `property-based-testing` | Local models/synthetic sources; proposals only; never infer sign correctness. |
 | `nsl-timeline` | `nsl-timeline-interactions`, `nsl-media-playback`, `nsl-responsive-editor`, `nsl-dataset-integrity` | Real pointer events; persisted values; one revision per gesture. |
 | `nsl-qa` | `quality-gates`, `verification-before-completion`, `test-driven-development`, `systematic-debugging`, `property-based-testing`, `playwright-cli` + scenario skills | Never weaken assertions or add skips/retries/timeouts; synthetic only; physical acceptance separate. |

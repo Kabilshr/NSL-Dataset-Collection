@@ -14,3 +14,6 @@ each skill's `SOURCES.md` and in `docs/SKILL-PROVENANCE.md`.
 
 The Trail of Bits skills are adapted under CC BY-SA 4.0. The adaptation notes in
 each `SKILL.md` and `SOURCES.md` are shared under the same license.
+
+- `impeccable-APACHE-2.0.txt` — pbakaus/impeccable, Apache-2.0.
+- `interface-design-LICENSE.txt` — Dammyjay93/interface-design, MIT.
