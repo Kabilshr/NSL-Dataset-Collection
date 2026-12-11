@@ -948,17 +948,36 @@ test("whole-interval movement works within the attempt window and reports clampi
   const moved = await server.api(`/samples/${target.id}`);
   expect(moved.endMs - moved.startMs).toBe(target.endMs - target.startMs - 1000);
   await expect.poll(() => versionsOf(target.id)).toBe(versions + 1);
+  const intervalX = async () => (await interval.boundingBox())?.x ?? -Infinity;
+  await expect.poll(intervalX).toBeCloseTo(before!.x + 14, -1);
 
   // Dragging past the recorded attempt window clamps and explains why.
-  const move2 = await page.locator(".tl-move").boundingBox();
-  const beforeClamp = await server.api(`/samples/${target.id}`);
-  await page.mouse.move(move2!.x + move2!.width / 2, move2!.y + move2!.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(move2!.x + move2!.width / 2 + 200, move2!.y + move2!.height / 2, { steps: 8 });
-  await expect(page.locator(".timeline-message")).toContainText(/attempt window/);
-  await page.mouse.up();
-  await expect.poll(async () => (await server.api(`/samples/${target.id}`)).startMs).toBe(beforeClamp.startMs);
-  expect((await interval.boundingBox())?.x).toBeCloseTo(before!.x + 14, -1);
+  const movePastAttempt = async () => {
+    const box = await page.locator(".tl-move").boundingBox();
+    const x = box!.x + box!.width / 2;
+    const y = box!.y + box!.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 200, y, { steps: 8 });
+    await expect(page.locator(".timeline-message")).toContainText(/attempt window/);
+    await page.mouse.up();
+  };
+  const clamped = {
+    startMs: target.attemptEndMs - (moved.endMs - moved.startMs),
+    endMs: target.attemptEndMs,
+    version: moved.version + 1,
+  };
+  await movePastAttempt();
+  await expect.poll(() => server.api(`/samples/${target.id}`)).toMatchObject(clamped);
+  await expect(page.locator(".tl-handle-start")).toHaveAttribute("aria-valuenow", String(clamped.startMs));
+  await expect.poll(() => versionsOf(target.id)).toBe(versions + 2);
+
+  // The same gesture from the limit has no available movement and adds no revision.
+  const clampedX = await intervalX();
+  await movePastAttempt();
+  await expect.poll(intervalX).toBeCloseTo(clampedX, -1);
+  expect(await server.api(`/samples/${target.id}`)).toMatchObject(clamped);
+  expect(await versionsOf(target.id)).toBe(versions + 2);
 });
 
 test("automatic UNKNOWN coverage reconciles when a positive expands, and undo restores it", async ({ page }) => {
