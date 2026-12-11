@@ -25,7 +25,8 @@ test.afterEach(async ({ context }) => {
 
 const viewports = [[1280, 800], [1440, 900], [1512, 982], [1024, 768]] as const;
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
-const list = (page: Page) => page.getByRole("list", { name: "Samples" }).getByRole("button");
+// Only the row-title button activates a sample; flag buttons also live in the list.
+const list = (page: Page) => page.getByRole("list", { name: "Samples" }).locator("button.editor-item");
 
 async function visit(page: Page, route: string) {
   await page.goto(`${server.address}/#/${route}`);
@@ -396,7 +397,7 @@ test("multi-selection and two absolute bulk operations with persisted undo/redo"
   await list(page).nth(1).click();
   await list(page).nth(2).click({ modifiers: ["Shift"] });
   await button(page, "Trim").click();
-  await expect(page.locator(".editor-item.selected")).toHaveCount(2);
+  await expect(page.locator(".editor-sample-row.is-selected")).toHaveCount(2);
   const verify = async (offsets?: [number, number]) => {
     await expect.poll(async () => {
       const result = await Promise.all(samples.map((sample: any) => server.api(`/samples/${sample.id}`)));
@@ -644,21 +645,28 @@ test("sign repetitions group with expected, available and missing counts without
   const positive = (await server.api(`/samples?sessionId=${id}`)).samples
     .filter((sample: any) => sample.labelOrdinal > 0)
     .sort((a: any, b: any) => a.endMs - b.endMs);
-  await expect(page.getByText(/QA1 · 2\/2 captured · 2 proposed/)).toBeVisible();
-  await expect(page.getByText(/QA2 · 2\/2 captured · 2 proposed/)).toBeVisible();
-  await page.getByLabel("Select all QA2 repetitions").check();
-  const qa2 = page.locator(".ui-accordion-item").filter({ hasText: "QA2" });
-  await expect(qa2.locator(".editor-item.selected")).toHaveCount(2);
+  const groupOf = (sign: string) => page.locator(".ui-accordion-item").filter({ hasText: sign });
+  await expect(groupOf("QA1").getByLabel("2 of 2 expected repetitions captured")).toBeVisible();
+  await expect(groupOf("QA1").getByLabel("2 samples awaiting review")).toBeVisible();
+  await expect(groupOf("QA2").getByLabel("2 of 2 expected repetitions captured")).toBeVisible();
+  const groupSelect = page.getByLabel("Select all QA2 repetitions");
+  // The group checkbox sits beside the accordion trigger, never inside it.
+  expect(await groupSelect.evaluate((el) => el.closest("button") === null)).toBe(true);
+  await groupSelect.check();
+  const qa2 = groupOf("QA2");
+  await expect(qa2.locator(".editor-sample-row.is-selected")).toHaveCount(2);
   await server.api(`/samples/${positive[1].id}`, json("PATCH", { state: "invalid", expectedVersion: positive[1].version }));
   await page.reload();
   await page.getByLabel("Filter by sample type").selectOption("positive");
   await expect(list(page)).toHaveCount(3);
   // A rejected repetition remains captured and counts as rejected, never missing.
-  await expect(page.getByText(/QA1 · 2\/2 captured · 1 proposed · 1 rejected/)).toBeVisible();
+  await expect(groupOf("QA1").getByLabel("2 of 2 expected repetitions captured")).toBeVisible();
+  await expect(groupOf("QA1").getByLabel("1 sample awaiting review")).toBeVisible();
+  await expect(groupOf("QA1").getByLabel("1 rejected")).toBeVisible();
   await expect(page.locator(".sample-groups").getByText(/missing/)).toHaveCount(0);
-  await expect(page.getByText(/QA2 · 2\/2 captured · 2 proposed/)).toBeVisible();
+  await expect(groupOf("QA2").getByLabel("2 of 2 expected repetitions captured")).toBeVisible();
   // The surviving first repetition keeps its original number.
-  await expect(list(page).first()).toContainText("rep 1");
+  await expect(list(page).first()).toContainText("Rep 1");
 });
 
 test("timeline resizes, panels collapse and the layout never scrolls horizontally", async ({ page }) => {
@@ -1131,15 +1139,17 @@ test("annotation overview follows the active sample and shows relabeling and UNK
   await expect(inspector.getByText("Expected label", { exact: true })).toBeVisible();
   await expect(inspector.getByText(longNepali, { exact: true })).toBeVisible();
   await page.reload();
-  await page.getByPlaceholder("Search labels...").fill("wAtEr");
+  await page.getByPlaceholder("Search labels…").fill("wAtEr");
   await expect(list(page)).toHaveCount(3);
   await expect(page.getByText(/from QA[12], QA[12]/)).toBeVisible();
-  await list(page).filter({ hasText: "manual" }).click();
+  await page.locator(".editor-sample-row")
+    .filter({ has: page.getByRole("button", { name: /Corrected label/ }) })
+    .locator("button.editor-item").click();
   await expect(inspector.getByRole("heading", { name: "पानी" })).toBeVisible();
   await button(page, "Relabel").click();
   await button(page, "Restore expected label").click();
   await expect.poll(read).toMatchObject({ effectiveSignId: "QA1" });
-  await page.getByPlaceholder("Search labels...").clear();
+  await page.getByPlaceholder("Search labels…").clear();
   await list(page).nth(1).click();
   await expect(inspector.getByRole("heading", { name: longNepali })).toBeVisible();
 
@@ -1160,7 +1170,7 @@ test("review filters show their native values and preserve bulk selection across
   const sidebar = page.getByRole("complementary", { name: "Samples" });
   const status = sidebar.getByRole("combobox", { name: "Filter by status" });
   const type = sidebar.getByRole("combobox", { name: "Filter by sample type" });
-  const search = sidebar.getByPlaceholder("Search labels...");
+  const search = sidebar.getByPlaceholder("Search labels…");
   const count = sidebar.getByRole("status");
   const rows = list(page);
 
@@ -1169,11 +1179,21 @@ test("review filters show their native values and preserve bulk selection across
   await type.selectOption("positive");
   await expect(type.locator("option:checked")).toHaveText("Type: Positive");
   await expect(rows).toHaveCount(3);
-  await button(page, "Select all (3)").press("Space");
+  await expect(rows.first()).toContainText("Rep 1");
+  await expect(page.locator(".editor-sample-row").first()).toContainText(/\d+\.\d s/);
+  expect(await rows.first().locator(".sr-only").textContent()).toBe("Proposed");
+  const selectAll = sidebar.getByRole("checkbox", { name: "Select all 3 selectable samples" });
+  await selectAll.check();
+  await expect(selectAll).toBeChecked();
   await expect(count).toHaveText("3 selected");
+  await selectAll.uncheck();
+  await expect(count).toHaveCount(0);
 
   const first = rows.first();
   await first.press("Space");
+  await expect(first).toHaveAttribute("aria-current", "true");
+  // The duration line is part of the row's click target, not dead space.
+  await page.locator(".editor-sample-row").first().locator(".editor-item-sub span").first().click();
   await expect(first).toHaveAttribute("aria-current", "true");
   await expect(count).toHaveText("1 selected");
   const water = sidebar.getByRole("checkbox", { name: /Bulk selection: .*repetition 2/ });
@@ -1188,10 +1208,21 @@ test("review filters show their native values and preserve bulk selection across
 
   await search.fill("पानी");
   await expect(rows).toHaveCount(2);
-  await expect(sidebar.locator(".editor-item.selected")).toHaveCount(2);
+  await expect(sidebar.locator(".editor-sample-row.is-selected")).toHaveCount(2);
   await expect(sidebar.locator('.editor-item[aria-current="true"]')).toHaveCount(1);
   await expect(count).toHaveText("3 selected (1 outside filter)");
-  await expect(sidebar.getByText(/QA2 · 2\/2 captured · 2 proposed/)).toBeVisible();
+  await expect(sidebar.locator(".ui-accordion-item").filter({ hasText: "QA2" })
+    .getByLabel("2 of 2 expected repetitions captured")).toBeVisible();
+  // Group statistics explain themselves on keyboard focus, not only on hover.
+  await sidebar.getByLabel("2 of 2 expected repetitions captured").first().focus();
+  await expect(page.getByRole("tooltip")).toContainText("2 of 2 expected repetitions captured");
+  // Clicking (or tapping) an icon writes the same explanation to a live region.
+  await sidebar.getByLabel("2 of 2 expected repetitions captured").first().click();
+  await expect(page.getByRole("status").filter({ hasText: "2 of 2 expected repetitions captured" })).toBeVisible();
+  await sidebar.getByLabel("2 of 2 expected repetitions captured").first().click();
+  await expect(page.getByRole("status").filter({ hasText: "2 of 2 expected repetitions captured" })).toHaveCount(0);
+  // A group whose rows are all filtered out cannot silently select hidden rows.
+  await expect(sidebar.getByRole("checkbox", { name: "Select all QA1 repetitions" })).toBeDisabled();
 
   await button(page, "Bulk trim…").click();
   const bulk = page.getByRole("region", { name: "Bulk trim" });
@@ -1205,17 +1236,24 @@ test("review filters show their native values and preserve bulk selection across
   await expect(count).toHaveText("3 selected (3 outside filter)");
   await search.clear();
   await expect(rows).toHaveCount(1);
-  await expect(rows).toContainText("rep 2");
+  await expect(rows).toContainText("Rep 2");
   await expect(rows).toHaveAttribute("aria-current", "true");
-  await expect(sidebar.locator(".editor-item.selected")).toHaveCount(0);
+  await expect(sidebar.locator(".editor-sample-row.is-selected")).toHaveCount(0);
 
   await status.selectOption("");
   await expect(status.locator("option:checked")).toHaveText("Status: All");
   await expect(rows).toHaveCount(4);
   await type.selectOption("negative");
   await expect(type.locator("option:checked")).toHaveText("Type: Negative");
-  await expect(rows.first()).toContainText("negative");
-  await expect(rows.filter({ hasText: /rep \d/ })).toHaveCount(0);
+  await expect(rows.first()).toBeVisible();
+  await expect(sidebar.getByRole("checkbox", { name: /negative at/ }).first()).toBeVisible();
+  await expect(rows.filter({ hasText: /Rep \d/ })).toHaveCount(0);
+  await expect(count).toHaveText("3 selected (3 outside filter)");
+
+  // Rejected rows are not selectable; the header control disables itself.
+  await status.selectOption("invalid");
+  const rejectedAll = sidebar.getByRole("checkbox", { name: "Select all 0 selectable samples" });
+  await expect(rejectedAll).toBeDisabled();
   await expect(count).toHaveText("3 selected (3 outside filter)");
 
   // A negative-only selection yields no eligible IDs, never an unrestricted
@@ -1324,7 +1362,12 @@ test("annotation inspector actions stay reachable and keep the workspace stable 
       await control.press("Enter");
       await expect(control).toHaveAttribute("aria-expanded", "false");
     }
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    const documentMetrics = await page.evaluate(() => ({
+      horizontal: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      vertical: document.documentElement.scrollHeight - document.documentElement.clientHeight,
+    }));
+    expect(documentMetrics.horizontal).toBeLessThanOrEqual(1);
+    expect(documentMetrics.vertical).toBeLessThanOrEqual(1);
     if (narrow) {
       await page.keyboard.press("Escape");
       await expect(inspector).toBeHidden();

@@ -47,11 +47,30 @@ of inheriting the target label's plan.
 ## Review Editor sidebars
 
 - The sample browser uses the shared native `Select` and `Input` controls.
-  Each option includes its category (`Status: Proposed`, `Type: All`). The
-  selection count includes samples outside the current filter, which are
-  counted separately. The current row and bulk selection have independent
-  indicators and accessible state. Bulk trim shows the candidates for its
-  chosen scope and applies only to annotations included in the preview.
+  Each option includes its category (`Status: Proposed`, `Type: All`). A compact
+  tri-state checkbox with an `All N` count replaces the wordy select-all button;
+  it covers only selectable rows (rejected/skipped rows stay disabled) and is
+  disabled when the filter has none. The selected count appears only when
+  non-zero and includes samples outside the current filter. The current row (surface + accent edge) and bulk selection
+  (checkbox + inset ring) have independent indicators. Bulk trim shows the
+  candidates for its chosen scope and applies only to annotations included in
+  the preview.
+- Sign groups show the Nepali label first, the English translation as a clamped
+  secondary line (full text in `title`), and the sign ID once in a small chip.
+  Coverage is a row of icon-and-number statistics (`Video` captured,
+  `CircleDashed` proposed, `CheckCircle2` approved, `XCircle` rejected, `Ban`
+  excluded, `CircleAlert` missing). Each statistic is a real button with an
+  accessible label and a shared Tooltip; activating it writes the same
+  explanation to a live status line, so touch users get the meaning without
+  hover. Zero counts are omitted. The group checkbox is a sibling of the
+  accordion trigger, never nested inside it, with a 28×28 px hit area, and acts
+  only on its currently visible selectable rows.
+- Repetition rows are two lines: `Rep N` with a shape-distinct status icon, then
+  duration plus optional manual-edit and corrected-label flags. Clicking either
+  line activates the sample; flag buttons explain themselves on click/tap. The
+  `.sr-only` helper must stay inside a positioned scroll container so it never
+  changes document height. Rejected and
+  excluded rows stay visually muted; the checkbox column handles bulk selection.
 - The inspector leads with the current Nepali label and available English
   translation (or the negative class), followed by review metadata and notes.
   The bottom `Trim`, `Relabel` and `Details` buttons disclose one section at a

@@ -39,6 +39,16 @@ Work through these points and report findings as `file:line` items. Fix or file 
 - [ ] Radix primitives are not mixed with an equivalent Base UI implementation for the same role.
 - [ ] Domain-only controls (timeline, playback, overlay) remain custom and are not replaced by generic widgets.
 
+## Dense lists and sidebars
+- [ ] Filter values state their category; native keyboard behaviour is intact.
+- [ ] Icon-only statistics have accessible names and tooltips that work on
+      hover and keyboard focus, and are not clipped by the scroll container.
+- [ ] Group/list checkboxes are separate from row/accordion activation.
+- [ ] Long Nepali labels stay primary and fully visible; secondary translations
+      may clamp but expose the full text.
+- [ ] The active item and bulk selection are distinguishable without colour
+      alone.
+
 ## Timeline interaction
 - [ ] Dragging an interval or handle moves it visibly under the pointer before release.
 - [ ] Rejecting a drag outside the track leaves no stuck state; a second drag still works.

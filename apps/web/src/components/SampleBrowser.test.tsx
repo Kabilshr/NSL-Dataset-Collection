@@ -37,15 +37,15 @@ describe("SampleBrowser repetition coverage", () => {
       sample({ id: "s1", repetitionIndex: 1, state: "proposed" }),
       sample({ id: "s2", repetitionIndex: 2, state: "invalid" }),
     ]);
-    expect(html).toContain("2/2 captured");
-    expect(html).toContain("1 rejected");
-    expect(html).not.toContain("missing");
+    expect(html).toContain("2 of 2 expected repetitions captured");
+    expect(html).toContain('aria-label="1 rejected"');
+    expect(html).not.toContain("Missing repetitions");
   });
 
   test("only an absent repetition is missing", () => {
     const html = render([sample({ id: "s1", repetitionIndex: 1, state: "proposed" })]);
-    expect(html).toContain("1/2 captured");
-    expect(html).toContain("missing 2");
+    expect(html).toContain("1 of 2 expected repetitions captured");
+    expect(html).toContain('aria-label="Missing repetitions 2"');
   });
 
   test("filtering the visible rows does not change coverage counts", () => {
@@ -54,9 +54,16 @@ describe("SampleBrowser repetition coverage", () => {
       sample({ id: "s2", repetitionIndex: 2, state: "invalid" }),
     ];
     const html = render(all, [all[1]!]);
-    expect(html).toContain("2/2 captured");
-    expect(html).toContain("1 rejected");
-    expect(html).not.toContain("rep 1</span>");
+    expect(html).toContain("2 of 2 expected repetitions captured");
+    expect(html).toContain('aria-label="1 rejected"');
+    expect(html).not.toContain("Rep 1");
+  });
+
+  test("zero-count statistics are omitted from the group header", () => {
+    const html = render([sample({ id: "s1", repetitionIndex: 1, state: "proposed" })]);
+    expect(html).toContain('aria-label="1 sample awaiting review"');
+    expect(html).not.toContain("approved");
+    expect(html).toContain('aria-label="Sign ID S1"');
   });
 
   test("corrected labels keep original sign provenance and expected counts", () => {
@@ -65,7 +72,7 @@ describe("SampleBrowser repetition coverage", () => {
       sample({ id: "s2", repetitionIndex: 2, signId: "S1", effectiveSignId: "S2", effectiveLabelNe: "पानी", state: "reviewed" }),
     ]);
     expect(html).toContain("from S1");
-    expect(html).toContain("2/2 captured");
-    expect(html).toContain("1 approved");
+    expect(html).toContain("2 of 2 expected repetitions captured");
+    expect(html).toContain('aria-label="1 approved"');
   });
 });

@@ -1,5 +1,31 @@
 # Project state
 
+## Review Editor sample sidebar refinement (2026-12-11)
+
+- Filter values keep their `Status:` / `Type:` prefixes; the earlier
+  implementation had not regressed. The select-all button became a tri-state
+  checkbox with an `All N` count, and the selected count appears only when
+  non-zero.
+- Sign groups now use a three-tier header (Nepali, clamped English, sign ID
+  chip) and focusable icon statistics with tooltips plus a hidden textual
+  summary. Group checkboxes moved outside the accordion trigger. Repetition
+  rows are two lines with a status icon and duration/edit/corrected flags.
+- Independent review blocked the first pass on three points, all fixed and
+  re-measured: `.sr-only` escaped the unpositioned sidebar and made the page
+  scroll (document height now equals viewport at 1024/1280/1512, collapsed too);
+  select-all included rejected rows (now selectable-only and disabled at zero;
+  group checkboxes act on visible selectable rows); the group checkbox was
+  13×15 px with hover-only tooltips (now 28×28, and icon buttons write a live
+  explanation on click/tap, verified with an emulated touch context).
+- Verified with synthetic data at 1512×982, 1024×768, 900×900 and 480×844.
+  Evidence: `dev-artifacts/design-audit/after/` (sidebar, explained and touch
+  captures) against `before/review-1512x982.png`.
+- Final gates on this change: 147 web tests, 36 browser tests, 36 served-application
+  tests, 13 recovery tests, production build. Physical acceptance remains pending.
+  `Impeccable`, `Interface Design` and `UI/UX Pro Max` are not installed in this
+  project; `frontend-design`, `nsl-collection-ux`, `nsl-ui-review`,
+  `nsl-responsive-editor` and `shadcn` guided the work.
+
 ## Agent and skill library enhancement (2026-12-11)
 
 - Audited 14 existing skills and 8 agent definitions. All existing NSL and

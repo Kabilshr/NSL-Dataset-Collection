@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ListChecks } from "lucide-react";
 import type { Sample, SampleDetail, SampleState, SessionDetail } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { SourcePreview, type SourcePreviewHandle } from "../components/SourcePreview";
@@ -10,6 +11,7 @@ import { ProcessPanel } from "../components/ProcessPanel";
 import { SampleBrowser } from "../components/SampleBrowser";
 import { AnnotationDetails, SampleOverview } from "../components/SampleOverview";
 import { Button } from "../components/ui/button";
+import { Checkbox } from "../components/ui/checkbox";
 import { Input, Textarea } from "../components/ui/input";
 import { Select } from "../components/ui/select";
 import { Toggle } from "../components/ui/toggle";
@@ -453,6 +455,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
   const activePosition = filtered.findIndex((s) => s.id === activeId);
   const visibleSelected = filtered.filter((s) => selectedIds.includes(s.id)).length;
+  // Only available annotations can be bulk-selected; rejected/skipped rows keep
+  // their disabled checkboxes and the header control stays disabled for them.
+  const selectableVisible = filtered.filter((s) => s.state !== "invalid" && s.state !== "skipped");
   const overview = active;
   const hasProposal = overview?.autoStartMs != null && overview.autoEndMs != null;
   const closeInspectorAction = () => {
@@ -481,7 +486,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
   const samplesPanel = (
     <div className="editor-sample-panel">
-      <Input type="search" placeholder="Search labels..." value={search}
+      <Input type="search" placeholder="Search labels…" value={search}
         onChange={(e) => setSearch(e.target.value)} aria-label="Search samples" />
       <div className="editor-filters">
         <Select value={stateFilter} onChange={(e) => setStateFilter(e.target.value as SampleState | "")} aria-label="Filter by status">
@@ -494,13 +499,32 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         </Select>
       </div>
       <div className="editor-selection">
-        <Button size="sm" onClick={() => setSelectedIds(filtered.map((s) => s.id))} disabled={!filtered.length}>
-          Select all ({filtered.length})
-        </Button>
-        <span className="hint" role="status">
-          {selectedIds.length} selected
-          {visibleSelected < selectedIds.length ? ` (${selectedIds.length - visibleSelected} outside filter)` : ""}
-        </span>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <label className="editor-select-all">
+              <Checkbox
+                checked={selectableVisible.length > 0
+                  && selectableVisible.every((sample) => selectedIds.includes(sample.id))}
+                disabled={selectableVisible.length === 0}
+                ref={(input) => {
+                  if (input) input.indeterminate = selectableVisible.some((sample) => selectedIds.includes(sample.id))
+                    && !selectableVisible.every((sample) => selectedIds.includes(sample.id));
+                }}
+                aria-label={`Select all ${selectableVisible.length} selectable samples`}
+                onChange={(event) => selectMany(selectableVisible.map((sample) => sample.id), event.currentTarget.checked)}
+              />
+              <ListChecks size={12} aria-hidden="true" />
+              <span aria-hidden="true">All {selectableVisible.length}</span>
+            </label>
+          </TooltipTrigger>
+          <TooltipContent>Select all {selectableVisible.length} selectable samples in the current filter</TooltipContent>
+        </Tooltip>
+        {selectedIds.length > 0 ? (
+          <span className="editor-selection-count" role="status">
+            {selectedIds.length} selected
+            {visibleSelected < selectedIds.length ? ` (${selectedIds.length - visibleSelected} outside filter)` : ""}
+          </span>
+        ) : null}
       </div>
       <SampleBrowser
         samples={samples}

@@ -32,6 +32,24 @@ This is a research recording station, not a commercial SaaS dashboard.
 - Session completion ends with a "Next volunteer" action that clears the previous participant's name, reference and temporary state while retaining configuration.
 - Review and exports remain administrator tools: proposed boundaries always require human approval; exports exclude material without the needed external permission and record exclusions.
 
+## Review editor samples sidebar
+
+- Keep native selects with the category inside the value (`Status: Proposed`,
+  `Type: All`); no external labels and no custom dropdown.
+- Use a tri-state select-all checkbox with an `All N` count, not a text button.
+  Show the selected count only when it is non-zero and state how many
+  selections fall outside the current filter.
+- Group headers: Nepali label first, English translation as a clamped secondary
+  line, sign ID once. Coverage is icon-and-number statistics with accessible
+  labels and tooltips; keep the textual summary available to assistive tech.
+- Put the group checkbox beside the accordion trigger, never inside it, with a
+  ≥28 px hit area and only visible selectable rows in scope.
+- Repetition rows are two lines: `Rep N` + shape-distinct status icon, then
+  duration and optional manual-edit/corrected flags. Distinguish the current
+  annotation (surface + accent edge) from bulk selection (checkbox + ring).
+- Preserve original repetition numbers, coverage maths and corrected-label
+  provenance; filtering never changes counts.
+
 ## Shared component system
 
 - Use the primitives in `apps/web/src/components/ui/` (`Button`, `Input`,

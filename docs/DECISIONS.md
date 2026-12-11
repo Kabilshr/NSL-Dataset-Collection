@@ -37,6 +37,15 @@ processing worker by default; no fixed trimming.
   consent, no retention purge, ungated source/clip streams and a narrow
   name-leak scan need a separate implementation decision.
 
+## Review Editor sample sidebar (2026-12-11)
+
+- Keep native selects and put the category in the option text. Replace the
+  select-all button with a tri-state checkbox; group checkboxes sit beside the
+  accordion trigger so selecting a group never expands it.
+- Encode coverage as focusable icon-and-number statistics with tooltips and
+  visually hidden text, not colour or prose. Repetition rows use two lines and
+  omit the repeated English label; the sign ID appears once per group.
+
 ## Review Editor sidebars (2026-12-11)
 
 - Keep the native select keyboard model and put each filter category in the
