@@ -1,5 +1,47 @@
 # Project state
 
+## Agent and skill library enhancement (2026-12-11)
+
+- Audited 14 existing skills and 8 agent definitions. All existing NSL and
+  frontend skills were retained; no duplicate agents were created.
+- Installed 14 pinned upstream skills: Superpowers (systematic-debugging,
+  verification-before-completion, dispatching-parallel-agents,
+  test-driven-development), Playwright CLI, Vercel React best practices (Vite
+  subset), six samber Go skills, and Trail of Bits differential-review plus
+  property-based-testing. Sources, revisions, licenses and adaptations are in
+  [SKILL-PROVENANCE.md](SKILL-PROVENANCE.md); license texts are in
+  `.opencode/skills/THIRD-PARTY-LICENSES/`.
+- Created six authoritative project skills: `nsl-mediapipe-pipeline`,
+  `nsl-video-processing`, `nsl-dataset-integrity`,
+  `nsl-recording-reliability`, `nsl-dataset-privacy` and
+  `nsl-dataset-ml-readiness`. The existing `frontend-capture`, `go-streaming`,
+  `sqlite-metadata`, `video-processing` and `multimodal-vision` skills remain as
+  explicitly supporting techniques.
+- Updated all eight agents with ownership, skill routing and permission
+  boundaries. `reviewer` denies edit, shell, browser and subagent actions;
+  `nsl-qa` forbids assertion weakening, skips/retries/timeouts and product-code
+  changes. The coordinator keeps the three-subagent cap and owns commits.
+- Discovery evidence: `opencode debug agents` exits 0 and lists architect,
+  backend, frontend, vision, reviewer, nsl-timeline, nsl-qa and nsl-performance.
+  `GET /api/skill` with the project directory returns 41 available skills: 34
+  project skills plus 7 global/custom skills. A frontmatter check found 34
+  project skills with matching names/descriptions. `git diff --check` passed.
+  No application code, model configuration, research data or recordings were
+  changed, and no upstream/global install script was run.
+- Unavailable or intentionally excluded: the Playwright planner/generator/healer
+  are roles in `playwright-cli/references/test-generation.md`, not separate agent
+  files; no `playwright-cli` binary or Go optional tools were installed; Vercel
+  Next.js/RSC/SSR rules were removed; the shadcn snapshot remains unpinned from
+  its earlier installation. `nsl-qa`, `nsl-timeline` and `nsl-performance` have
+  no explicit model entry in `opencode.jsonc` and rely on the default model;
+  model configuration was not edited.
+- The new privacy skill records pre-existing implementation gaps (unused
+  `scope_sharing`, caller-overridable export consent, no retention purge,
+  ungated source/clip streams, narrow name-leak scan). These were not changed by
+  this task and need a separate implementation decision.
+- Next: route work from [SKILL-ROUTING.md](SKILL-ROUTING.md); re-pin the shadcn
+  snapshot before updating it; schedule privacy/integrity gap fixes separately.
+
 ## Review Editor sidebar refinement (2026-12-11)
 
 - Native Status and Type filters, search and a selection count with a separate

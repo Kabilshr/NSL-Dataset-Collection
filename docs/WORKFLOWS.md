@@ -68,3 +68,13 @@ be cleaned while unavailable. An operator can clear one registered volume via
 `POST /api/v1/explorer/thumbnail-cache/clear` with its `volumeId`. This removes
 only Explorer thumbnail cache entries, not recordings. Cache expiry is not a
 substitute for a consent-revocation policy.
+
+## Agents and skills
+
+The coordinator owns integration, commits and the three-subagent limit. Agent
+roles, file ownership, read-only boundaries and the skill each task should load
+are in [SKILL-ROUTING.md](SKILL-ROUTING.md); upstream revisions and local
+adaptations are in [SKILL-PROVENANCE.md](SKILL-PROVENANCE.md). Load the
+authoritative `nsl-*` contract skill first and use the generic technique skills
+only as supporting references. Never weaken tests, install global tools, add
+Next.js/npm, or touch research data to complete a task.

@@ -4,6 +4,39 @@ Accepted: React/Vite/Bun, Go, SQLite, FFmpeg, on-demand Python/uv/MediaPipe; loc
 configurable external storage; three parallel development subagents by default; one
 processing worker by default; no fixed trimming.
 
+## Agent and skill library (2026-12-11)
+
+- Install upstream skills project-locally under `.opencode/skills`, pinned to a
+  recorded commit, with no plugins, MCP servers, global packages or upstream
+  install scripts. Keep license texts and a central provenance document. Remove
+  harness-specific `allowed-tools` declarations from imported skills so they
+  cannot grant tool access outside the project's agent permissions.
+- Keep the existing agent ids (`architect`, `backend`, `frontend`, `vision`,
+  `reviewer`) so the existing model assignments and provider configuration stay
+  unchanged. Map the requested `nsl-architect`/`nsl-backend`/`nsl-frontend`/
+  `nsl-vision`/`nsl-integrity-reviewer` role names to those ids in
+  `docs/SKILL-ROUTING.md` instead of creating duplicate alias agents.
+- Make the six `nsl-*` skills authoritative for NSL contracts. Retain the
+  existing generic technique skills as supporting references rather than
+  deleting them or creating a second competing contract.
+- Reuse Playwright's official plan → generate → heal workflow as roles inside
+  `nsl-qa`; the pinned upstream revision has no separate planner/generator/healer
+  agent files worth duplicating.
+- Adapt the Vercel React guide to this React 19 + Vite SPA: remove Next.js, RSC,
+  server and SSR-hydration rules, rewrite Next-specific examples, and add no
+  dependency. Do not introduce Next.js or npm.
+- Adapt Trail of Bits `differential-review` to the read-only reviewer: no file
+  report, no shell, no research data, supplied evidence only. Keep
+  `property-based-testing` but do not add a property-test dependency without
+  approval.
+- Keep the reviewer read-only (edit/shell/browser/subagent denied). QA and
+  implementation agents may never weaken assertions, delete coverage or add
+  skips/retries/timeouts to obtain a pass.
+- Record the pre-existing privacy gaps in the privacy skill rather than
+  presenting them as solved: unused `scope_sharing`, caller-overridable export
+  consent, no retention purge, ungated source/clip streams and a narrow
+  name-leak scan need a separate implementation decision.
+
 ## Review Editor sidebars (2026-12-11)
 
 - Keep the native select keyboard model and put each filter category in the
