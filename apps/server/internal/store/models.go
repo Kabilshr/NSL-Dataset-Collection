@@ -221,6 +221,7 @@ type Sample struct {
 	CorrectedLabel   string   `json:"correctedLabel,omitempty"`
 	ExpectedLabelEn  string   `json:"expectedLabelEn,omitempty"`
 	EditSource       string   `json:"editSource,omitempty"`
+	AlgorithmVersion string   `json:"algorithmVersion,omitempty"`
 	AutoStartMs      *int64   `json:"autoStartMs,omitempty"`
 	AutoEndMs        *int64   `json:"autoEndMs,omitempty"`
 	AttemptStartMs   *int64   `json:"attemptStartMs,omitempty"`

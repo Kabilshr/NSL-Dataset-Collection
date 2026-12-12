@@ -69,6 +69,16 @@ func TestNegativeCoverageIdempotentUndoRedo(t *testing.T) {
 		if n.State != "proposed" || n.NegativeClass != "other" || n.EditSource != "automatic" {
 			t.Fatalf("bad coverage negative: %+v", n)
 		}
+		payload, err := json.Marshal(n)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var listed struct {
+			AlgorithmVersion string `json:"algorithmVersion"`
+		}
+		if err := json.Unmarshal(payload, &listed); err != nil || listed.AlgorithmVersion != store.NegativeCoverageAlgorithm {
+			t.Fatalf("sample list must identify automatic coverage even with a non-UNKNOWN class: %s (%v)", payload, err)
+		}
 	}
 	if got := countNegativeOps(t, st, sample.SessionID); got != beforeOps+1 {
 		t.Fatalf("want one coverage operation, got %d", got)
@@ -264,6 +274,20 @@ func TestNegativeCoverageProtectsRejectedAttempt(t *testing.T) {
 		if n.StartMs != nil && n.EndMs != nil && *n.StartMs < 8000 && *n.EndMs > 7000 {
 			t.Fatalf("coverage overlaps rejected attempt: %+v", n)
 		}
+	}
+	afterAttempt := coverageAt(t, st, sample.SessionID, 8000, 9000)
+	start := int64(7900)
+	if _, err := st.EditAnnotation(ctx, afterAttempt.ID, store.SampleUpdate{
+		ExpectedVersion: afterAttempt.Version, StartMs: &start,
+	}, "manual"); !errors.Is(err, store.ErrInvalidBoundary) {
+		t.Fatalf("editing into the rejected attempt must fail: %v", err)
+	}
+	current, err := st.GetSample(ctx, afterAttempt.ID)
+	if err != nil || current.Version != afterAttempt.Version || current.StartMs == nil || *current.StartMs != 8000 {
+		t.Fatalf("rejected trim changed stored interval: %+v (%v)", current, err)
+	}
+	if _, err := st.CreateManualNegative(ctx, sample.SessionID, 8000, 8600, "idle", ""); err != nil {
+		t.Fatalf("a manual negative may start exactly where a protected attempt ends: %v", err)
 	}
 }
 

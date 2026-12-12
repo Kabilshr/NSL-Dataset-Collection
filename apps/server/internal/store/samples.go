@@ -25,7 +25,7 @@ func (s *Store) sampleColumns() string {
 		sm.repetition_index, sm.state, sm.start_ms, sm.end_ms, sm.start_source, sm.end_source,
 		sm.confidence, sm.uncertainty_ms, sm.negative_class, sm.version, sm.created_at_ms, sm.updated_at_ms,
 		sm.note, COALESCE(sl.label_en,''), sm.corrected_label, sm.auto_start_ms, sm.auto_end_ms,
-		sm.attempt_start_ms, sm.attempt_end_ms, sm.edit_source, sm.processing_state`
+		sm.attempt_start_ms, sm.attempt_end_ms, sm.edit_source, sm.processing_state, COALESCE(sm.algorithm_version,'')`
 }
 
 func scanSample(sc interface{ Scan(...any) error }) (Sample, error) {
@@ -34,7 +34,8 @@ func scanSample(sc interface{ Scan(...any) error }) (Sample, error) {
 	var conf sql.NullFloat64
 	err := sc.Scan(&v.ID, &v.SessionID, &v.LabelOrdinal, &v.SignID, &v.LabelNe, &v.RepetitionIndex, &v.State,
 		&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note,
-		&v.ExpectedLabelEn, &v.CorrectedLabel, &v.AutoStartMs, &v.AutoEndMs, &v.AttemptStartMs, &v.AttemptEndMs, &v.EditSource, &v.ProcessingState)
+		&v.ExpectedLabelEn, &v.CorrectedLabel, &v.AutoStartMs, &v.AutoEndMs, &v.AttemptStartMs, &v.AttemptEndMs,
+		&v.EditSource, &v.ProcessingState, &v.AlgorithmVersion)
 	if err != nil {
 		return v, err
 	}
@@ -68,7 +69,7 @@ func (s *Store) ListSamples(ctx context.Context, sessionID, state, negative stri
 	}
 	q := `SELECT ` + s.sampleColumns() + ` FROM samples sm
 		LEFT JOIN session_labels sl ON sl.session_id=sm.session_id AND sl.ordinal=sm.label_ordinal
-		WHERE ` + clause + ` ORDER BY sm.created_at_ms, sm.label_ordinal, sm.repetition_index LIMIT ? OFFSET ?`
+		WHERE ` + clause + ` ORDER BY sm.created_at_ms, sm.label_ordinal, sm.repetition_index, sm.id LIMIT ? OFFSET ?`
 	rows, err := s.db.QueryContext(ctx, q, append(args, limit, offset)...)
 	if err != nil {
 		return nil, 0, err
@@ -111,10 +112,10 @@ func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) 
 			d.Sample.EffectiveLabelEn = en
 		}
 	}
-	var anchorEvent, algorithm string
-	_ = s.db.QueryRowContext(ctx, `SELECT anchor_event_id, algorithm_version FROM samples WHERE id=?`, id).Scan(&anchorEvent, &algorithm)
-	if anchorEvent != "" || algorithm != "" {
-		d.Provenance = map[string]any{"anchorEventId": anchorEvent, "algorithmVersion": algorithm}
+	var anchorEvent string
+	_ = s.db.QueryRowContext(ctx, `SELECT anchor_event_id FROM samples WHERE id=?`, id).Scan(&anchorEvent)
+	if anchorEvent != "" || sm.AlgorithmVersion != "" {
+		d.Provenance = map[string]any{"anchorEventId": anchorEvent, "algorithmVersion": sm.AlgorithmVersion}
 	}
 	var rel, model, modelVersion string
 	if err := s.db.QueryRowContext(ctx,
@@ -355,7 +356,7 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 		if err := rows.Scan(&v.ID, &v.SessionID, &v.LabelOrdinal, &v.SignID, &v.LabelNe, &v.RepetitionIndex, &v.State,
 			&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note,
 			&v.ExpectedLabelEn, &v.CorrectedLabel, &nAutoStart, &nAutoEnd, &nAttStart, &nAttEnd,
-			&v.EditSource, &v.ProcessingState,
+			&v.EditSource, &v.ProcessingState, &v.AlgorithmVersion,
 			&v.ParticipantID, &v.ParticipantCode, &v.LabelEn, &v.SourceRelPath); err != nil {
 			return nil, nil, err
 		}

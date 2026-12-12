@@ -77,6 +77,16 @@ func (r coverageRow) reconcilable() bool {
 
 type interval struct{ s, e int64 }
 
+// A rejection spans the preceding capture boundary up to the error event.
+// Both trim validation and coverage use these half-open source intervals.
+const rejectedAttemptWindows = `
+	SELECT COALESCE((SELECT MAX(e2.client_media_ms) FROM events e2
+		WHERE e2.session_id=e.session_id AND e2.client_media_ms IS NOT NULL
+		AND e2.client_media_ms < e.client_media_ms
+		AND e2.type IN ('next','repeat','skip','repetition_done','error','label_dismissed')), 0) AS start_ms,
+		e.client_media_ms AS end_ms
+	FROM events e WHERE e.session_id=? AND e.type='error' AND e.client_media_ms IS NOT NULL`
+
 type coverageSnapshot struct {
 	Start          any
 	End            any
@@ -209,14 +219,7 @@ func (s *Store) reconcileCoverageTx(ctx context.Context, tx *sql.Tx, sessionID s
 	// Rejected attempts are protected review regions: never propose automatic
 	// negatives over them. The attempt starts at the preceding timeline
 	// boundary (same rule as boundary repair) and ends at the error event.
-	rejectedRows, err := tx.QueryContext(ctx,
-		`SELECT COALESCE((SELECT MAX(e2.client_media_ms) FROM events e2
-		   WHERE e2.session_id=e.session_id AND e2.client_media_ms IS NOT NULL
-		     AND e2.client_media_ms < e.client_media_ms
-		     AND e2.type IN ('next','repeat','skip','repetition_done','error','label_dismissed')), 0),
-		        e.client_media_ms
-		 FROM events e WHERE e.session_id=? AND e.type='error' AND e.client_media_ms IS NOT NULL`,
-		sessionID)
+	rejectedRows, err := tx.QueryContext(ctx, rejectedAttemptWindows, sessionID)
 	if err != nil {
 		return res, nil, nil, err
 	}

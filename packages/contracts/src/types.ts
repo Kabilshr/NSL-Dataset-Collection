@@ -293,6 +293,7 @@ export interface Sample {
   effectiveLabelNe?: string;
   effectiveLabelEn?: string;
   editSource?: "automatic" | "bulk" | "manual";
+  algorithmVersion?: string;
   autoStartMs?: number;
   autoEndMs?: number;
   attemptStartMs?: number;

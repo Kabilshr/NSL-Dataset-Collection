@@ -61,6 +61,15 @@ func (s *Store) overlaps(ctx context.Context, tx *sql.Tx, sessionID, sampleID st
 	return n > 0, err
 }
 
+func overlapsRejectedAttempt(ctx context.Context, tx *sql.Tx, sessionID string, start, end int64) (bool, error) {
+	var overlap bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM (`+rejectedAttemptWindows+`)
+		WHERE end_ms > start_ms AND ? < end_ms AND ? > start_ms
+	)`, sessionID, start, end).Scan(&overlap)
+	return overlap, err
+}
+
 // EditAnnotation applies an annotation edit atomically with optimistic
 // concurrency, server-side validation, attempt-window and overlap protection.
 // It never initiates media processing.
@@ -120,6 +129,13 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			}
 			if overlapping {
 				return fmt.Errorf("%w: active samples must not overlap", ErrInvalidBoundary)
+			}
+			rejected, err := overlapsRejectedAttempt(ctx, tx, sessionID, *newStart, *newEnd)
+			if err != nil {
+				return err
+			}
+			if rejected {
+				return fmt.Errorf("%w: interval overlaps a protected rejected attempt", ErrInvalidBoundary)
 			}
 		}
 		note := ""
@@ -896,12 +912,12 @@ func (s *Store) CreateManualNegative(ctx context.Context, sessionID string, star
 		if overlaps > 0 {
 			return fmt.Errorf("%w: interval overlaps an active annotation", ErrInvalidBoundary)
 		}
-		var protected int
-		_ = tx.QueryRowContext(ctx,
-			`SELECT COUNT(*) FROM events WHERE session_id=? AND type='error' AND client_media_ms BETWEEN ? AND ?`,
-			sessionID, start, end).Scan(&protected)
-		if protected > 0 {
-			return fmt.Errorf("%w: interval contains a rejected attempt", ErrInvalidBoundary)
+		protected, err := overlapsRejectedAttempt(ctx, tx, sessionID, start, end)
+		if err != nil {
+			return err
+		}
+		if protected {
+			return fmt.Errorf("%w: interval overlaps a protected rejected attempt", ErrInvalidBoundary)
 		}
 		var idx int
 		_ = tx.QueryRowContext(ctx,

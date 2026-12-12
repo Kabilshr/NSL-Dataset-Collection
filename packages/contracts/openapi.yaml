@@ -1867,6 +1867,9 @@ components:
         confidence: { type: number, minimum: 0, maximum: 1 }
         uncertaintyMs: { type: integer, format: int64 }
         negativeClass: { $ref: "#/components/schemas/NegativeClass" }
+        algorithmVersion:
+          type: string
+          description: Algorithm that produced the sample, when recorded.
         version: { type: integer }
         createdAtMs: { type: integer, format: int64 }
         updatedAtMs: { type: integer, format: int64 }
