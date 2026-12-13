@@ -14,11 +14,13 @@
 - Evidence: 52 component tests; focused Chromium and Firefox 159 browser suites
   over the served application (13/13 each); true-baseline and candidate traces
   under `dev-artifacts/project-audit/`.
-- Final gates: `bun run test`, `qa:recovery` and `build` passed. `qa:browser`
-  passed 58/62; four fake-camera/heap cases fail under current host memory
-  pressure, and a camera case also fails on the detached `b9c715a` baseline.
-  These are environmental/pre-existing and remain open rather than reported as
-  passed. Physical/researcher acceptance remains pending.
+- Final gates: `bun run test`, `qa:recovery` and `build` passed. Direct
+  `qa:browser` passed 58/62 and normally served `qa:browser:served` passed
+  59/62; the three fake-camera cases fail in both and also fail on the detached
+  `b9c715a` baseline under current host memory pressure. The direct run also
+  had one heap-observation timeout. All playback and timeline cases passed.
+  These camera failures remain open rather than reported as passed.
+  Physical/researcher acceptance remains pending.
 
 ## Project acceptance audit (2026-12-13)
 
