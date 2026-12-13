@@ -17,11 +17,13 @@ render a clip, buffer a whole file, or claim a state the video element is not in
 3. **Reflect real element state.** Play/Pause labels derive from
    `onPlay`/`onPause`/`onEnded`, not from the click handler. `onEnded` must clear
    the playing state or restart at the interval start when looping.
-4. **Interval clamping is browser-enforced** via `requestVideoFrameCallback`
-   (with a rAF fallback), comparing against the current interval in a ref so a
-   stale closure cannot enforce an old interval.
-5. **Seeking is honest.** `seekTo` sets `currentTime`, then reports `ready` on
-   `seeked`; it never leaves the controls disabled in a "Seeking…" state.
+4. **Interval ends are enforced during native playback** via
+   `requestVideoFrameCallback` (with a fallback). A paused seek is inspection:
+   it must not loop back because the target is outside an interval.
+5. **Seeking is bounded.** Keep the latest requested source timestamp; coalesce
+   `currentTime` writes and replace any queued seek while the decoder is busy.
+   Do not make every pointer sample its own asynchronous seek. Source changes
+   invalidate old events/callbacks and play results.
 6. **Modes are derived.** `proposal` mode is disabled unless
    `autoStartMs`/`autoEndMs` exist; `full` mode removes clamping; the fallback
    is the edited interval.
@@ -32,12 +34,19 @@ render a clip, buffer a whole file, or claim a state the video element is not in
    pause→resume must not re-issue the same request and leave the session stuck.
 9. **Thumbnails are source frames.** `thumbnailUrl` is documented as a source
    midpoint, never a processed clip; caches are consent- and retention-gated.
+10. **Gesture intent.** Trimming pauses and stays paused; scrub resumes prior
+    playback only when appropriate for the active scope. Outside an interval,
+    indicate source inspection explicitly. A 33 ms keyboard seek approximates
+    a frame; native frame callback timing is not a frame index.
 
 ## Layout requirements
 
 - A dedicated `role="toolbar"` playback row stays visible at 1024×768 and above;
   the video keeps `object-fit: contain` with a minimum height so the control
   stack never covers it.
+- Reserve the toggle and tabular clock widths. Internal interval seeks and an
+  eligible source-end restart retain playback intent without flashing Play.
+  Turning Loop off, pausing or beginning a trim cancels a pending restart.
 - The timeline is a separate region below the controls; no absolutely positioned
   overlay may intercept the playback buttons.
 
@@ -60,5 +69,10 @@ interactions stay custom.
 7. At every supported viewport, assert the playback toolbar's bounding box lies
    inside the viewport and `document.elementFromPoint` at the Play button's
    centre resolves inside the toolbar (no timeline interception).
+8. On decoded synthetic video, observe at least 20 native return seeks over a
+   1.2 s edited interval at 1×. Compare control boxes before, during and after
+   looping; assert one mounted video/toolbar, no in-loop pause, no overlapping
+   seeks, no unhandled media promise rejection, and ordinary pause at the end
+   after unchecking Loop. Check shorter and longer intervals separately.
 
 Fake-camera or synthetic-media results are not physical playback acceptance.

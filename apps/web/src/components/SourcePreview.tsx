@@ -1,319 +1,394 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Button } from "./ui/button";
 
 export type PreviewMode = "edited" | "proposal" | "full";
-
 export interface SourcePreviewProps {
   src: string;
-  /** Current (edited) interval, source-relative ms. */
+  sampleId?: string | null;
   startMs: number | null;
   endMs: number | null;
-  /** Automatic proposal interval, source-relative ms. */
   autoStartMs?: number | null;
   autoEndMs?: number | null;
   onPlayheadChange?: (sourceMs: number) => void;
-  /** External seek request (source-relative ms) — used by the timeline playhead. */
+  onPlayingChange?: (playing: boolean) => void;
+  /** Compatibility request for sample selection; timeline gestures use seekTo. */
   seekRequestMs?: number | null;
 }
-
 export interface SourcePreviewHandle {
   togglePlay(): void;
   seekTo(ms: number): void;
   positionMs(): number;
   toggleLoop(): void;
   getLoop(): boolean;
+  beginScrub(kind: "trim" | "playhead"): void;
+  endScrub(): void;
+  playEdited(): void;
 }
-
-type Status = "loading" | "ready" | "seeking" | "unavailable" | "decode-error" | "unsupported";
-
+type Status = "loading" | "ready" | "unavailable" | "decode-error" | "unsupported";
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
-
-function fmt(ms: number): string {
-  if (!Number.isFinite(ms) || ms < 0) return "0:00.0";
-  const total = ms / 1000;
-  const m = Math.floor(total / 60);
-  const s = total - m * 60;
-  return `${m}:${s.toFixed(1).padStart(4, "0")}`;
+function fmt(ms: number) {
+  const tenths = Math.round(Math.max(0, Number.isFinite(ms) ? ms : 0) / 100);
+  const hours = Math.floor(tenths / 36_000);
+  const minutes = Math.floor(tenths / 600) % 60;
+  const seconds = Math.floor(tenths / 10) % 60;
+  return `${String(hours).padStart(2, "0")}:${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${tenths % 10}`;
 }
 
-/** Browser-native, range-streamed preview of the immutable source recording.
- *  There is exactly one <video> element; switching samples only moves the
- *  permitted interval. No clip assets, no FFmpeg, no full-file JS buffering. */
-export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>(function SourcePreview(
-  { src, startMs, endMs, autoStartMs, autoEndMs, onPlayheadChange, seekRequestMs }: SourcePreviewProps,
-  ref,
-) {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const rafRef = useRef<number | null>(null);
-  const generationRef = useRef(0);
+/** One range-streamed immutable source. No clip assets or whole-file buffering. */
+export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>(function SourcePreview(props, ref) {
+  const { src, sampleId, startMs, endMs, autoStartMs, autoEndMs, seekRequestMs } = props;
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const latest = useRef(props);
+  latest.current = props;
   const [mode, setMode] = useState<PreviewMode>("edited");
   const [loop, setLoop] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [status, setStatus] = useState<Status>("loading");
   const [playing, setPlaying] = useState(false);
-  const [durationMs, setDurationMs] = useState(0);
+  const [, setDurationMs] = useState(0);
   const [positionMs, setPositionMs] = useState(0);
+  const [inspection, setInspection] = useState(false);
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
+  const loopRef = useRef(loop);
+  loopRef.current = loop;
+  const inspectionRef = useRef(false);
+  const generation = useRef(0);
+  const playAction = useRef(0);
+  const wantsPlayback = useRef(false);
+  const loopRestart = useRef(false);
+  const pending = useRef<number | null>(null);
+  const seekFrame = useRef<number | null>(null);
+  const resumePending = useRef(false);
+  const gesture = useRef<{ kind: "trim" | "playhead"; resume: boolean; action: number } | null>(null);
 
   const proposalAvailable = autoStartMs != null && autoEndMs != null && autoEndMs > autoStartMs;
-  const effectiveMode: PreviewMode = mode === "proposal" && !proposalAvailable ? "edited" : mode;
-
-  const interval = (() => {
-    if (effectiveMode === "full") return { start: 0, end: durationMs };
-    if (effectiveMode === "proposal" && proposalAvailable) {
-      return { start: autoStartMs!, end: autoEndMs! };
+  const effectiveMode = mode === "proposal" && !proposalAvailable ? "edited" : mode;
+  function scope(selected = modeRef.current) {
+    const p = latest.current;
+    const video = videoRef.current;
+    const duration = video && Number.isFinite(video.duration) ? video.duration * 1000 : 0;
+    if (selected === "full") return { start: 0, end: duration };
+    if (selected === "proposal" && p.autoStartMs != null && p.autoEndMs != null && p.autoEndMs > p.autoStartMs) {
+      return { start: p.autoStartMs, end: p.autoEndMs };
     }
-    if (startMs != null && endMs != null && endMs > startMs) return { start: startMs, end: endMs };
-    return { start: 0, end: durationMs };
-  })();
-  const intervalRef = useRef(interval);
-  intervalRef.current = interval;
-
-  const cancelFrame = useCallback(() => {
-    const video = videoRef.current as (HTMLVideoElement & {
-      cancelVideoFrameCallback?: (handle: number) => void;
-    }) | null;
-    if (rafRef.current != null) {
-      if (video && typeof video.cancelVideoFrameCallback === "function") {
-        video.cancelVideoFrameCallback(rafRef.current);
-      } else {
-        window.cancelAnimationFrame(rafRef.current);
-      }
-      rafRef.current = null;
-    }
-  }, []);
-
-  const seekTo = useCallback((ms: number) => {
+    return p.startMs != null && p.endMs != null && p.endMs > p.startMs
+      ? { start: p.startMs, end: p.endMs } : { start: 0, end: duration };
+  }
+  const interval = scope(effectiveMode);
+  function inspect(value: boolean) {
+    inspectionRef.current = value;
+    setInspection(value);
+  }
+  function publishPosition() {
+    // The editor already displays the latest requested scrub position. An
+    // earlier native seek completing must not pull that playhead backward.
+    if (pending.current != null) return;
+    const ms = (videoRef.current?.currentTime ?? 0) * 1000;
+    setPositionMs(Math.round(ms / 100) * 100);
+    latest.current.onPlayheadChange?.(ms);
+  }
+  function nativePlay() {
     const video = videoRef.current;
     if (!video) return;
-    const target = Math.max(0, ms / 1000);
-    try {
-      if (video.currentTime !== target) video.currentTime = target;
-    } catch {
-      setStatus("decode-error");
-      return;
-    }
-    // Seeking never disables the controls: a missed `seeked` event would
-    // otherwise strand the toolbar in a "seeking" state.
-    setStatus("ready");
-    setPositionMs(video.currentTime * 1000);
-  }, []);
-
-  const syncMetadata = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || video.readyState < HTMLMediaElement.HAVE_METADATA) return;
-    const duration = video.duration * 1000;
-    setDurationMs(Number.isFinite(duration) ? duration : 0);
-    setStatus("ready");
-    const { start } = intervalRef.current;
-    if (start > 0) seekTo(start);
-  }, [seekTo]);
-
-  // Buffered media can reach HAVE_METADATA before React observes the event.
-  useEffect(() => { syncMetadata(); }, [src, syncMetadata]);
-
-  // Interval enforcement via rVFC (fallback: timeupdate), cancelled on change/unmount.
-  useEffect(() => {
-    const video = videoRef.current as (HTMLVideoElement & {
-      requestVideoFrameCallback?: (cb: () => void) => number;
-    }) | null;
-    if (!video || status !== "ready") return () => undefined;
-    const gen = ++generationRef.current;
-    cancelFrame();
-
-    const enforce = () => {
-      if (generationRef.current !== gen) return;
-      const { end } = intervalRef.current;
-      const nowMs = video.currentTime * 1000;
-      setPositionMs(nowMs);
-      onPlayheadChange?.(nowMs);
-      if (end > 0 && nowMs >= end - 20) {
-        if (loop) {
-          video.currentTime = intervalRef.current.start / 1000;
-        } else {
-          video.pause();
-          video.currentTime = end / 1000;
-          setPlaying(false);
-        }
-      }
-      schedule();
-    };
-    const schedule = () => {
-      if (generationRef.current !== gen) return;
-      if (typeof video.requestVideoFrameCallback === "function") {
-        rafRef.current = video.requestVideoFrameCallback(() => enforce());
-      } else {
-        rafRef.current = window.requestAnimationFrame(() => enforce());
-      }
-    };
-    schedule();
-    return () => {
-      generationRef.current++;
-      cancelFrame();
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [status, loop, effectiveMode, startMs, endMs, autoStartMs, autoEndMs, durationMs]);
-
-  // Sample / interval switch: seek to the new start on the SAME element.
-  useEffect(() => {
-    if (seekRequestMs == null) return;
-    if (status === "loading" || status === "unavailable") return;
-    seekTo(seekRequestMs);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seekRequestMs]);
-
-  useImperativeHandle(ref, () => ({
-    togglePlay: () => void togglePlay(),
-    seekTo: (ms: number) => seekTo(ms),
-    positionMs: () => (videoRef.current ? videoRef.current.currentTime * 1000 : 0),
-    toggleLoop: () => setLoop(!loop),
-    getLoop: () => loop,
-  }), [seekTo, loop]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video || status === "loading" || status === "unavailable") return;
-    const target = effectiveMode === "full" ? video.currentTime * 1000 : interval.start;
-    if (effectiveMode !== "full") seekTo(target);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [startMs, endMs, autoStartMs, autoEndMs, effectiveMode]);
-
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    video.playbackRate = speed;
-  }, [speed]);
-
-  useEffect(() => {
-    return () => {
-      generationRef.current++;
-      cancelFrame();
-      const video = videoRef.current;
-      if (video) {
-        video.pause();
-        video.removeAttribute("src");
-        video.load();
-      }
-    };
-  }, [cancelFrame]);
-
-  async function togglePlay() {
-    const video = videoRef.current;
-    if (!video) return;
-    if (!video.paused) {
-      video.pause();
-      setPlaying(false);
-      return;
-    }
-    const { start, end } = interval;
-    const nowMs = video.currentTime * 1000;
-    if (nowMs < start || (end > 0 && nowMs >= end - 20)) {
-      video.currentTime = start / 1000;
-    }
-    try {
-      await video.play();
-      setPlaying(true);
-    } catch {
+    const gen = generation.current;
+    const action = playAction.current;
+    wantsPlayback.current = true;
+    void video.play().catch(() => {
+      if (gen !== generation.current || action !== playAction.current) return;
+      wantsPlayback.current = false;
+      loopRestart.current = false;
+      playingChanged(false);
       setStatus("unsupported");
+    });
+  }
+  function resumeIfSettled() {
+    const video = videoRef.current;
+    if (!video || !resumePending.current || gesture.current || pending.current != null || video.seeking) return;
+    resumePending.current = false;
+    if (!inspectionRef.current) nativePlay();
+  }
+  function flushSeek() {
+    const video = videoRef.current;
+    if (!video || video.readyState < 1 || video.seeking || pending.current == null) return;
+    const duration = Number.isFinite(video.duration) ? video.duration * 1000 : Infinity;
+    const target = Math.max(0, Math.min(duration, pending.current));
+    pending.current = null;
+    try {
+      if (Math.abs(video.currentTime * 1000 - target) > 0.01) video.currentTime = target / 1000;
+      publishPosition();
+      resumeIfSettled();
+    } catch {
+      resumePending.current = false;
+      setStatus("decode-error");
     }
   }
+  function scheduleSeek() {
+    if (seekFrame.current != null) return;
+    const gen = generation.current;
+    seekFrame.current = window.requestAnimationFrame(() => {
+      if (gen !== generation.current) return;
+      seekFrame.current = null;
+      flushSeek();
+    });
+  }
+  function stopPlayback() {
+    playAction.current++;
+    wantsPlayback.current = false;
+    resumePending.current = false;
+    if (loopRestart.current) {
+      loopRestart.current = false;
+      pending.current = null;
+      playingChanged(false);
+    }
+    videoRef.current?.pause();
+  }
+  function setLoopEnabled(enabled: boolean) {
+    loopRef.current = enabled;
+    setLoop(enabled);
+    if (!enabled && loopRestart.current) stopPlayback();
+  }
+  function seekTo(ms: number) {
+    if (!Number.isFinite(ms)) return;
+    const { start, end } = scope();
+    const outside = modeRef.current !== "full" && (ms < start || (end > 0 && ms >= end));
+    inspect(outside);
+    if (outside && !gesture.current) stopPlayback();
+    pending.current = ms;
+    scheduleSeek();
+  }
+  function syncMetadata() {
+    const video = videoRef.current;
+    if (!video || video.readyState < 1) return;
+    setDurationMs(Number.isFinite(video.duration) ? video.duration * 1000 : 0);
+    setStatus("ready");
+    scheduleSeek();
+  }
+  function playScope(selected = modeRef.current) {
+    playAction.current++;
+    wantsPlayback.current = true;
+    resumePending.current = false;
+    modeRef.current = selected;
+    setMode(selected);
+    const video = videoRef.current;
+    if (!video) return;
+    const { start, end } = scope(selected);
+    const now = pending.current ?? video.currentTime * 1000;
+    const restart = inspectionRef.current || now < start || (end > 0 && now >= end - 20);
+    inspect(false);
+    if (restart || pending.current != null || video.seeking) {
+      if (restart) pending.current = start;
+      resumePending.current = true;
+      scheduleSeek();
+    } else {
+      nativePlay();
+    }
+  }
+  function togglePlay() {
+    const video = videoRef.current;
+    if (!video) return;
+    if (!video.paused || wantsPlayback.current) stopPlayback();
+    else playScope();
+  }
+  function beginScrub(kind: "trim" | "playhead") {
+    if (gesture.current) return;
+    const resume = wantsPlayback.current || videoRef.current?.paused === false;
+    stopPlayback();
+    gesture.current = { kind, resume, action: playAction.current };
+  }
+  function endScrub() {
+    const current = gesture.current;
+    gesture.current = null;
+    if (current?.kind === "playhead" && current.resume && current.action === playAction.current && !inspectionRef.current) {
+      resumePending.current = true;
+    }
+    resumeIfSettled();
+  }
+  const operations = useRef({ seekTo, togglePlay, beginScrub, endScrub, playScope, setLoopEnabled });
+  operations.current = { seekTo, togglePlay, beginScrub, endScrub, playScope, setLoopEnabled };
+  useImperativeHandle(ref, () => ({
+    togglePlay: () => operations.current.togglePlay(),
+    seekTo: (ms) => operations.current.seekTo(ms),
+    positionMs: () => (videoRef.current?.currentTime ?? 0) * 1000,
+    toggleLoop: () => operations.current.setLoopEnabled(!loopRef.current),
+    getLoop: () => loopRef.current,
+    beginScrub: (kind) => operations.current.beginScrub(kind),
+    endScrub: () => operations.current.endScrub(),
+    playEdited: () => operations.current.playScope("edited"),
+  }), []);
 
+  // A source replacement owns a fresh generation. Draft changes never seek.
+  useEffect(() => {
+    generation.current++;
+    playAction.current++;
+    wantsPlayback.current = false;
+    loopRestart.current = false;
+    if (seekFrame.current != null) window.cancelAnimationFrame(seekFrame.current);
+    seekFrame.current = null;
+    pending.current = latest.current.seekRequestMs ?? scope().start;
+    gesture.current = null;
+    resumePending.current = false;
+    inspect(false);
+    videoRef.current?.pause();
+    setPlaying(false);
+    setStatus("loading");
+    syncMetadata();
+    return () => {
+      generation.current++;
+      if (seekFrame.current != null) window.cancelAnimationFrame(seekFrame.current);
+      seekFrame.current = null;
+    };
+  }, [src]);
+
+  useEffect(() => {
+    // Selecting an inactive clip during press-drag is part of that trim,
+    // not a separate navigation request. Its imperative boundary seek owns
+    // the target; do not replace it with the newly selected interval start.
+    if (gesture.current?.kind === "trim" || latest.current.seekRequestMs === null) return;
+    operations.current.seekTo(latest.current.seekRequestMs ?? scope().start);
+  }, [sampleId]);
+  useEffect(() => {
+    if (seekRequestMs != null) operations.current.seekTo(seekRequestMs);
+  }, [seekRequestMs]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video || status !== "ready" || !playing) return;
+    const gen = generation.current;
+    let frame = 0;
+    let stopped = false;
+    const hasVideoFrames = typeof video.requestVideoFrameCallback === "function";
+    const tick = () => {
+      if (stopped || gen !== generation.current) return;
+      if (!video.paused && !video.seeking && pending.current == null && !gesture.current && !inspectionRef.current) {
+        const { start, end } = scope();
+        if (modeRef.current !== "full" && end > 0 && video.currentTime * 1000 >= end - 20) {
+          if (loopRef.current) {
+            pending.current = start;
+            flushSeek();
+          } else {
+            stopPlayback();
+            pending.current = end;
+            flushSeek();
+          }
+        } else publishPosition();
+      }
+      frame = hasVideoFrames ? video.requestVideoFrameCallback(tick) : window.requestAnimationFrame(tick);
+    };
+    frame = hasVideoFrames ? video.requestVideoFrameCallback(tick) : window.requestAnimationFrame(tick);
+    return () => {
+      stopped = true;
+      if (hasVideoFrames) video.cancelVideoFrameCallback(frame);
+      else window.cancelAnimationFrame(frame);
+    };
+  }, [src, status, playing]);
+
+  useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = speed; }, [speed]);
+  useEffect(() => {
+    const video = videoRef.current;
+    return () => {
+      video?.pause();
+      video?.removeAttribute("src");
+      video?.load();
+    };
+  }, []);
+  function playingChanged(value: boolean) {
+    setPlaying(value);
+    latest.current.onPlayingChange?.(value);
+  }
+  function selectMode(value: PreviewMode) {
+    modeRef.current = value;
+    setMode(value);
+    inspect(false);
+    if (value !== "full") seekTo(scope(value).start);
+  }
+  function canRestartAtEnd(video: HTMLVideoElement) {
+    return video.ended && wantsPlayback.current && loopRef.current && !inspectionRef.current && !gesture.current;
+  }
+  const usable = status === "ready" || status === "unsupported";
   return (
-    <div className="stack" style={{ gap: 8 }}>
-      <video
-        ref={videoRef}
-        className="video"
-        preload="metadata"
-        playsInline
+    <div className="stack source-preview">
+      <video ref={videoRef} className="video" preload="metadata" playsInline src={src}
         aria-label="Source recording preview"
-        src={src}
-        onLoadedMetadata={syncMetadata}
-        onLoadedData={() => { if (status === "loading") syncMetadata(); }}
-        onError={() => setStatus("unavailable")}
-        onSeeked={(event) => {
-          if (!event.currentTarget.seeking) {
-            setPositionMs(event.currentTarget.currentTime * 1000);
-            setStatus("ready");
-          }
+        onLoadedMetadata={syncMetadata} onLoadedData={syncMetadata}
+        onError={() => {
+          playAction.current++;
+          resumePending.current = false;
+          wantsPlayback.current = false;
+          loopRestart.current = false;
+          playingChanged(false);
+          setStatus("unavailable");
         }}
-        onPlay={() => setPlaying(true)}
-        onPause={() => setPlaying(false)}
-        onEnded={() => {
-          // The media reached its physical end (possible in Full source mode).
-          // Reflect the real element state instead of leaving an optimistic
-          // "Pause" label on a stopped video.
-          const { start, end } = intervalRef.current;
-          if (loop && end > start) {
-            seekTo(start);
-            void videoRef.current?.play().catch(() => setPlaying(false));
-            return;
+        onSeeked={(event) => {
+          if (event.currentTarget.seeking) return;
+          publishPosition();
+          setStatus("ready");
+          if (pending.current != null) scheduleSeek();
+          else resumeIfSettled();
+        }}
+        onPlay={(event) => {
+          if (event.currentTarget.paused) return;
+          wantsPlayback.current = true;
+          loopRestart.current = false;
+          setStatus("ready");
+          playingChanged(true);
+        }}
+        onPause={(event) => {
+          if (!event.currentTarget.paused || canRestartAtEnd(event.currentTarget)) return;
+          if (!resumePending.current) wantsPlayback.current = false;
+          playingChanged(false);
+        }}
+        onEnded={(event) => {
+          if (!event.currentTarget.ended || loopRestart.current) return;
+          if (canRestartAtEnd(event.currentTarget)) {
+            loopRestart.current = true;
+            pending.current = scope().start;
+            resumePending.current = true;
+            scheduleSeek();
+          } else {
+            wantsPlayback.current = false;
+            playingChanged(false);
+            if (pending.current != null || gesture.current || inspectionRef.current) return;
+            const { end } = scope();
+            if (modeRef.current !== "full" && end > 0 && end < event.currentTarget.currentTime * 1000) {
+              pending.current = end;
+              scheduleSeek();
+            } else {
+              publishPosition();
+            }
           }
-          setPlaying(false);
-          if (end > 0) seekTo(end);
         }}
         onRateChange={(event) => setSpeed(event.currentTarget.playbackRate)}
       />
-
-      <div className="row wrap" role="group" aria-label="Preview mode">
-        <span className="hint">Mode</span>
-        {(["edited", "proposal", "full"] as PreviewMode[]).map((m) => (
-          <Button
-            key={m}
-            type="button"
-            size="sm" variant={effectiveMode === m ? "primary" : "secondary"}
-            onClick={() => setMode(m)}
-            disabled={m === "proposal" && !proposalAvailable}
-            title={m === "proposal" && !proposalAvailable ? "No automatic proposal stored for this sample" : undefined}
-          >
-            {m === "edited" ? "Edited interval" : m === "proposal" ? "Original proposal" : "Full source"}
+      <div className="row wrap source-preview-modes" role="group" aria-label="Preview mode">
+        {(["edited", "proposal", "full"] as PreviewMode[]).map((value) => (
+           <Button key={value} size="sm" variant={effectiveMode === value ? "primary" : "ghost"} aria-pressed={effectiveMode === value}
+            disabled={value === "proposal" && !proposalAvailable}
+            title={value === "proposal" && !proposalAvailable ? "No automatic proposal stored for this sample" : undefined}
+            onClick={() => selectMode(value)}>
+            {value === "edited" ? "Edited interval" : value === "proposal" ? "Original proposal" : "Full source"}
           </Button>
         ))}
       </div>
-
-      <div className="row wrap playback-toolbar" role="toolbar" aria-label="Playback">
-        <Button type="button"  onClick={() => void togglePlay()} disabled={status !== "ready"}>
-          {playing ? "Pause" : "Play"}
-        </Button>
-        <Button type="button" size="sm" onClick={() => seekTo(interval.start)} disabled={status !== "ready"}>
-          ⟵ Start
-        </Button>
-        <Button type="button" size="sm" onClick={() => seekTo(Math.max(interval.start, interval.end - 40))} disabled={status !== "ready"}>
-          End ⟶
-        </Button>
-        <label className="row" style={{ gap: 6 }}>
-          <input type="checkbox" checked={loop} onChange={(e) => setLoop(e.target.checked)} /> Loop
-        </label>
-        <select value={speed} onChange={(e) => setSpeed(Number(e.target.value))} aria-label="Playback speed">
-          {SPEEDS.map((s) => (
-            <option key={s} value={s}>
-              {s}x
-            </option>
-          ))}
+      <div className="row wrap playback-toolbar source-preview-controls" role="toolbar" aria-label="Playback">
+        <Button size="sm" className="source-preview-play" onClick={togglePlay} disabled={!usable}>{playing ? "Pause" : "Play"}</Button>
+        <Button size="sm" variant="ghost" onClick={() => seekTo(interval.start)} disabled={!usable}>⟵ Start</Button>
+        <Button size="sm" variant="ghost" onClick={() => seekTo(Math.max(interval.start, interval.end - 40))} disabled={!usable}>End ⟶</Button>
+        <label className="source-preview-loop"><input type="checkbox" checked={loop} onChange={(event) => setLoopEnabled(event.target.checked)} /> Loop</label>
+        <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))} aria-label="Playback speed">
+          {SPEEDS.map((value) => <option key={value} value={value}>{value}x</option>)}
         </select>
-        <span className="hint mono" aria-label="Playback position">
+        <span className="hint mono source-preview-time" aria-label="Playback position">
           {fmt(positionMs)} / {fmt(interval.end)} · interval {fmt(interval.end - interval.start)}
-          {effectiveMode !== "full" ? ` · from ${fmt(interval.start)}` : ""}
         </span>
       </div>
-
-      {status === "loading" ? <p className="hint">Loading source recording…</p> : null}
-      {status === "unavailable" ? (
-        <div className="banner banner-error" role="alert">
-          <span>Source recording is unavailable for this session. Nothing was generated as a fallback.</span>
-        </div>
-      ) : null}
-      {status === "decode-error" ? (
-        <div className="banner banner-error" role="alert">
-          <span>The browser could not decode this recording format.</span>
-        </div>
-      ) : null}
-      {status === "unsupported" ? (
-        <div className="banner banner-error" role="alert">
-          <span>Playback was blocked by the browser. Press Play to retry.</span>
-        </div>
-      ) : null}
-      <p className="hint">
-        Playback boundaries are enforced by the browser (±1 frame); exported clips are cut separately with FFmpeg.
+      <p className="source-preview-inspection" role="status">
+        {inspection ? `Inspecting source · Play resumes ${effectiveMode === "proposal" ? "original proposal" : "edited interval"}` : ""}
       </p>
+      {status === "loading" ? <p className="hint" role="status">Loading source recording…</p> : null}
+      {status === "unavailable" ? <p className="banner banner-error" role="alert">Source recording is unavailable. Check the recording’s storage location.</p> : null}
+      {status === "decode-error" ? <p className="banner banner-error" role="alert">The browser could not decode this recording format.</p> : null}
+      {status === "unsupported" ? <p className="banner banner-error" role="alert">Playback was blocked by the browser. Press Play to retry.</p> : null}
     </div>
   );
 });
