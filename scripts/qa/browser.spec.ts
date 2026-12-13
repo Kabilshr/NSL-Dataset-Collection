@@ -213,6 +213,24 @@ for (const failure of ["cancelled", "rejected"] as const) {
   });
 }
 
+test("marker playback: shortening End immediately after requesting End returns to the new scope", async ({ page }) => {
+  const { read } = await openMarkerInterval(page);
+  await expect(page.getByRole("checkbox", { name: "Loop", exact: true })).toBeChecked();
+  await button(page, "Play").click();
+  await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => !v.paused)).toBe(true);
+  // Request an end-adjacent seek, then move the effective end behind it.
+  await button(page, "End ⟶").click();
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await end.fill("6000");
+  await end.press("Tab");
+  await expect.poll(read).toMatchObject({ startMs: 4500, endMs: 6000 });
+  await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => ({
+    paused: v.paused, seeking: v.seeking, inScope: v.currentTime * 1000 >= 4500 - 34 && v.currentTime * 1000 <= 6000 + 34,
+  }))).toEqual({ paused: false, seeking: false, inScope: true });
+  await expect(page.getByLabel("Playback position", { exact: true })).toContainText("interval 00:00:01.5");
+  await button(page, "Pause").click();
+});
+
 test("marker playback: a delayed rejected trim on A cannot rewind B's preview", async ({ page }) => {
   const { id, target } = await openMarkerInterval(page);
   const beforeSamples = await server.api(`/samples?sessionId=${id}`);

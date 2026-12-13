@@ -9,18 +9,20 @@
 - Reproduced defects fixed: canceled/failed trim preview was not restored;
   React development Strict Mode removed the native source; a delayed failed
   trim could rewind another selected sample; scope changes during playback or
-  pending Play could leave the clock or intent stale; interval elapsed used a
-  pre-rounded source time; timeout retry lost the failed target.
-- Evidence: 52 component tests; focused Chromium and Firefox 159 browser suites
-  over the served application (13/13 each); true-baseline and candidate traces
-  under `dev-artifacts/project-audit/`.
+  pending Play could leave the clock or intent stale, including while a native
+  seek was outstanding; interval elapsed used a pre-rounded source time;
+  timeout retry lost the failed target.
+- Evidence: 55 component tests; focused Chromium and Firefox 159 browser suites
+  over the served application (14/14 each, including shortening End with an
+  outstanding seek); true-baseline and candidate traces under
+  `dev-artifacts/project-audit/`.
 - Final gates: `bun run test`, `qa:recovery` and `build` passed. Direct
   `qa:browser` passed 58/62 and normally served `qa:browser:served` passed
-  59/62; the three fake-camera cases fail in both and also fail on the detached
-  `b9c715a` baseline under current host memory pressure. The direct run also
-  had one heap-observation timeout. All playback and timeline cases passed.
-  These camera failures remain open rather than reported as passed.
-  Physical/researcher acceptance remains pending.
+  59/62; the three fake-camera cases fail in both. A representative camera case
+  also fails on the detached `b9c715a` baseline under the same host memory
+  pressure. The direct run also had one heap-observation timeout. All playback
+  and timeline cases passed. These camera failures remain open rather than
+  reported as passed. Physical/researcher acceptance remains pending.
 
 ## Project acceptance audit (2026-12-13)
 

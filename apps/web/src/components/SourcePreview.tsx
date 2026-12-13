@@ -264,8 +264,12 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     if (failedSeek.current != null) {
       const target = failedSeek.current;
       failedSeek.current = null;
-      inspect(outsideScope(target));
-      queueSeek(target, "manual");
+      const { start } = scope(selected);
+      // A failed outside-scope inspection target cannot also start playback in
+      // the edited scope. Play must derive the effective start in one click.
+      const retry = outsideScope(target) ? start : target;
+      inspect(outsideScope(retry));
+      queueSeek(retry, "manual");
       resumePending.current = true;
       scheduleSeek();
       return;
@@ -392,17 +396,36 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     // active playback must not continue outside the effective interval. The
     // clock may not freeze while video keeps advancing past a shortened end.
     const video = videoRef.current;
-    const now = pending.current ?? (video?.currentTime ?? 0) * 1000;
-    if (!video || gesture.current || pending.current != null || video.seeking) {
-      const target = pending.current;
-      if (target != null && outsideScope(target)) {
-        // The user changed scope while a seek/Play was outstanding. Keep the
-        // manual inspection target, but do not resume playback in a scope that
-        // no longer contains it; the next Play derives the current boundary.
+    if (!video || gesture.current) {
+      if (!gesture.current) inspect(outsideScope(pending.current ?? (video?.currentTime ?? 0) * 1000));
+      return;
+    }
+    const now = video.currentTime * 1000;
+    const target = pending.current ?? now;
+    if (!video.paused && modeRef.current !== "full" && outsideScope(target)) {
+      const { start, end } = scope();
+      // A native seek does not pause the element. If playback was active when
+      // the scope changed, enforce it even while a seek is outstanding.
+      if (loopRef.current && wantsPlayback.current) {
+        inspect(false);
+        resumePending.current = true;
+        queueSeek(start);
+      } else {
+        stopPlayback();
+        queueSeek(end > 0 && target >= end ? end : start);
+        inspect(false);
+      }
+      return;
+    }
+    if (pending.current != null || video.seeking) {
+      if (pending.current != null && outsideScope(pending.current)) {
+        // The user changed scope while a paused seek/Play was outstanding.
+        // Keep the manual inspection target, but do not resume playback in a
+        // scope that no longer contains it; the next Play derives the boundary.
         wantsPlayback.current = false;
         resumePending.current = false;
       }
-      if (!gesture.current) inspect(outsideScope(now));
+      inspect(outsideScope(target));
       return;
     }
     if (!video.paused && modeRef.current !== "full") {
@@ -575,10 +598,10 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))} aria-label="Playback speed">
           {SPEEDS.map((value) => <option key={value} value={value}>{value}x</option>)}
         </select>
-        <span className="hint mono source-preview-time" aria-label="Playback position">
+        <span className="hint mono source-preview-time" role="timer" aria-label="Playback position">
           {fmt(positionMs)} / {fmt(interval.end)} · interval {fmt(interval.end - interval.start)}
         </span>
-        <span className="hint mono" aria-label="Interval elapsed">
+        <span className="hint mono" role="timer" aria-label="Interval elapsed">
           elapsed {fmt(Math.min(Math.max(0, positionMs - interval.start), Math.max(0, interval.end - interval.start)))}
         </span>
       </div>

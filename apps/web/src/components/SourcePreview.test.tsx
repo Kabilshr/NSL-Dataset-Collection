@@ -323,6 +323,30 @@ describe("SourcePreview gesture and playback authority", () => {
     expect((await state()).paused).toBe(true);
   });
 
+  test("shortening the end while a playback seek is outstanding returns to the start", async () => {
+    await run("render", { startMs: 4500, endMs: 7800 });
+    await run("nativePlay");
+    await run("nativePosition", 7600);
+    await command("seekTo", 7700);
+    await run("render", { startMs: 4500, endMs: 6000 });
+    await run("frame");
+    expect((await state()).writes).toEqual([4.5]);
+    expect((await state()).paused).toBe(false);
+    expect(await page.getByText(/Inspecting source/).count()).toBe(0);
+  });
+
+  test("shortening the end while a playback seek is outstanding with Loop off stops", async () => {
+    await page.getByRole("checkbox", { name: "Loop" }).uncheck();
+    await run("render", { startMs: 4500, endMs: 7800 });
+    await run("nativePlay");
+    await run("nativePosition", 7600);
+    await command("seekTo", 7700);
+    await run("render", { startMs: 4500, endMs: 6000 });
+    await run("frame");
+    expect((await state()).writes).toEqual([6]);
+    expect((await state()).paused).toBe(true);
+  });
+
   test("a scope change during pending Play does not leave stale playback intent", async () => {
     await command("seekTo", 2300);
     await command("togglePlay");
@@ -348,6 +372,22 @@ describe("SourcePreview gesture and playback authority", () => {
     await run("frame");
     expect((await state()).writes).toEqual([2.3, 2.3]);
     expect((await state()).time).toBe(2.3);
+  });
+
+  test("Play retries a timed-out outside inspection from the interval start in one click", async () => {
+    await page.getByRole("button", { name: "Edited interval", exact: true }).click();
+    await command("seekTo", 9000);
+    await run("frame");
+    await run("monitor", 5001);
+    expect(await page.getByRole("alert").count()).toBe(1);
+    await run("nativePosition", 9000);
+    await command("togglePlay");
+    await run("frame");
+    expect((await state()).writes).toEqual([9, 1]);
+    await run("settleSeek");
+    expect((await state()).time).toBe(1);
+    expect((await state()).playCalls).toBe(1);
+    expect(await page.getByText(/Inspecting source/).count()).toBe(0);
   });
 
   test("Pause cancels resume even when an obsolete seeked event arrives", async () => {
