@@ -1,5 +1,14 @@
 # Project state
 
+## Project acceptance audit (2026-12-13)
+
+See [PROJECT-AUDIT.md](PROJECT-AUDIT.md). The isolated `b676d78` baseline passed
+the established automated gates. Short recorder-native seeks passed in the
+served Chrome editor, but the reported playback stall remains a P0 acceptance
+blocker. Synthetic audit cases also reproduced conflicting chunk publication
+and destructive recovery metadata updates on an unavailable volume. Physical
+collection and production dataset export are not yet cleared.
+
 ## Professional review timeline and playback stability
 
 - Baseline `09428ac` already had live trim and move geometry, source-relative
