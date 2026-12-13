@@ -31,6 +31,18 @@
   Warm ruler pointer-to-`seeked` on the 24 s fixture was 13.7/16.2 ms
   p50/p95 before and 15.7/17.5 ms after; this is native seek completion,
   not frame presentation or a long-recording benchmark.
+- Final application commit `88e07cd`: `bun run test` (209 web tests, contracts,
+  typecheck, Go tests and vet), `QA_CHROME_CHANNEL=chrome bun run qa:browser`
+  (54), `QA_CHROME_CHANNEL=chrome bun run qa:browser:served` (54),
+  `bun run qa:recovery` (13) and production build passed. The served 1.2 s
+  trace has 1,618 measurements with stationary controls.
+- The served 20-minute synthetic source sought to 15:00 on the original video,
+  preserving annotations. A real pointer scrub resumed at 2,505 ms after
+  previewing 2,400 ms; a later trim paused on 4,200 ms, committed exactly once
+  and stayed paused. A 3 px approach snapped and saved 6,000 ms across 24 s
+  and 9 s windows. At 480 px the negative lane needs internal scrolling at the
+  default height; an emulated phone test scrolled to the lane and saved
+  `[19,400,22,000)` in one gesture.
 
 ## Review navigation, split progress, proposal commit and camera gate (2026-12-11)
 
