@@ -55,6 +55,14 @@ Work through these points and report findings as `file:line` items. Fix or file 
 - [ ] Attempt-window constraints show a readable message instead of a silent snap-back.
 - [ ] Positive and negative/UNKNOWN lanes are separate; historical bars are non-interactive.
 - [ ] Ruler scrubbing and the playhead grip seek without creating revisions.
+- [ ] Snap controls and guides are visible/accessible, and the saved millisecond
+      matches the guide. Protected/rejected coverage is distinguishable without colour.
+- [ ] Trim time, signed adjustment and duration agree with the inspector and
+      source preview; the feedback cannot intercept the pointer.
+- [ ] Manual navigation does not fight Follow playhead. Context actions have
+      pointer, keyboard and touch entry points and invoke the existing handlers.
+- [ ] Browser evidence covers all six editor sizes, including open contextual
+      actions, independent timeline navigation, and actionable playback scope.
 
 ## Function
 - [ ] Data comes from the API; loading, empty and error states exist for every async view.

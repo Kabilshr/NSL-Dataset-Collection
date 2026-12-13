@@ -103,6 +103,18 @@ annotation versioning, negative reconciliation, Explorer data handling, and the
 pixel-persisted timeline separator (it participates in the editor's flex/grid
 workspace; replacing it with percentage panels would change the layout model).
 
+## Review timeline workbench
+
+The review toolbar uses shared Buttons, Toggles, Sliders and Tooltips. The
+source ruler, thumbnails, positive and negative lanes, historical marks,
+activity and playhead use the same visible time range. The action bar stays
+outside this resizable area. Active focus, bulk selection, draft coverage and
+read-only history use distinct treatments in the existing dark palette.
+
+Annotation actions use the shared Button in a viewport-bounded native dialog
+with focus containment and return. Right-click and the toolbar trigger open the
+same actions; no new review or mutation handler is introduced by the menu.
+
 ## Removed
 
 - `apps/web/src/components/BulkTrimRange.tsx` (custom pointer slider).

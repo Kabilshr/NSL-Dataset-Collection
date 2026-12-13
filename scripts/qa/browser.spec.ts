@@ -335,6 +335,200 @@ test("playback controls recover when the initial metadata event is missed", asyn
   await expect.poll(() => page.locator("video").evaluate((video: HTMLVideoElement) => video.paused)).toBe(false);
 });
 
+for (const [durationMs, cycles] of [[1_200, 20], [450, 5], [2_400, 5]] as const) {
+  test(`real 1× interval loop at ${durationMs} ms: stable controls over ${cycles} cycles`, async ({ page }, testInfo) => {
+    const id = await reviewFixture(server, box.dir, importId);
+    const samples = (await server.api(`/samples?sessionId=${id}`)).samples;
+    const first = samples.find((sample: any) => sample.labelOrdinal > 0 && sample.startMs === 0);
+    const persisted = await server.api(`/samples/${first.id}`, json("PATCH", {
+      expectedVersion: first.version, startMs: 0, endMs: durationMs,
+    }));
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await openEditor(page, id);
+    const playback = page.getByRole("toolbar", { name: "Playback" });
+    const video = page.locator("video");
+    await expect(playback).toHaveCount(1);
+    await expect(video).toHaveCount(1);
+    const loop = playback.getByRole("checkbox", { name: "Loop" });
+    await expect(loop).toBeChecked();
+    await expect(playback.getByLabel("Playback speed")).toHaveValue("1");
+    await expect.poll(() => video.evaluate((el: HTMLVideoElement) => ({
+      ready: el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !el.seeking,
+      atStart: el.currentTime === 0, rate: el.playbackRate,
+    }))).toEqual({ ready: true, atStart: true, rate: 1 });
+
+    const probe = await page.evaluateHandle(() => {
+      const video = document.querySelector("video")!;
+      const toolbar = document.querySelector('[role="toolbar"][aria-label="Playback"]')!;
+      const events: Array<{ name: string; at: number; mediaMs: number; paused: boolean; phase: string }> = [];
+      const seeks: Array<{ at: number; destinationMs: number; priorPeakMs: number }> = [];
+      const geometry: Record<string, { firstMs: number; lastMs: number; count: number; controls: Record<string, number[]> }> = {};
+      const invalidLabels: Array<{ at: number; label: string; mediaMs: number }> = [];
+      const renderedFrames: Array<{ at: number; mediaMs: number; phase: string }> = [];
+      const rejections: string[] = [];
+      let phase = "before";
+      let cycleWaiter: { count: number; resolve: () => void } | undefined;
+      let outstanding = false;
+      let overlappingSeeks = 0;
+      let remounted = false;
+      let peak = 0;
+      let raf = 0;
+      let videoFrame = 0;
+      const started = performance.now();
+      const clock = () => Math.round(performance.now() - started);
+      const time = () => Math.round(video.currentTime * 1000);
+      const playbackToggle = () => [...toolbar.querySelectorAll("button")].find(el => /^(Play|Pause)$/.test(el.textContent?.trim() ?? ""));
+      function sample() {
+        remounted ||= document.querySelectorAll("video").length !== 1
+          || document.querySelector("video") !== video
+          || document.querySelectorAll('[role="toolbar"][aria-label="Playback"]').length !== 1
+          || document.querySelector('[role="toolbar"][aria-label="Playback"]') !== toolbar;
+        if (!video.seeking && phase === "running") peak = Math.max(peak, time());
+        const toggle = playbackToggle();
+        const label = toggle?.textContent?.trim() ?? "";
+        if (phase === "running" && (video.paused || label !== "Pause")) {
+          if (invalidLabels.length < 20) invalidLabels.push({ at: clock(), label, mediaMs: time() });
+        }
+        const buttons = [...toolbar.querySelectorAll("button")];
+        const nodes = {
+          toggle,
+          start: buttons.find(el => el.textContent?.includes("Start")),
+          end: buttons.find(el => el.textContent?.includes("End")),
+          loop: toolbar.querySelector('input[type="checkbox"]')?.closest("label"),
+          speed: toolbar.querySelector('[aria-label="Playback speed"]'),
+          time: toolbar.querySelector('[aria-label="Playback position"]'),
+        };
+        const controls = Object.fromEntries(Object.entries(nodes).map(([key, element]) => {
+          const rect = element?.getBoundingClientRect();
+          return [key, rect ? [rect.x, rect.y, rect.width, rect.height] : []];
+        }));
+        const key = JSON.stringify(controls);
+        const at = clock();
+        const entry = geometry[key] ??= { firstMs: at, lastMs: at, count: 0, controls };
+        entry.count++;
+        entry.lastMs = at;
+      }
+      const listener = (event: Event) => {
+        const at = clock();
+        events.push({ name: event.type, at, mediaMs: time(), paused: video.paused, phase });
+        if (event.type === "seeking") {
+          if (outstanding) overlappingSeeks++;
+          outstanding = true;
+        }
+        if (event.type === "seeked") {
+          outstanding = false;
+          if (phase === "running") seeks.push({ at, destinationMs: time(), priorPeakMs: peak });
+          if (cycleWaiter && seeks.length >= cycleWaiter.count) {
+            cycleWaiter.resolve();
+            cycleWaiter = undefined;
+          }
+          peak = 0;
+        }
+      };
+      const eventNames = ["play", "playing", "pause", "waiting", "seeking", "seeked", "ended", "ratechange", "error"];
+      for (const event of eventNames) video.addEventListener(event, listener);
+      const loop = toolbar.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+      const loopChanged = () => { if (!loop.checked) phase = "stopping"; };
+      loop.addEventListener("change", loopChanged);
+      const reject = (event: PromiseRejectionEvent) => rejections.push(String(event.reason));
+      window.addEventListener("unhandledrejection", reject);
+      const frame = () => { sample(); raf = requestAnimationFrame(frame); };
+      frame();
+      const onVideoFrame: VideoFrameRequestCallback = (_now, metadata) => {
+        renderedFrames.push({ at: clock(), mediaMs: Math.round(metadata.mediaTime * 1000), phase });
+        videoFrame = video.requestVideoFrameCallback(onVideoFrame);
+      };
+      videoFrame = video.requestVideoFrameCallback(onVideoFrame);
+      return {
+        seeks,
+        async waitForCycles(count: number) {
+          // A 20-cycle 1.2 s run takes at least ~24 s of real media time.
+          // Use the test's existing deadline rather than the 8 s action timeout.
+          if (seeks.length < count) await new Promise<void>((resolve) => { cycleWaiter = { count, resolve }; });
+        },
+        setPhase: (next: string) => { phase = next; },
+        stop: () => {
+          cancelAnimationFrame(raf);
+          video.cancelVideoFrameCallback(videoFrame);
+          sample();
+          loop.removeEventListener("change", loopChanged);
+          for (const event of eventNames) video.removeEventListener(event, listener);
+          window.removeEventListener("unhandledrejection", reject);
+          return { events, seeks, renderedFrames, geometry: Object.values(geometry), invalidLabels, rejections, remounted, overlappingSeeks, outstanding };
+        },
+      };
+    });
+
+    let capturedLoopCount = 0;
+    let trace: Awaited<ReturnType<typeof traceResult>>;
+    function traceResult() {
+      return probe.evaluate((measurement) => measurement.stop());
+    }
+    try {
+      await playback.getByRole("button", { name: "Play", exact: true }).click();
+      await expect(playback.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+      await probe.evaluate((measurement) => measurement.setPhase("running"));
+      await probe.evaluate((measurement, count) => measurement.waitForCycles(count), cycles);
+      capturedLoopCount = await probe.evaluate((measurement) => measurement.seeks.length);
+      await loop.uncheck();
+      await expect.poll(() => video.evaluate((el: HTMLVideoElement) => ({
+        paused: el.paused, seeking: el.seeking, mediaMs: Math.round(el.currentTime * 1000),
+      }))).toEqual({ paused: true, seeking: false, mediaMs: durationMs });
+      await expect(playback.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+    } finally {
+      trace = await traceResult();
+      const path = testInfo.outputPath(`playback-${durationMs}ms-native-trace.json`);
+      await Bun.write(path, JSON.stringify({ durationMs, cycles, capturedLoopCount, pageErrors, ...trace }, null, 2));
+      await testInfo.attach(`playback-${durationMs}ms-native-trace`, {
+        path, contentType: "application/json",
+      });
+      await probe.dispose();
+    }
+    expect(capturedLoopCount).toBeGreaterThanOrEqual(cycles);
+    for (const jump of trace.seeks) {
+      expect(jump.destinationMs).toBeLessThanOrEqual(85); // one 12 fps fixture frame
+      expect(jump.priorPeakMs).toBeGreaterThanOrEqual(durationMs - 150);
+    }
+    expect(trace.events.filter(event => event.name === "play")).toHaveLength(1);
+    expect(trace.events.filter(event => event.name === "pause")).toHaveLength(1);
+    expect(trace.events.filter(event => event.phase === "stopping" && event.name === "seeked" && event.mediaMs < durationMs - 85)).toEqual([]);
+    expect(trace.events.filter(event => event.name === "ended" || event.name === "error")).toEqual([]);
+    expect(trace.renderedFrames.filter(frame => frame.phase === "running" && frame.mediaMs < 100).length).toBeGreaterThanOrEqual(cycles);
+    expect(trace.overlappingSeeks).toBe(0);
+    expect(trace.outstanding).toBe(false);
+    expect(trace.invalidLabels).toEqual([]);
+    expect(trace.remounted).toBe(false);
+    expect(trace.rejections).toEqual([]);
+    expect(pageErrors).toEqual([]);
+    expect(trace.geometry).toHaveLength(1);
+    expect(Object.values(trace.geometry[0].controls).every(rect => rect[2] > 0 && rect[3] > 0)).toBe(true);
+    expect(await server.api(`/samples/${first.id}`)).toEqual(persisted);
+  });
+}
+
+test("Loop off reaches the edited end even when it is between the last frame and source EOF", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const sample = await server.post(`/sessions/${id}/negatives`, {
+    startMs: 22_600, endMs: 23_995, negativeClass: "idle",
+  });
+  await openEditor(page, id);
+  await page.locator(`.timeline-interval[data-sample-id="${sample.id}"]`).click();
+  const toolbar = page.getByRole("toolbar", { name: "Playback" });
+  const video = page.locator("video");
+  const position = () => video.evaluate((el: HTMLVideoElement) => el.seeking ? null : Math.round(el.currentTime * 1000));
+  await expect.poll(position).toBe(sample.startMs);
+  await toolbar.getByRole("button", { name: "End ⟶" }).click();
+  await expect.poll(position).toBe(sample.endMs - 40);
+  await toolbar.getByRole("button", { name: "⟵ Start" }).click();
+  await expect.poll(position).toBe(sample.startMs);
+  await toolbar.getByRole("checkbox", { name: "Loop" }).uncheck();
+  await toolbar.getByRole("button", { name: "Play", exact: true }).click();
+  await expect(toolbar.getByRole("button", { name: "Pause", exact: true })).toBeVisible();
+  await expect(toolbar.getByRole("button", { name: "Play", exact: true })).toBeVisible();
+  await expect.poll(position).toBe(sample.endMs);
+});
+
 test("editor autosave, persisted history, reset, label correction, approval and rejection", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   await openEditor(page, id);
@@ -556,6 +750,11 @@ for (const [name, selector, delta] of [
       await list(page).nth(1).click();
     }
     const before = await persisted();
+    const revisions = await versionsOf(sample.id);
+    const activeClip = page.locator(`.timeline-interval[data-sample-id="${sample.id}"]`);
+    await expect(activeClip).toHaveClass(/\bactive\b/);
+    const originalBox = await activeClip.boundingBox();
+    if (!originalBox) throw new Error("Missing active interval geometry");
     const handle = await page.locator(selector).boundingBox();
     if (!handle) throw new Error(`Missing drag target ${selector}`);
     const lane = await page.locator(".timeline-body").boundingBox();
@@ -573,9 +772,16 @@ for (const [name, selector, delta] of [
     await page.mouse.move(x + delta, y, { steps: 5 });
     await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(expectedStart));
     await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue(String(expectedEnd));
+    await expect.poll(async () => {
+      const live = (await activeClip.boundingBox())!;
+      const left = originalBox.x + (name === "end handle" ? 0 : delta);
+      const right = originalBox.x + originalBox.width + (name === "start handle" ? 0 : delta);
+      return Math.max(Math.abs(live.x - left), Math.abs(live.x + live.width - right));
+    }).toBeLessThanOrEqual(1);
     await page.keyboard.press("Escape");
     await page.mouse.up();
     expect(await persisted()).toMatchObject({ version: before.version, startMs: before.startMs, endMs: before.endMs });
+    expect(await versionsOf(sample.id)).toBe(revisions);
     const saved = page.waitForResponse((r) => r.url().endsWith(`/samples/${sample.id}`) && r.request().method() === "PATCH");
     await page.mouse.move(x, y);
     await page.mouse.down();
@@ -585,13 +791,27 @@ for (const [name, selector, delta] of [
     const after = await persisted();
     expect(after.version).toBe(before.version + 1);
     expect(after).toMatchObject({ startMs: expectedStart, endMs: expectedEnd });
+    expect(await versionsOf(sample.id)).toBe(revisions + 1);
     expect(after.startMs !== before.startMs).toBe(name !== "end handle");
     expect(after.endMs !== before.endMs).toBe(name !== "start handle");
     if (name === "whole interval") expect(after.startMs - before.startMs).toBe(after.endMs - before.endMs);
     await button(page, "Undo").click();
     await expect.poll(persisted).toMatchObject({ startMs: before.startMs, endMs: before.endMs });
+    const undone = await persisted();
+    expect(undone.version).toBeGreaterThan(after.version);
+    expect(undone.versions).toHaveLength(revisions + 2);
+    expect(undone.versions[0]).toMatchObject({
+      source: "undo", version: undone.version, startMs: before.startMs, endMs: before.endMs,
+    });
     await button(page, "Redo").click();
     await expect.poll(persisted).toMatchObject({ startMs: expectedStart, endMs: expectedEnd });
+    const redone = await persisted();
+    expect(redone.version).toBeGreaterThan(undone.version);
+    expect(redone.versions).toHaveLength(revisions + 3);
+    expect(redone.versions[0]).toMatchObject({
+      source: "redo", version: redone.version, startMs: expectedStart, endMs: expectedEnd,
+    });
+    await page.reload();
     await openEditor(page, id);
     await list(page).nth(1).click();
     await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(expectedStart));
@@ -921,7 +1141,10 @@ test("playback controls reflect the real video element and stay clickable at eve
   await openEditor(page, id);
   const video = page.locator("video");
   await expect(video).toHaveCount(1);
+  await expect(video).toHaveCSS("object-fit", "contain");
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.readyState)).toBeGreaterThanOrEqual(2);
   const play = page.getByRole("button", { name: "Play", exact: true });
+  const geometry = [];
   for (const [width, height] of allViewports) {
     await page.setViewportSize({ width, height });
     await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(width);
@@ -935,6 +1158,17 @@ test("playback controls reflect the real video element and stay clickable at eve
     expect(box).not.toBeNull();
     expect(box!.y + box!.height).toBeLessThanOrEqual(height + 1);
     expect(box!.y).toBeGreaterThanOrEqual(0);
+    const timeline = await page.locator(".timeline").boundingBox();
+    const frame = await video.boundingBox();
+    const actions = await page.locator(".editor-actions").boundingBox();
+    if (!timeline || !frame || !actions) throw new Error(`Missing review workspace geometry at ${width}×${height}`);
+    expect(frame.height).toBeGreaterThanOrEqual(120);
+    expect(frame.x).toBeGreaterThanOrEqual(0);
+    expect(frame.x + frame.width).toBeLessThanOrEqual(width + 1);
+    expect(frame.y + frame.height).toBeLessThanOrEqual(box!.y + 1);
+    expect(box!.y + box!.height).toBeLessThanOrEqual(timeline.y + 1);
+    expect(timeline.y + timeline.height).toBeLessThanOrEqual(actions.y + 1);
+    expect(actions.y + actions.height).toBeLessThanOrEqual(height + 1);
     const playBox = await page.getByRole("button", { name: /Play|Pause/, exact: true }).boundingBox();
     expect(playBox).not.toBeNull();
     const probe = await page.evaluate(({ x, y }) => {
@@ -946,7 +1180,9 @@ test("playback controls reflect the real video element and stay clickable at eve
       };
     }, { x: playBox!.x + playBox!.width / 2, y: playBox!.y + playBox!.height / 2 });
     expect(probe.hit, `${width}x${height} ${JSON.stringify(probe)}`).toBe(true);
+    geometry.push({ width, height, frame, toolbar: box, timeline, actions, play: playBox });
   }
+  await Bun.write(join(artifacts, "review-timeline-geometry.json"), JSON.stringify(geometry, null, 2));
   await page.setViewportSize({ width: 1440, height: 900 });
   await play.click();
   await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused)).toBe(false);
@@ -964,6 +1200,9 @@ test("playback controls reflect the real video element and stay clickable at eve
   await page.getByRole("button", { name: "⟵ Start" }).click();
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await expect.poll(() => video.evaluate((el: HTMLVideoElement) => el.paused), { timeout: 15_000 }).toBe(true);
+  // The first synthetic interval ends at 4.5 s, not at the 24 s source end.
+  await expect.poll(() => video.evaluate((el: HTMLVideoElement) =>
+    el.seeking ? null : Math.round(el.currentTime * 1000))).toBe(4_500);
 });
 
 test("narrow and mobile layouts use sheets, keep the action bar and avoid overflow", async ({ page }) => {
@@ -1100,6 +1339,12 @@ test("timeline drags move the interval live, then persist exactly once", async (
   await expect.poll(async () => (await interval.boundingBox())?.x ?? 0).toBeGreaterThan(before.x + 5);
   await expect.poll(async () => (await interval.boundingBox())?.width ?? 0).toBeLessThan(before.width - 5);
   const startDuring = Number(await page.getByLabel("Start (ms)", { exact: true }).inputValue());
+  const feedback = page.getByLabel("Draft interval feedback");
+  await expect(feedback).toContainText(`+${startDuring - target.startMs} ms`);
+  await expect(feedback).toContainText(`${target.endMs - startDuring} ms retained`);
+  await expect.poll(() => page.locator("video").evaluate(
+    (video: HTMLVideoElement, start: number) => Math.abs(video.currentTime * 1000 - start), startDuring,
+  )).toBeLessThan(85);
   await page.mouse.up();
 
   const read = () => server.api(`/samples/${target.id}`);
@@ -1139,6 +1384,42 @@ test("timeline drags move the interval live, then persist exactly once", async (
   await page.getByLabel("Filter by sample type").selectOption("positive");
   await list(page).nth(1).click();
   await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String((await read()).startMs));
+});
+
+test("a cancelled touch trim restores the interval and leaves the next gesture usable", async ({ page, context }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const sample = samples.find((candidate: any) => candidate.signId === "QA1" && candidate.repetitionIndex === 2);
+  const read = () => server.api(`/samples/${sample.id}`);
+  const before = await read();
+  const revisions = await versionsOf(sample.id);
+  await page.setViewportSize({ width: 480, height: 844 });
+  await visit(page, `review/${id}`);
+  const clip = page.locator(`.timeline-interval[data-sample-id="${sample.id}"]`);
+  await clip.click();
+  await expect(clip).toHaveClass(/\bactive\b/);
+  const handle = clip.getByRole("slider", { name: "Drag start" });
+  await expect(handle).toHaveAttribute("aria-valuenow", String(sample.startMs));
+  const bounds = (await handle.boundingBox())!;
+  const x = Math.round(bounds.x + bounds.width / 2);
+  const y = Math.round(bounds.y + bounds.height / 2);
+  const cdp = await context.newCDPSession(page);
+  try {
+    // Chromium dispatches a trusted touch stream (including pointercancel), not a DOM event shim.
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x + 26, y }] });
+    await expect.poll(async () => Number(await handle.getAttribute("aria-valuenow"))).toBeGreaterThan(sample.startMs);
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchCancel", touchPoints: [] });
+    await expect(handle).toHaveAttribute("aria-valuenow", String(sample.startMs));
+    expect(await read()).toEqual(before);
+    expect(await versionsOf(sample.id)).toBe(revisions);
+  } finally {
+    await cdp.detach();
+  }
+  await dragBy(page, handle, 26);
+  await expect.poll(read).toMatchObject({ version: sample.version + 1, endMs: sample.endMs });
+  expect((await read()).startMs).toBeGreaterThan(sample.startMs);
+  expect(await versionsOf(sample.id)).toBe(revisions + 1);
 });
 
 test("whole-interval movement works within the attempt window and reports clamping", async ({ page }) => {
@@ -1229,9 +1510,55 @@ test("automatic UNKNOWN coverage reconciles when a positive expands, and undo re
   await expect.poll(async () => (await server.api(`/samples/${coverageId}`)).state).toBe("proposed");
 });
 
+test("a saved trim moves the adjacent automatic UNKNOWN edge in the timeline without reload", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const readSamples = () => server.api(`/samples?sessionId=${id}`);
+  const { samples } = await readSamples();
+  const target = samples.find((sample: any) => sample.signId === "QA1" && sample.repetitionIndex === 2);
+  expect(target.startMs).toBe(4_500);
+  await server.api(`/samples/${target.id}`, json("PATCH", { expectedVersion: target.version, startMs: 5_500 }));
+  const unknown = (await readSamples()).samples.find((sample: any) =>
+    sample.negativeClass === "unknown" && sample.state === "proposed" && sample.startMs === 4_500);
+  expect(unknown).toMatchObject({ startMs: 4_500, endMs: 5_500 });
+
+  await openEditor(page, id);
+  await list(page).nth(1).click();
+  const positiveClip = page.locator(`.timeline-interval[data-sample-id="${target.id}"]`);
+  const unknownClip = page.locator(`.timeline-interval[data-sample-id="${unknown.id}"][data-lane="negative"]`);
+  const edgeGap = () => page.evaluate(({ positive, negative }) => {
+    const left = document.querySelector(`.timeline-interval[data-sample-id="${positive}"]`)!.getBoundingClientRect().left;
+    const right = document.querySelector(`.timeline-interval[data-sample-id="${negative}"]`)!.getBoundingClientRect().right;
+    return Math.abs(left - right);
+  }, { positive: target.id, negative: unknown.id });
+  await expect(positiveClip).toHaveClass(/\bactive\b/);
+  await expect(unknownClip).toBeVisible();
+  await expect.poll(edgeGap).toBeLessThanOrEqual(1);
+  const previousWidth = (await unknownClip.boundingBox())!.width;
+  await button(page, "Trim").click();
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  await start.fill("5100");
+  await start.press("Tab");
+
+  await expect.poll(() => server.api(`/samples/${target.id}`)).toMatchObject({
+    startMs: 5_100, endMs: target.endMs, version: target.version + 2,
+  });
+  await expect.poll(() => server.api(`/samples/${unknown.id}`)).toMatchObject({
+    startMs: 4_500, endMs: 5_100, state: "proposed", version: unknown.version + 1,
+  });
+  await expect(unknownClip).toBeVisible();
+  // The gap went from 1000 ms to 600 ms in the same view, not just "somewhat smaller".
+  await expect.poll(async () => Math.abs((await unknownClip.boundingBox())!.width - previousWidth * 0.6)).toBeLessThanOrEqual(1);
+  await expect.poll(edgeGap).toBeLessThanOrEqual(1);
+});
+
 test("negative annotations drag in their own lane without touching positives", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   const created = await server.post(`/sessions/${id}/negatives`, { startMs: 20_000, endMs: 22_000, negativeClass: "idle" });
+  const readPositives = async () => (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .map(({ id, startMs, endMs, version, state }: any) => ({ id, startMs, endMs, version, state }))
+    .sort((a: { id: string }, b: { id: string }) => a.id.localeCompare(b.id));
+  const positiveBefore = await readPositives();
   await openEditor(page, id);
   await page.getByLabel("Filter by sample type").selectOption("all");
   const lane = page.locator('[data-lane="negative"]');
@@ -1248,9 +1575,49 @@ test("negative annotations drag in their own lane without touching positives", a
   const negative = await read();
   expect(negative.startMs).toBe(20_000);
   expect(negative.endMs).toBeGreaterThan(22_000);
+  expect(negative.version).toBe(created.version + 1);
   // Positive annotations are unaffected by the negative lane drag.
-  const positives = (await server.api(`/samples?sessionId=${id}`)).samples.filter((sample: any) => sample.labelOrdinal > 0);
+  const positives = await readPositives();
   expect(positives.every((sample: any) => sample.state !== "invalid")).toBe(true);
+  expect(positives).toEqual(positiveBefore);
+});
+
+test("a rejected attempt is marked in source time and blocks an adjacent negative trim", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId, "rejected-tail.webm", true, { rejectedTail: true });
+  const { events } = await server.api(`/sessions/${id}/timeline`);
+  expect(events.find((event: any) => event.type === "error")).toMatchObject({ seq: 5, mediaMs: 20_000 });
+  const negative = await server.post(`/sessions/${id}/negatives`, {
+    startMs: 20_000, endMs: 21_500, negativeClass: "idle",
+  });
+  const read = () => server.api(`/samples/${negative.id}`);
+  const before = await read();
+  const revisions = await versionsOf(negative.id);
+  await openEditor(page, id);
+  const clip = page.locator(`.timeline-interval[data-sample-id="${negative.id}"]`);
+  const mark = page.locator(".timeline").getByLabel(/rejected attempt/i);
+  await expect(mark).toBeVisible();
+  const ruler = page.getByRole("slider", { name: "Seek ruler" });
+  const tickGeometry = (await ruler.boundingBox())!;
+  const region = (await mark.boundingBox())!;
+  expect(Math.abs(region.x - (tickGeometry.x + tickGeometry.width * 18 / 24))).toBeLessThanOrEqual(1);
+  expect(Math.abs(region.width - tickGeometry.width * 2 / 24)).toBeLessThanOrEqual(1);
+  await expect(mark.getByRole("slider")).toHaveCount(0);
+
+  await clip.click();
+  await expect(clip).toHaveClass(/\bactive\b/);
+  const handle = clip.getByRole("slider", { name: "Drag start" });
+  await expect(handle).toHaveAttribute("aria-valuenow", "20000");
+  const bounds = (await handle.boundingBox())!;
+  const x = bounds.x + bounds.width / 2;
+  const y = bounds.y + bounds.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x - 60, y, { steps: 6 });
+  await expect(page.locator(".timeline-message")).toContainText(/protected|rejected/i);
+  await expect(handle).toHaveAttribute("aria-valuenow", "20000");
+  await page.mouse.up();
+  expect(await read()).toEqual(before);
+  expect(await versionsOf(negative.id)).toBe(revisions);
 });
 
 test("zoomed and replayed timelines stay draggable at every viewport", async ({ page }) => {
@@ -1273,13 +1640,135 @@ test("zoomed and replayed timelines stay draggable at every viewport", async ({ 
     await page.mouse.move(handle.x + handle.width / 2 + 12, handle.y + handle.height / 2, { steps: 4 });
     await page.mouse.up();
     await expect.poll(async () => (await server.api(`/samples/${target.id}`)).startMs).toBeGreaterThan(before.startMs);
+    expect(await server.api(`/samples/${target.id}`)).toMatchObject({
+      endMs: before.endMs, version: before.version + 1,
+    });
     await expect(page.getByRole("toolbar", { name: "Playback" })).toBeVisible();
   }
+});
+
+test("timeline snapping commits the exact ruler tick instead of the nearby pointer time", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const sample = samples.find((candidate: any) => candidate.signId === "QA1" && candidate.repetitionIndex === 2);
+  expect(sample).toMatchObject({ startMs: 4_500, endMs: 9_000 });
+  await openEditor(page, id);
+  await list(page).nth(1).click();
+  const snap = button(page, "Snap");
+  await expect(snap).toHaveAttribute("aria-pressed", "true");
+  const clip = page.locator(`.timeline-interval[data-sample-id="${sample.id}"]`);
+  const handle = clip.getByRole("slider", { name: "Drag start" });
+  const ruler = (await page.getByRole("slider", { name: "Seek ruler" }).boundingBox())!;
+  const revisions = await versionsOf(sample.id);
+  const read = () => server.api(`/samples/${sample.id}`);
+  const bounds = (await handle.boundingBox())!;
+  const x = Math.round(bounds.x + bounds.width / 2);
+  const y = Math.round(bounds.y + bounds.height / 2);
+  // End three screen pixels past the 6 s tick; it is inside the snap radius
+  // but plainly a different time from the anchor on the 24-second fit view.
+  const move = Math.round(ruler.width * 1_500 / 24_000) + 3;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + move, y, { steps: 8 });
+  await expect(handle).toHaveAttribute("aria-valuenow", "6000");
+  const preview = page.getByRole("img", { name: /^UNKNOWN draft: coverage opened/ });
+  await expect(preview).toBeVisible();
+  expect(await read()).toMatchObject({ startMs: 4_500, endMs: 9_000, version: sample.version });
+  await page.mouse.up();
+  await expect.poll(read).toMatchObject({ startMs: 6_000, endMs: 9_000, version: sample.version + 1 });
+  await expect(preview).toHaveCount(0);
+  expect(await versionsOf(sample.id)).toBe(revisions + 1);
+
+  await button(page, "Undo").click();
+  await expect(handle).toHaveAttribute("aria-valuenow", "4500");
+  await snap.click();
+  await expect(snap).toHaveAttribute("aria-pressed", "false");
+  const undone = await read();
+  await dragBy(page, handle, move);
+  await expect.poll(read).toMatchObject({
+    startMs: 4_500 + Math.round(24_000 * move / ruler.width), endMs: 9_000, version: undone.version + 1,
+  });
+  expect(await versionsOf(sample.id)).toBe(revisions + 3);
+  await expect(handle).not.toHaveAttribute("aria-disabled", "true");
+  await handle.press("Home");
+  await expect.poll(read).toMatchObject({ startMs: 4_500, endMs: 9_000, version: undone.version + 2 });
+  expect(await versionsOf(sample.id)).toBe(revisions + 4);
+});
+
+test("wheel zoom anchors source time, horizontal wheel pans, and Fit restores geometry without editing", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const read = () => server.api(`/samples?sessionId=${id}`);
+  const before = await read();
+  const sample = before.samples.find((candidate: any) => candidate.signId === "QA2" && candidate.repetitionIndex === 1);
+  const clip = page.locator(`.timeline-interval[data-sample-id="${sample.id}"]`);
+  await expect(clip).toBeVisible();
+  const initialClip = (await clip.boundingBox())!;
+  const centre = initialClip.x + initialClip.width / 2;
+  const ruler = (await page.getByRole("slider", { name: "Seek ruler" }).boundingBox())!;
+  const playhead = page.getByRole("slider", { name: "Playhead" });
+  const timeBefore = await playhead.getAttribute("aria-valuenow");
+  await page.mouse.move(centre, ruler.y + ruler.height / 2);
+  await page.keyboard.down("Control");
+  try {
+    await page.mouse.wheel(0, -180);
+  } finally {
+    await page.keyboard.up("Control");
+  }
+  await expect.poll(async () => (await clip.boundingBox())?.width ?? 0).toBeGreaterThan(initialClip.width);
+  const zoomed = (await clip.boundingBox())!;
+  expect(Math.abs(zoomed.x + zoomed.width / 2 - centre)).toBeLessThanOrEqual(1);
+  await page.mouse.wheel(80, 0);
+  await expect.poll(async () => (await clip.boundingBox())?.x ?? Infinity).toBeLessThan(zoomed.x - 5);
+  expect(Math.abs((await clip.boundingBox())!.width - zoomed.width)).toBeLessThanOrEqual(1);
+  await button(page, "Fit").click();
+  await expect.poll(() => clip.boundingBox()).toEqual(initialClip);
+  await expect(playhead).toHaveAttribute("aria-valuenow", timeBefore!);
+  expect(await read()).toEqual(before);
+});
+
+test("Follow playhead pans during real playback and manual pan turns it off without edits", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const read = () => server.api(`/samples?sessionId=${id}`);
+  const before = await read();
+  const next = before.samples.find((candidate: any) => candidate.signId === "QA1" && candidate.repetitionIndex === 2);
+  await button(page, "Full source").click();
+  await button(page, "Zoom sample").click();
+  const ruler = page.getByRole("slider", { name: "Seek ruler" });
+  const bounds = (await ruler.boundingBox())!;
+  const clip = page.locator(`.timeline-interval[data-sample-id="${next.id}"]`);
+  const originalX = (await clip.boundingBox())!.x;
+  const follow = button(page, "Follow playhead");
+  await expect(follow).toHaveAttribute("aria-pressed", "false");
+  await follow.click();
+  await page.mouse.click(Math.round(bounds.x + bounds.width * 0.91), Math.round(bounds.y + bounds.height / 2));
+  const video = page.locator("video");
+  const time = () => video.evaluate((el: HTMLVideoElement) => el.currentTime);
+  await expect.poll(time).toBeGreaterThan(8);
+  const pausedAt = await time();
+  expect((await clip.boundingBox())!.x).toBe(originalX); // paused seeks do not pan
+  await button(page, "Play").click();
+  await expect.poll(time).toBeGreaterThan(pausedAt);
+  await expect.poll(async () => (await clip.boundingBox())?.x ?? Infinity).toBeLessThan(originalX - 30);
+  await expect(follow).toHaveAttribute("aria-pressed", "true");
+  await button(page, "Pause").click();
+  await button(page, "Pan right").click();
+  await expect(follow).toHaveAttribute("aria-pressed", "false");
+  expect(await read()).toEqual(before);
 });
 
 test("ruler scrubbing and the playhead grip seek without creating revisions", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   await openEditor(page, id);
+  const samples = () => server.api(`/samples?sessionId=${id}`);
+  const original = await samples();
+  const sampleWrites: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname.startsWith("/api/v1/samples/")) {
+      sampleWrites.push(request.url());
+    }
+  });
   const ruler = page.getByRole("slider", { name: "Seek ruler" });
   const rb = await ruler.boundingBox();
   const playhead = page.getByRole("slider", { name: "Playhead" });
@@ -1292,12 +1781,51 @@ test("ruler scrubbing and the playhead grip seek without creating revisions", as
   const grip = await page.locator(".timeline-playhead-grip").boundingBox();
   await page.mouse.move(grip!.x + grip!.width / 2, grip!.y + grip!.height / 2);
   await page.mouse.down();
-  await page.mouse.move(grip!.x + grip!.width / 2 - 40, grip!.y + grip!.height / 2, { steps: 5 });
+  // Pull the grip itself back near the first frame; a short left move from
+  // the 70% ruler point cannot reach the sub-500 ms expectation.
+  await page.mouse.move(rb!.x + rb!.width * 0.01, grip!.y + grip!.height / 2, { steps: 5 });
   await page.mouse.up();
   await expect.poll(async () => Number(await playhead.getAttribute("aria-valuenow"))).toBeLessThan(before + 500);
+
+  // Full-source scrubbing must seek the actual decoder, not just move the ARIA value.
+  await button(page, "Full source").click();
+  await button(page, "Fit").click();
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  const node = await video.elementHandle();
+  const state = () => video.evaluate((el: HTMLVideoElement) => ({
+    ms: Math.round(el.currentTime * 1000),
+    ready: el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !el.seeking,
+    path: new URL(el.currentSrc).pathname,
+  }));
+  const fit = (await ruler.boundingBox())!;
+  const errorMs = Math.ceil(24_000 / fit.width); // at most one CSS pixel of input rounding
+  const decodedAt = async (targetMs: number) => {
+    await expect.poll(async () => {
+      const { ms, ready, path } = await state();
+      return { ready, path, accurate: Math.abs(ms - targetMs) <= errorMs };
+    }).toEqual({ ready: true, path: `/api/v1/sessions/${id}/source`, accurate: true });
+  };
+  for (const [fraction, targetMs] of [[0.25, 6_000], [0.75, 18_000]]) {
+    await page.mouse.click(Math.round(fit.x + fit.width * fraction), Math.round(fit.y + fit.height / 2));
+    await decodedAt(targetMs);
+  }
+  await dragBy(page, page.locator(".timeline-playhead-grip"), -fit.width / 10);
+  await decodedAt(15_600);
+  expect(await video.evaluate((el, first) => el === first, node)).toBe(true);
+  await node?.dispose();
+  expect(await samples()).toEqual(original);
+  expect(sampleWrites).toEqual([]);
 });
 
 test("Settings reports the running frontend and backend build identifiers", async ({ page }) => {
+  const servedAssets = new Set<string>();
+  page.on("response", (response) => {
+    const url = new URL(response.url());
+    if (response.ok() && url.origin === server.address && url.pathname.startsWith("/assets/")) {
+      servedAssets.add(url.pathname.slice(1));
+    }
+  });
   await visit(page, "settings");
   await expect(page.getByTestId("build-frontend")).toContainText(/Frontend [0-9a-z]+/);
   await expect(page.getByTestId("build-backend")).toContainText(/Backend [0-9a-z]+/);
@@ -1306,6 +1834,9 @@ test("Settings reports the running frontend and backend build identifiers", asyn
   await expect(page.getByTestId("build-mismatch")).toHaveCount(0);
   const meta = await page.locator('meta[name="nsl-build"]').getAttribute("content");
   expect(meta).toMatch(/^[0-9a-f]{7,}$/);
+  const health = await server.api("/health");
+  expect(health.commit).toBe(meta);
+  expect([...servedAssets]).toEqual(expect.arrayContaining([health.web.main, health.web.css]));
 });
 
 test("annotation overview follows the active sample and shows relabeling and UNKNOWN context", async ({ page }) => {
@@ -1482,6 +2013,63 @@ test("review filters show their native values and preserve bulk selection across
     await expect(bulk.getByText("No affected samples")).toBeVisible();
   }
   expect(bulkRequests).toEqual([]);
+});
+
+test("the timeline can keep an approved clip active while the sidebar shows Proposed", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const candidate = samples.find((sample: any) => sample.signId === "QA2" && sample.repetitionIndex === 2);
+  const approved = await server.api(`/samples/${candidate.id}`, json("PATCH", {
+    state: "reviewed", expectedVersion: candidate.version,
+  }));
+  await visit(page, `review/${id}`);
+  const status = page.getByRole("combobox", { name: "Filter by status" });
+  await expect(status).toHaveValue("proposed");
+  await page.getByLabel("Filter by sample type").selectOption("positive");
+  await expect(list(page)).toHaveCount(3);
+  const inspector = page.getByRole("complementary", { name: "Annotation inspector" });
+  await expect(inspector.getByRole("heading", { name: longNepali })).toBeVisible();
+  const clip = page.locator(`.timeline-interval[data-sample-id="${approved.id}"]`);
+  await clip.click();
+  await expect(clip).toHaveClass(/\bactive\b/);
+  await expect(inspector.getByRole("heading", { name: "पानी" })).toBeVisible();
+  await expect(status).toHaveValue("proposed");
+  await expect(list(page)).toHaveCount(3);
+  await expect.poll(() => page.locator("video").evaluate((el: HTMLVideoElement) =>
+    el.seeking || el.readyState < 2 ? null : Math.round(el.currentTime * 1000))).toBe(approved.startMs);
+  expect(await server.api(`/samples/${approved.id}`)).toEqual(approved);
+});
+
+test("the annotation context menu is reachable at phone width and Escape creates no revision", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const read = () => server.api(`/samples?sessionId=${id}`);
+  const before = await read();
+  const target = before.samples.find((sample: any) => sample.signId === "QA2" && sample.repetitionIndex === 2);
+  await page.setViewportSize({ width: 480, height: 844 });
+  await visit(page, `review/${id}`);
+  const clip = page.locator(`.timeline-interval[data-sample-id="${target.id}"]`);
+  await clip.click({ button: "right" });
+  const menu = page.getByRole("dialog", { name: /^Annotation actions:/ });
+  await expect(menu.getByRole("menu", { name: "Annotation actions" })).toBeVisible();
+  const bounds = await menu.boundingBox();
+  if (!bounds) throw new Error("Missing annotation menu geometry");
+  expect(bounds.x).toBeGreaterThanOrEqual(0);
+  expect(bounds.y).toBeGreaterThanOrEqual(0);
+  expect(bounds.x + bounds.width).toBeLessThanOrEqual(480);
+  expect(bounds.y + bounds.height).toBeLessThanOrEqual(844);
+  const items = menu.getByRole("menuitem");
+  await expect(items.first()).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(items.nth(1)).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(menu.getByRole("menuitem", { name: "Close" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toBeHidden();
+  await button(page, "Annotation actions").press("Enter");
+  await expect(menu).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Close" }).press("Enter");
+  await expect(menu).toBeHidden();
+  expect(await read()).toEqual(before);
 });
 
 test("approval and rejection cannot target a previous annotation while a new one loads", async ({ page }) => {

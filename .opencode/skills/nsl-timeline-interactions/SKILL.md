@@ -51,6 +51,30 @@ mutation, not a visual gesture.
 8. **Protected intervals stay protected.** Overlap and rejected-attempt rules are
    enforced server-side; the UI must surface the skip reason instead of retrying.
 
+## Editing, selection and navigation
+
+- Apply trim and move on the immutable source millisecond axis. Clamp to the
+  verified source duration, the attempt window when present and protected
+  claims. Half-open intervals can touch. A whole-interval move retains duration
+  and never ripples into neighboring signs. Do not widen legacy attempt windows.
+- Show live geometry, inspector bounds, preview footage and adjustment feedback
+  from transient state. Keep it out of blur-save and decision paths. Return only
+  the final changed bounds through the versioned commit; keep the server's
+  rejection visible and drop the preview if it fails.
+- A selectable annotation can become the inspector target regardless of the
+  Samples filter. Active target and bulk selection are independent; Cmd/Ctrl
+  toggles a bulk item and Shift selects a chronological range.
+- Snap at a five-CSS-pixel tolerance, translated to source time from the current
+  track measurement. Never substitute a snap that makes an illegal interval.
+  The guide and final edit use the same snapped millisecond value.
+- Automatic coverage is identified by `negative-coverage-v1`, `editSource:
+  automatic` and `state: proposed`; UNKNOWN and other class labels alone do not
+  establish provenance. Draft gaps never write. After a successful edit, read
+  the affected coverage from the server without requiring a reload.
+- Freeze the coordinate map for a pointer gesture. The ruler, thumbnails,
+  lanes, protected marks, activity and playhead always share the visible
+  source range. Panning or zooming changes only that range.
+
 ## Geometry rules
 
 - Convert client X to milliseconds with the measured track (or half-track)

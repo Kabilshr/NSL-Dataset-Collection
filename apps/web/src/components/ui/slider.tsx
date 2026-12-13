@@ -11,9 +11,10 @@ export const Slider = forwardRef<
   React.ComponentPropsWithoutRef<typeof SliderPrimitive.Root> & {
     /** Optional human-readable value text for each thumb. */
     thumbAriaText?: (index: number, value: number) => string;
+    thumbAriaLabel?: (index: number) => string;
   }
 >(
-  function Slider({ className, value, defaultValue, thumbAriaText, ...props }, ref) {
+  function Slider({ className, value, defaultValue, thumbAriaText, thumbAriaLabel, ...props }, ref) {
     const thumbs: number[] = value ?? defaultValue ?? [0];
     return (
       <SliderPrimitive.Root
@@ -30,7 +31,7 @@ export const Slider = forwardRef<
           <SliderPrimitive.Thumb
             key={index}
             className="ui-slider-thumb"
-            aria-label={index === 0 ? "Beginning removal handle" : "Ending removal handle"}
+            aria-label={thumbAriaLabel?.(index) ?? (index === 0 ? "Beginning removal handle" : "Ending removal handle")}
             aria-valuetext={thumbAriaText?.(index, thumbs[index] ?? 0)}
           />
         ))}

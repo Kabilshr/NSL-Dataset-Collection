@@ -50,8 +50,9 @@ over unchanged.
 - Bulk trim = one double-ended slider bound to two absolute removal offsets
   (beginning/end), with preview counts and per-sample skip reasons; reapplying
   with different offsets must be computed from the automatic proposal values.
-- Keyboard: Space play/pause, I/O set boundaries, ←/→ frame step (approximate;
-  rVFC when available), Shift+←/→ larger seek, J/K previous/next sample,
+- Keyboard: Space play/pause, I/O draft boundaries, ←/→ approximate 33 ms step
+  (variable-rate source frames may differ), Shift+←/→ seek 1 s, J next sample,
+  K previous sample,
   A approve+advance (only after save succeeded), R reject, L loop, Ctrl/Cmd+Z
   undo, Ctrl/Cmd+Shift+Z redo, Esc cancel interaction. Same handlers as buttons.
 - Processing = explicit "Process approved clips" (session/selected/all-retries);

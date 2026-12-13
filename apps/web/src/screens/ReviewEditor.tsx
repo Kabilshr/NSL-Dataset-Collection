@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ListChecks } from "lucide-react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Ellipsis, ListChecks } from "lucide-react";
 import type { Sample, SampleDetail, SampleState, SessionDetail } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { SourcePreview, type SourcePreviewHandle } from "../components/SourcePreview";
 import { Timeline } from "../components/Timeline";
+import { TimelineAnnotationMenu, type AnnotationMenuAction } from "../components/TimelineAnnotationMenu";
 import { BulkTrimPanel } from "../components/BulkTrimPanel";
 import { ActivityTrack, type ActivityPoints } from "../components/ActivityTrack";
 import { NEGATIVE_CLASSES, NegativePanel } from "../components/NegativePanel";
@@ -12,6 +13,7 @@ import { SampleBrowser } from "../components/SampleBrowser";
 import { SampleOverview, AnnotationDetails } from "../components/SampleOverview";
 import { ReviewProgress } from "../components/ReviewProgress";
 import { reviewProgress } from "../lib/review-progress";
+import { rejectedAttemptRanges, timelineSelectionRange } from "../lib/review-timeline";
 import { Button } from "../components/ui/button";
 import { Checkbox } from "../components/ui/checkbox";
 import { Input, Textarea } from "../components/ui/input";
@@ -34,6 +36,7 @@ const STATE_FILTERS: Array<{ value: SampleState | ""; label: string }> = [
 
 const INSPECTOR_ACTIONS = ["Trim", "Relabel", "Details"] as const;
 type InspectorAction = typeof INSPECTOR_ACTIONS[number];
+const ReviewSampleBrowser = memo(SampleBrowser);
 
 export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack: () => void }) {
   const { api, notify, refreshStats } = useApp();
@@ -51,9 +54,12 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const active = loadedAnnotation?.id === activeId && loadedAnnotation.sessionId === sessionId ? loadedAnnotation : null;
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [draft, setDraft] = useState<{ start: string; end: string; note: string }>({ start: "", end: "", note: "" });
+  const [gestureDraft, setGestureDraft] = useState<{ id: string; start: string; end: string } | null>(null);
+  const [annotationMenu, setAnnotationMenu] = useState<{ id: string; x: number; y: number } | null>(null);
   const [saveState, setSaveState] = useState<SaveState>("idle");
   const [error, setError] = useState<string | null>(null);
   const [playheadMs, setPlayheadMs] = useState(0);
+  const [playing, setPlaying] = useState(false);
   const [seekRequest, setSeekRequest] = useState<number | null>(null);
   const [zoom, setZoom] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
   const [thumbCount, setThumbCount] = useState(40);
@@ -62,12 +68,17 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const [showProcess, setShowProcess] = useState(false);
   const [showActivity, setShowActivity] = useState(false);
   const [activity, setActivity] = useState<ActivityPoints>([]);
+  const [protectedRanges, setProtectedRanges] = useState<Array<{ start: number; end: number }>>([]);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [labelChoice, setLabelChoice] = useState("");
   const [inspectorAction, setInspectorAction] = useState<InspectorAction | null>(null);
   const requestedSample = useRef<string | null>(null);
+  const selectionRequest = useRef(0);
+  const previousFilter = useRef("");
+  const selectionAnchor = useRef<string | null>(null);
+  const listRequest = useRef(0);
+  const timelineEditing = useRef(false);
   const samplesRef = useRef<Sample[]>([]);
-  samplesRef.current = samples;
   const commitQueue = useRef<Promise<unknown>>(Promise.resolve());
   const [narrow, setNarrow] = useState(false);
   const [leftOpen, setLeftOpen] = useState(true);
@@ -82,9 +93,12 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
   const durationMs = useMemo(() => {
     if (detail?.durationMs) return detail.durationMs;
-    const ends = samples.map((s) => s.endMs ?? 0);
-    return ends.length > 0 ? Math.max(...ends) + 1000 : 0;
+    return samples.length ? samples.reduce((end, sample) => Math.max(end, sample.endMs ?? 0), 0) + 1000 : 0;
   }, [detail, samples]);
+  const verifiedDuration = detail?.durationMs ?? 0;
+  const timelineView = useMemo(() => zoom.end > zoom.start ? zoom : (
+    { start: 0, end: Math.max(1000, durationMs) }
+  ), [durationMs, zoom]);
 
   const filtered = useMemo(() => {
     const query = search.trim().toLowerCase();
@@ -105,14 +119,24 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   }, [samples, search, stateFilter, classFilter]);
 
   const loadSamples = useCallback(async () => {
+    const request = ++listRequest.current;
     try {
-      const [session, page] = await Promise.all([
+      const [session, first] = await Promise.all([
         api.getSession(sessionId),
-        api.listSamples({ sessionId, limit: 500 }),
+        api.listSamples({ sessionId, limit: 500, offset: 0 }),
       ]);
+      const rows = first.samples.slice();
+      let total = first.total;
+      while (rows.length < total) {
+        const page = await api.listSamples({ sessionId, limit: 500, offset: rows.length });
+        if (!page.samples.length || request !== listRequest.current) break;
+        rows.push(...page.samples);
+        total = page.total;
+      }
+      if (request !== listRequest.current) return;
       const vocabulary = new Map(session.labels.map((label) => [label.signId, label]));
       setDetail(session);
-      setSamples(page.samples.map((row) => {
+      const next = rows.map((row) => {
         if (row.labelOrdinal === 0) return row;
         const signId = row.correctedLabel || row.signId;
         const label = vocabulary.get(signId);
@@ -122,16 +146,29 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           effectiveLabelNe: label?.labelNe ?? row.effectiveLabelNe,
           effectiveLabelEn: label?.labelEn ?? row.effectiveLabelEn,
         };
-      }));
+      });
+      samplesRef.current = next;
+      setSamples(next);
       setZoom((z) => (z.end > z.start ? z : { start: 0, end: session.durationMs ?? 0 }));
     } catch (err) {
-      setError(errorMessage(err));
+      if (request === listRequest.current) setError(errorMessage(err));
     }
   }, [api, sessionId]);
 
   useEffect(() => {
     void loadSamples();
+    return () => { listRequest.current++; };
   }, [loadSamples]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void api.getTimeline(sessionId).then(({ events }) => {
+      if (!cancelled) setProtectedRanges(rejectedAttemptRanges(events ?? []));
+    }).catch((error: unknown) => {
+      if (!cancelled) setError(`Could not load protected attempts: ${errorMessage(error)}`);
+    });
+    return () => { cancelled = true; };
+  }, [api, sessionId]);
 
   useEffect(() => {
     window.localStorage.setItem("nsl.editor.timelineHeight", String(timelineHeight));
@@ -176,35 +213,48 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     event.currentTarget.releasePointerCapture?.(event.pointerId);
   }, []);
 
-  const selectSample = useCallback(async (id: string, replaceSelection = true) => {
+  const selectSample = useCallback(async (id: string, replaceSelection = true, seek = true) => {
+    const request = ++selectionRequest.current;
     requestedSample.current = id;
+    setSeekRequest(null);
     setActiveId(id);
     if (replaceSelection) setSelectedIds([id]);
     setSaveState("idle");
     try {
-      const sample = await api.getSample(id);
-      if (requestedSample.current !== id) return;
+      let sample = await api.getSample(id);
+      if (request !== selectionRequest.current) return;
+      if (samplesRef.current.some((row) => row.id === id && row.version > sample.version)) {
+        sample = await api.getSample(id);
+        if (request !== selectionRequest.current) return;
+      }
       setActive(sample);
       setInspectorAction((action) => action === "Details" ? null : action);
       setDraft({ start: String(sample.startMs ?? ""), end: String(sample.endMs ?? ""), note: sample.note ?? "" });
       setLabelChoice(sample.effectiveSignId ?? sample.signId ?? "");
-      if (sample.startMs != null) {
+      if (seek && sample.startMs != null) {
         setSeekRequest(sample.startMs);
         setPlayheadMs(sample.startMs);
+      } else {
+        setSeekRequest(null);
       }
     } catch (err) {
-      setError(errorMessage(err));
+      if (request === selectionRequest.current) setError(errorMessage(err));
     }
   }, [api]);
 
-  // Auto-select the first filtered sample when nothing is active.
+  // A filter change should move the inspector into the new list. A click in
+  // the timeline can subsequently inspect an annotation outside that list.
   useEffect(() => {
-    if (activeId && filtered.some((s) => s.id === activeId)) return;
+    const filter = JSON.stringify([stateFilter, classFilter, search]);
+    const filterChanged = filter !== previousFilter.current;
+    previousFilter.current = filter;
+    if (activeId && (filterChanged ? filtered : samples).some((sample) => sample.id === activeId)) return;
     const first = filtered[0];
     if (first) void selectSample(first.id, activeId === null);
-  }, [filtered, activeId, selectSample]);
+  }, [activeId, classFilter, filtered, samples, search, selectSample, stateFilter]);
 
   const mergeDetail = useCallback((next: SampleDetail) => {
+    listRequest.current++;
     if (requestedSample.current === next.id) setActive(next);
     const replace = (list: Sample[]) => list.map((s) => (s.id === next.id ? next : s));
     // The next queued gesture can begin before React renders this update.
@@ -223,7 +273,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     overrides?: { state?: SampleState; negativeClass?: string },
     base = active,
   ): Promise<SampleDetail | null> => {
-    if (!base || requestedSample.current !== base.id) return null;
+    if (!base || requestedSample.current !== base.id || timelineEditing.current) return null;
     const start = Number.parseInt(draft.start, 10);
     const end = Number.parseInt(draft.end, 10);
     const patch: Record<string, unknown> = { expectedVersion: base.version };
@@ -242,6 +292,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
         setSaveState("saved");
       }
+      if (patch.startMs !== undefined || patch.endMs !== undefined || patch.state || patch.negativeClass) {
+        await loadSamples();
+      }
       void refreshStats();
       return next;
     } catch (err) {
@@ -251,7 +304,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       }
       return null;
     }
-  }, [active, api, draft, mergeDetail, refreshStats]);
+  }, [active, api, draft, loadSamples, mergeDetail, refreshStats]);
 
   const advance = useCallback((fromId: string) => {
     const index = filtered.findIndex((s) => s.id === fromId);
@@ -285,16 +338,22 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       const target = samplesRef.current.find((s) => s.id === id);
       if (!target || target.sessionId !== sessionId) return { ok: false, message: "This annotation is no longer loaded." };
       const noteChanged = note !== undefined && note !== (target.note ?? "");
+      const boundsChanged = target.startMs !== start || target.endMs !== end;
       // Committing identical bounds and note is a no-op: no revision, no flicker.
-      if (target.startMs === start && target.endMs === end && !noteChanged) {
+      if (!boundsChanged && !noteChanged) {
         if (requestedSample.current === id) {
           setDraft((current) => ({ ...current, start: String(start), end: String(end) }));
         }
         return { ok: true, unchanged: true };
       }
+      if (boundsChanged && verifiedDuration <= 0) {
+        return { ok: false, message: "Source duration is not yet verified." };
+      }
       setSaveState("saving");
+      setError(null);
       try {
-        const patch: Record<string, unknown> = { expectedVersion: target.version, startMs: start, endMs: end };
+        const patch: Record<string, unknown> = { expectedVersion: target.version };
+        if (boundsChanged || noteChanged) { patch.startMs = start; patch.endMs = end; }
         if (noteChanged) patch.note = note;
         const next = await api.updateSample(id, patch as never);
         mergeDetail(next);
@@ -302,8 +361,11 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           // Keep an in-progress note draft; this action only changes bounds.
           setDraft((current) => ({ ...current, start: String(next.startMs ?? ""), end: String(next.endMs ?? "") }));
         }
+        // The PATCH returns the edited sample; the same transaction may have
+        // changed automatic coverage rows. Read the authoritative lane again.
+        if (boundsChanged) await loadSamples();
         setSaveState("saved");
-        setError(null);
+        void refreshStats();
         return { ok: true };
       } catch (err) {
         const message = errorMessage(err);
@@ -315,7 +377,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     const next = commitQueue.current.then(run, run);
     commitQueue.current = next.then(() => undefined, () => undefined);
     return next;
-  }, [api, mergeDetail, sessionId]);
+  }, [api, loadSamples, mergeDetail, refreshStats, sessionId, verifiedDuration]);
 
   const applyProposal = useCallback(async () => {
     if (!active || active.autoStartMs == null || active.autoEndMs == null) return;
@@ -344,9 +406,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
   const undo = useCallback(async () => {
     try {
+      await commitQueue.current;
       await api.undo(sessionId);
       await loadSamples();
-      if (activeId) await selectSample(activeId);
+      if (activeId && requestedSample.current === activeId) await selectSample(activeId, false);
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -354,9 +417,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
   const redo = useCallback(async () => {
     try {
+      await commitQueue.current;
       await api.redo(sessionId);
       await loadSamples();
-      if (activeId) await selectSample(activeId);
+      if (activeId && requestedSample.current === activeId) await selectSample(activeId, false);
     } catch (err) {
       setError(errorMessage(err));
     }
@@ -391,16 +455,17 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         setDraft({ start: String(next.startMs ?? ""), end: String(next.endMs ?? ""), note: next.note ?? "" });
         setSaveState("saved");
       }
+      await loadSamples();
     } catch (err) {
       setSaveState("failed");
       setError(errorMessage(err));
     }
-  }, [active, api, mergeDetail]);
+  }, [active, api, loadSamples, mergeDetail]);
 
   // Workspace shortcuts.
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
+      if (event.defaultPrevented || timelineEditing.current) return;
       const target = event.target as HTMLElement | null;
       if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
       const meta = event.metaKey || event.ctrlKey;
@@ -409,6 +474,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         if (event.shiftKey) void redo(); else void undo();
         return;
       }
+      if (meta || event.altKey) return;
       switch (event.key) {
         case " ":
           if (target?.closest("button, a[href], [role=button]")) break;
@@ -430,10 +496,12 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           event.preventDefault();
           previewRef.current?.toggleLoop(); break;
         case "ArrowLeft":
+          if (target?.closest("[role=slider], [role=separator]")) break;
           event.preventDefault();
           previewRef.current?.seekTo(Math.max(0, (previewRef.current?.positionMs() ?? 0) - (event.shiftKey ? 1000 : 33)));
           break;
         case "ArrowRight":
+          if (target?.closest("[role=slider], [role=separator]")) break;
           event.preventDefault();
           previewRef.current?.seekTo((previewRef.current?.positionMs() ?? 0) + (event.shiftKey ? 1000 : 33));
           break;
@@ -461,6 +529,50 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     if (id !== requestedSample.current || !add) void selectSample(id, !add);
   }, [selectSample]);
 
+  const selectTimelineSample = useCallback((id: string, add: boolean, range = false) => {
+    if (range) {
+      const ids = timelineSelectionRange(samplesRef.current, selectionAnchor.current ?? requestedSample.current, id);
+      setSelectedIds((previous) => [...new Set([...previous, ...ids])]);
+    } else {
+      selectionAnchor.current = id;
+      if (add) {
+        setSelectedIds((previous) => previous.includes(id) ? previous.filter((selected) => selected !== id) : [...previous, id]);
+      }
+    }
+    if (!add || range) {
+      if (requestedSample.current !== id) void selectSample(id, false);
+    }
+  }, [selectSample]);
+
+  const openAnnotationMenu = useCallback((id: string, x: number, y: number) => {
+    selectTimelineSample(id, false);
+    setAnnotationMenu({ id, x, y });
+  }, [selectTimelineSample]);
+
+  const seekTimeline = useCallback((ms: number) => {
+    setPlayheadMs(ms);
+    previewRef.current?.seekTo(ms);
+  }, []);
+
+  const startTimelineGesture = useCallback((id: string, kind: "start" | "end" | "move" | "playhead") => {
+    timelineEditing.current = kind !== "playhead";
+    previewRef.current?.beginScrub(kind === "playhead" ? "playhead" : "trim");
+    if (kind === "move" && requestedSample.current !== id) void selectSample(id, false, false);
+  }, [selectSample]);
+
+  const previewTimelineGesture = useCallback((id: string, start: number, end: number, previewMs?: number) => {
+    if (requestedSample.current === id) {
+      setGestureDraft({ id, start: String(start), end: String(end) });
+    }
+    if (previewMs !== undefined) seekTimeline(previewMs);
+  }, [seekTimeline]);
+
+  const endTimelineGesture = useCallback(() => {
+    timelineEditing.current = false;
+    previewRef.current?.endScrub();
+    setGestureDraft(null);
+  }, []);
+
   // Progress comes from every sample in the session, never the active filter.
   const progress = useMemo(() => reviewProgress(samples), [samples]);
 
@@ -483,6 +595,11 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [api, sessionId, showActivity, zoom]);
 
+  const activityTrack = useMemo(() => (
+    <ActivityTrack points={activity} zoom={timelineView} expanded={showActivity}
+      onToggle={() => setShowActivity((value) => !value)} />
+  ), [activity, showActivity, timelineView]);
+
   const loadThumbs = useCallback(async (count: number) => {
     const response = await api.sessionThumbs(sessionId, count);
     return response.tiles;
@@ -495,6 +612,31 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const selectableVisible = filtered.filter((s) => s.state !== "invalid" && s.state !== "skipped");
   const overview = active;
   const hasProposal = overview?.autoStartMs != null && overview.autoEndMs != null;
+  const liveDraft = gestureDraft?.id === activeId ? gestureDraft : null;
+  const displayedBounds = liveDraft ?? draft;
+  const menuSample = annotationMenu && samples.find((sample) => sample.id === annotationMenu.id);
+  const menuActions: AnnotationMenuAction[] = [];
+  if (menuSample) {
+    const unavailable = active?.id !== menuSample.id ? "Loading annotation"
+      : saveState === "saving" ? "Wait for the current save" : undefined;
+    if (menuSample.startMs != null && menuSample.endMs != null) {
+      menuActions.push({ label: "Play interval", unavailable, run: () => previewRef.current?.playEdited() });
+    }
+    if (menuSample.state !== "invalid" && menuSample.state !== "skipped") {
+      if (menuSample.autoStartMs != null && menuSample.autoEndMs != null) {
+        menuActions.push({ label: "Use proposal", unavailable, run: () => void applyProposal() });
+      }
+      menuActions.push(
+        { label: menuSample.labelOrdinal === 0 ? "Change negative class" : "Correct label",
+          unavailable, run: () => { setRightOpen(true); setInspectorAction("Relabel"); } },
+      );
+      if (menuSample.state !== "reviewed" && menuSample.state !== "exported") {
+        menuActions.push({ label: "Approve & next", shortcut: "A", unavailable, run: () => void approve() });
+      }
+      menuActions.push({ label: "Reject", shortcut: "R", unavailable, run: () => void reject() });
+    }
+    menuActions.push({ label: "Annotation details", unavailable, run: () => { setRightOpen(true); setInspectorAction("Details"); } });
+  }
   const closeInspectorAction = () => {
     inspectorTools.current?.querySelector<HTMLButtonElement>("[aria-expanded=true]")?.focus();
     setInspectorAction(null);
@@ -561,7 +703,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           </span>
         ) : null}
       </div>
-      <SampleBrowser
+      <ReviewSampleBrowser
         samples={samples}
         visible={filtered}
         detail={detail}
@@ -578,7 +720,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       <div className="editor-inspector-overview">
         {overview ? (
           <>
-            <SampleOverview sample={overview} draft={draft} />
+            <SampleOverview sample={overview} draft={displayedBounds} />
             <label className="field">
               <span className="field-label">Note</span>
               <Textarea rows={2} placeholder="Add a review note" value={draft.note}
@@ -607,11 +749,13 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
             <div className="editor-trim-fields">
               <label className="field">
                 <span className="field-label">Start (ms)</span>
-                <Input type="number" value={draft.start} onChange={(e) => setDraft({ ...draft, start: e.target.value })} onBlur={() => void save()} />
+                <Input type="number" value={displayedBounds.start} readOnly={!!liveDraft}
+                  onChange={(e) => setDraft({ ...draft, start: e.target.value })} onBlur={() => void save()} />
               </label>
               <label className="field">
                 <span className="field-label">End (ms)</span>
-                <Input type="number" value={draft.end} onChange={(e) => setDraft({ ...draft, end: e.target.value })} onBlur={() => void save()} />
+                <Input type="number" value={displayedBounds.end} readOnly={!!liveDraft}
+                  onChange={(e) => setDraft({ ...draft, end: e.target.value })} onBlur={() => void save()} />
               </label>
             </div>
             {hasProposal ? <Button size="sm" onClick={() => void reset()} disabled={saveState === "saving"}>Reset bounds</Button> : null}
@@ -688,8 +832,8 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
       {shortcutsOpen ? (
         <div className="editor-shortcuts">
-          Space play/pause · I start at playhead · O end at playhead · J/K sample · A approve · R reject ·
-          Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Esc close
+          Space play/pause · ←/→ ≈33 ms · Shift+←/→ 1 s · I/O draft start/end · J next · K previous · L loop ·
+          A approve · R reject · Cmd/Ctrl+Z undo · Cmd/Ctrl+Shift+Z redo · Esc cancel
         </div>
       ) : null}
 
@@ -708,13 +852,15 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
             <SourcePreview
               ref={previewRef}
               key={sessionId}
+              sampleId={active?.id}
               src={api.sourceUrl(sessionId)}
-              startMs={Number.isFinite(Number.parseInt(draft.start, 10)) ? Number.parseInt(draft.start, 10) : active?.startMs ?? null}
-              endMs={Number.isFinite(Number.parseInt(draft.end, 10)) ? Number.parseInt(draft.end, 10) : active?.endMs ?? null}
+              startMs={Number.isFinite(Number.parseInt(displayedBounds.start, 10)) ? Number.parseInt(displayedBounds.start, 10) : active?.startMs ?? null}
+              endMs={Number.isFinite(Number.parseInt(displayedBounds.end, 10)) ? Number.parseInt(displayedBounds.end, 10) : active?.endMs ?? null}
               autoStartMs={active?.autoStartMs ?? null}
               autoEndMs={active?.autoEndMs ?? null}
               seekRequestMs={seekRequest}
               onPlayheadChange={setPlayheadMs}
+              onPlayingChange={setPlaying}
             />
           </div>
         </section>
@@ -776,20 +922,44 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         selectedIds={selectedIds}
         activeId={activeId}
         playheadMs={playheadMs}
-        zoom={zoom.end > zoom.start ? zoom : { start: 0, end: Math.max(1000, durationMs) }}
+        playing={playing}
+        editable={verifiedDuration > 0 && saveState !== "saving"}
+        protectedRanges={protectedRanges}
+        zoom={timelineView}
         onZoomChange={setZoom}
-        onSeek={(ms) => { setPlayheadMs(ms); setSeekRequest(ms); }}
-        onSelect={toggleSelect}
-        onDraftChange={(id, start, end) => {
-          if (requestedSample.current === id) setDraft((d) => ({ ...d, start: String(start), end: String(end) }));
-        }}
+        onSeek={seekTimeline}
+        onSelect={selectTimelineSample}
+        onContextMenu={openAnnotationMenu}
+        onGestureStart={startTimelineGesture}
+        onGestureEnd={endTimelineGesture}
+        onDraftChange={previewTimelineGesture}
         onCommit={persistDraft}
         onThumbs={loadThumbs}
         thumbCount={thumbCount}
         onThumbCountChange={setThumbCount}
+        actions={
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="ghost" size="icon" aria-label="Annotation actions" aria-haspopup="dialog"
+                disabled={!active} onClick={(event) => {
+                  if (!active) return;
+                  const rect = event.currentTarget.getBoundingClientRect();
+                  openAnnotationMenu(active.id, rect.left, rect.bottom);
+                }}>
+                <Ellipsis size={16} aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Annotation actions</TooltipContent>
+          </Tooltip>
+        }
+        activity={activityTrack}
       />
 
-      <ActivityTrack points={activity} zoom={zoom.end > zoom.start ? zoom : { start: 0, end: Math.max(1000, durationMs) }} expanded={showActivity} onToggle={() => setShowActivity((v) => !v)} />
+      {annotationMenu && menuSample ? (
+        <TimelineAnnotationMenu x={annotationMenu.x} y={annotationMenu.y}
+          label={menuSample.effectiveLabelNe || menuSample.labelNe || menuSample.negativeClass || "Sample"}
+          actions={menuActions} onDismiss={() => setAnnotationMenu(null)} />
+      ) : null}
 
       {showProcess ? (
         <ProcessPanel
@@ -809,7 +979,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           onCoverage={() => void loadSamples()}
           onCreated={(created) => {
             setShowNegative(false);
-            setSamples((list) => [...list, created as unknown as Sample]);
+            const next = [...samplesRef.current, created];
+            samplesRef.current = next;
+            setSamples(next);
+            void loadSamples();
             void selectSample(created.id);
             notify("Negative annotation created (proposed)", "success");
           }}

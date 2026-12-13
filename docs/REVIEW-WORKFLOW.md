@@ -25,6 +25,41 @@ approves a sample.
 Writes are optimistic: the client sends `expectedVersion`. A stale review receives
 `409 version_conflict` and must reload; nothing is silently overwritten.
 
+### Working in the timeline
+
+- Click an active annotation to inspect it. Cmd/Ctrl-click toggles its bulk
+  selection; Shift-click adds the chronological range. The Samples filters
+  do not prevent selecting an annotation in the timeline. Right-click or use
+  the **Annotation actions** toolbar button; keyboard focus can open the same
+  context menu. The ruler and playhead seek without changing selection.
+- Drag either edge to trim; drag the active annotation body to move the whole
+  interval at its current duration. The trim cursor is horizontal resize; the
+  body uses grab/grabbing. Check the floating time, signed adjustment, retained
+  duration and any constraint before releasing. Trim pauses playback and previews
+  the changed boundary on the source. It stays paused on release.
+- Escape, pointer cancellation, capture loss or window blur cancels a gesture.
+  A no-op or cancelled gesture creates no revision. Source, attempt and
+  protected/neighbor boundaries constrain movement; neighboring signs never
+  move. Half-open intervals can touch. An annotation with legacy boundaries
+  can only be repaired by a gesture that leaves a legal pair of boundaries.
+- The magnet snaps within five screen pixels to legal targets: the playhead,
+  nearby annotation edges, proposal or attempt bounds, and source endpoints.
+  The guide and draft feedback show the exact snapped time. Turn Snap off for
+  free adjustment; the preference is saved on this browser.
+- **Fit**, **Zoom sample**, the zoom buttons and **Timeline zoom** change the
+  visible time range. Ctrl/Cmd-wheel over the timeline anchors zoom to the
+  pointer; the buttons and slider anchor to the visible playhead. Pan with
+  horizontal wheel/trackpad, Shift-wheel or the pan buttons. Manual pan suspends
+  **Follow playhead** until it is re-enabled or playback is restarted.
+- Automatic coverage changes shown during a drag are a preview until save.
+  Commit uses the existing annotation revision; the server reconciles the
+  coverage, preserves protected negatives and records the changes together for
+  Undo/Redo. There is no automatic approval or clip generation.
+- **Edited interval**, **Original proposal**, and **Full source** are playback
+  scopes. You can inspect footage outside an interval without changing the
+  annotation. Left/Right steps are approximately 33 ms, not frame-exact for
+  variable-rate source video. Shift+Left/Right seeks one second.
+
 ## Progress
 
 Progress is reported separately for positive signs and negative samples. It is

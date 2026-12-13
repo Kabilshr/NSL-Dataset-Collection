@@ -1,5 +1,37 @@
 # Project state
 
+## Professional review timeline and playback stability
+
+- Baseline `09428ac` already had live trim and move geometry, source-relative
+  tracks and serial versioned PATCHes. Independent QA reproduced stale UNKNOWN
+  widths after a PATCH and the Samples filter stealing timeline selection.
+  Six served viewport captures and measurements are under
+  `dev-artifacts/qa/timeline-09428ac/`.
+- Timeline gestures add protected-range clamps, pixel-based snapping, exact
+  final drafts, UNKNOWN draft feedback, pointer-anchored zoom, scoped panning
+  and optional Follow. The editor replaces coverage from the authoritative
+  sample list after a write; one Undo/Redo covers both kinds of annotations.
+- `33775e0` protects recorded rejected attempts using half-open endpoints and
+  exposes existing algorithm metadata for coverage display. `2a95bd5` keeps
+  legacy exported rows protected in edit, bulk and reconciliation paths.
+- Playback baseline: tested an edited 1.2 s interval at 1× on the synthetic
+  served app. Six cycles before the initial 8 s harness deadline showed one
+  native play, no pauses, overlapping seeks or remounts. Play/Pause widths
+  changed from 51.234 to 62.625 CSS px, shifting the neighboring controls
+  11.391 px. This establishes layout instability, not native pause flicker
+  inside those observed cycles. A separate deterministic test reproduced the
+  Play flash on source EOF restart.
+- `c99124c` keeps one media element and one replaceable seek target;
+  obsolete play requests cannot restart a paused session. The playback
+  toggle and clock reserve their space. Physical acceptance remains pending.
+- Chrome 158 synthetic evidence: 20 cycles at 1.2 s and 5 each at 450 ms and
+  2.4 s, one control geometry with a 66 px toggle, no overlapping seeks or
+  remounts. The near-EOF edited-end and clock/keyboard checks also passed.
+  The six after captures and raw traces are in `dev-artifacts/qa/timeline-candidate/`.
+  Warm ruler pointer-to-`seeked` on the 24 s fixture was 13.7/16.2 ms
+  p50/p95 before and 15.7/17.5 ms after; this is native seek completion,
+  not frame presentation or a long-recording benchmark.
+
 ## Review navigation, split progress, proposal commit and camera gate (2026-12-11)
 
 - `#/review` without an id now opens a review queue instead of an empty editor;

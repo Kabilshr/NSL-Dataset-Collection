@@ -51,6 +51,20 @@ processing worker by default; no fixed trimming.
   no-ops on identical bounds, participates in undo/redo and keeps a typed note
   draft on success/failure.
 
+## Professional review timeline
+
+- A gesture draft lives separately from the inspector's form draft. Moving
+  pointers previews footage and geometry; only a changed final interval uses
+  the versioned write. Automatic coverage previews identify coverage by
+  algorithm and edit provenance, never just by a label of UNKNOWN.
+- Rejected attempts run from the strictly preceding capture boundary to the
+  rejection event, in source time. Adjoining either endpoint is legal; crossing
+  it in a trim is not. History bars do not capture interactions.
+- The edit is an annotation on a fixed source axis. Ripple, slip, slide,
+  composition and generating clips during review do not fit this workflow.
+  Splitting/merging samples needs a separate provenance and review contract;
+  hover skimming is deferred pending decoder measurements on real workstations.
+
 ## Review Editor sample sidebar (2026-12-11)
 
 - Keep native selects and put the category in the option text. Replace the

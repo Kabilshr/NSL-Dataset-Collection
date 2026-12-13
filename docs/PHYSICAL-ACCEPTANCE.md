@@ -35,8 +35,17 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
 - [ ] Check every admin screen and the volunteer flow at the collection laptop
       width; confirm the shared controls, dialogs and tables remain usable.
 - [ ] Retest dragging on the collection laptop: both handles, whole interval,
-      release outside the track, zoomed, and a positive expanding into grey
-      UNKNOWN coverage. Researcher drag acceptance is still pending.
+       release outside the track, zoomed, and a positive expanding into grey
+       UNKNOWN coverage. Researcher drag acceptance is still pending.
+- [ ] With the researcher's trackpad and mouse, try horizontal pan, scoped
+      pointer-centred zoom, snapping (on and off), manual inspection with Follow
+      enabled, and returning to playback. Verify the expected source time stays
+      under the pointer when zooming.
+- [ ] On the collection laptop and touch device, check trim feedback and
+      boundary footage while paused, real-media scrubbing during playback, and
+      cancellation by Escape, focus loss, or an interrupted touch gesture.
+- [ ] Open annotation actions by right-click, keyboard and touch. Confirm
+      protected attempts, approved negatives and unrelated signs stay intact.
 - [ ] Resize the timeline and collapse both panels at 1024×768 and below; open
       the Sheet drawers on the tablet/phone widths used in the field.
 - [ ] On the collection laptop and a narrow screen, check the Status and Type

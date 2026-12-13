@@ -161,7 +161,10 @@ export function chunk(server: Server, { id, token }: { id: string; token: string
   });
 }
 
-export async function reviewFixture(server: Server, dir: string, importId: string, videoName = "review.webm", reconcile = true) {
+export async function reviewFixture(
+  server: Server, dir: string, importId: string, videoName = "review.webm", reconcile = true,
+  { rejectedTail = false }: { rejectedTail?: boolean } = {},
+) {
   const session = await startRecording(server, importId);
   const path = join(dir, videoName);
   generateVideo(path, 24);
@@ -173,6 +176,13 @@ export async function reviewFixture(server: Server, dir: string, importId: strin
     await server.post(`/sessions/${session.id}/events`, {
       seq: i + 1, clientEventId: `synthetic-next-${i}`, type: "next",
       labelOrdinal: i < 2 ? 1 : 2, repetitionIndex: i % 2 + 1, mediaMs: ms, wallMs: 1,
+    }, { "X-NSL-Ingest": session.token });
+  }
+  if (rejectedTail) {
+    // The last accepted attempt ends at 18 s; a real error event protects [18, 20) in the synthetic tail.
+    await server.post(`/sessions/${session.id}/events`, {
+      seq: 5, clientEventId: "synthetic-rejected-tail", type: "error",
+      labelOrdinal: 2, repetitionIndex: 2, mediaMs: 20_000, wallMs: 1,
     }, { "X-NSL-Ingest": session.token });
   }
   await server.post(`/sessions/${session.id}/finish`);
