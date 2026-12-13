@@ -57,8 +57,11 @@ Writes are optimistic: the client sends `expectedVersion`. A stale review receiv
   Undo/Redo. There is no automatic approval or clip generation.
 - **Edited interval**, **Original proposal**, and **Full source** are playback
   scopes. You can inspect footage outside an interval without changing the
-  annotation. Left/Right steps are approximately 33 ms, not frame-exact for
-  variable-rate source video. Shift+Left/Right seeks one second.
+  annotation. Play from outside an interval returns to that scope’s start;
+  Full source plays from the inspected position. The timeline shows source
+  time; elapsed playback time is relative to the active scope. Left/Right
+  steps are approximately 33 ms, not frame-exact for variable-rate video.
+  Shift+Left/Right seeks one second.
 
 ## Progress
 

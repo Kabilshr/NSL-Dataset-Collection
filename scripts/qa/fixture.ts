@@ -141,13 +141,18 @@ export async function startRecording(server: Server, importId: string) {
   return { id: session.id as string, token: started.ingestToken as string };
 }
 
-export function generateVideo(path: string, seconds: number, moving = true) {
+export function generateVideo(path: string, seconds: number, moving = true, visualMarker = false) {
   if (!Number.isInteger(seconds) || seconds < 1 || seconds > 3600) throw new Error("Expected 1–3600 seconds");
   const ffmpeg = findBin("ffmpeg");
   if (!ffmpeg) throw new Error("FFmpeg is required");
-  const source = moving ? "testsrc2=size=160x120:rate=12" : "color=c=blue:size=160x120:rate=5";
+  const source = visualMarker ? "testsrc2=size=640x360:rate=30"
+    : moving ? "testsrc2=size=160x120:rate=12" : "color=c=blue:size=160x120:rate=5";
+  const marker = "drawbox=x=0:y=0:w=100:h=100:color=red:t=fill:enable='lt(mod(t,3),1)',"
+    + "drawbox=x=0:y=0:w=100:h=100:color=lime:t=fill:enable='between(mod(t,3),1,2)',"
+    + "drawbox=x=0:y=0:w=100:h=100:color=blue:t=fill:enable='gte(mod(t,3),2)'";
   const run = Bun.spawnSync([
     ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-f", "lavfi", "-i", source,
+    ...(visualMarker ? ["-vf", marker] : []),
     "-t", String(seconds), "-threads", "1", "-c:v", "libvpx", "-deadline", "realtime",
     "-g", "24", "-b:v", "100k", "-an", path,
   ], { env: toolEnv(), timeout: 180_000 });
@@ -163,16 +168,16 @@ export function chunk(server: Server, { id, token }: { id: string; token: string
 
 export async function reviewFixture(
   server: Server, dir: string, importId: string, videoName = "review.webm", reconcile = true,
-  { rejectedTail = false }: { rejectedTail?: boolean } = {},
+  { rejectedTail = false, visualMarker = false }: { rejectedTail?: boolean; visualMarker?: boolean } = {},
 ) {
   const session = await startRecording(server, importId);
   const path = join(dir, videoName);
-  generateVideo(path, 24);
+  generateVideo(path, 24, true, visualMarker);
   const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
   const response = await chunk(server, session, 1, bytes);
   if (!response.ok) throw new Error(`Fixture ingest: ${response.status} ${await response.text()}`);
   await response.body?.cancel();
-  for (const [i, ms] of [4500, 9000, 13500, 18000].entries()) {
+  for (const [i, ms] of (visualMarker ? [4500, 7800, 13500, 18000] : [4500, 9000, 13500, 18000]).entries()) {
     await server.post(`/sessions/${session.id}/events`, {
       seq: i + 1, clientEventId: `synthetic-next-${i}`, type: "next",
       labelOrdinal: i < 2 ? 1 : 2, repetitionIndex: i % 2 + 1, mediaMs: ms, wallMs: 1,

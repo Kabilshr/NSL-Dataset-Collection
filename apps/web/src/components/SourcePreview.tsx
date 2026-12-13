@@ -20,12 +20,15 @@ export interface SourcePreviewHandle {
   positionMs(): number;
   toggleLoop(): void;
   getLoop(): boolean;
-  beginScrub(kind: "trim" | "playhead"): void;
-  endScrub(): void;
+  beginScrub(kind: "trim" | "playhead", owner?: string | null): void;
+  endScrub(cancelled?: boolean, owner?: string | null): void;
   playEdited(): void;
 }
-type Status = "loading" | "ready" | "unavailable" | "decode-error" | "unsupported";
+type Status = "loading" | "ready" | "unavailable" | "decode-error" | "seek-timeout" | "unsupported";
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
+// Native currentTime can be quantized (Firefox) and advances before seeked is
+// dispatched while playing. This is NOT a decoded-frame/PTS accuracy allowance.
+const NATIVE_SEEK_CLOCK_TOLERANCE_MS = 100;
 function fmt(ms: number) {
   const tenths = Math.round(Math.max(0, Number.isFinite(ms) ? ms : 0) / 100);
   const hours = Math.floor(tenths / 36_000);
@@ -56,11 +59,22 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   const generation = useRef(0);
   const playAction = useRef(0);
   const wantsPlayback = useRef(false);
+  const playSuppressed = useRef(false);
+  const sourceIdentity = useRef(src);
   const loopRestart = useRef(false);
   const pending = useRef<number | null>(null);
+  const pendingKind = useRef<"manual" | "scope">("scope");
+  const inFlight = useRef<number | null>(null);
+  const seekMonitor = useRef<number | null>(null);
+  const seekStarted = useRef<number | null>(null);
+  const seekWrites = useRef(0);
   const seekFrame = useRef<number | null>(null);
+  const failedSeek = useRef<number | null>(null);
   const resumePending = useRef(false);
-  const gesture = useRef<{ kind: "trim" | "playhead"; resume: boolean; action: number } | null>(null);
+  const gesture = useRef<{
+    kind: "trim" | "playhead"; owner: string | null; resume: boolean; action: number;
+    origin: number; inspection: boolean; superseded: boolean;
+  } | null>(null);
 
   const proposalAvailable = autoStartMs != null && autoEndMs != null && autoEndMs > autoStartMs;
   const effectiveMode = mode === "proposal" && !proposalAvailable ? "edited" : mode;
@@ -80,12 +94,18 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     inspectionRef.current = value;
     setInspection(value);
   }
+  function outsideScope(ms: number) {
+    const { start, end } = scope();
+    return modeRef.current !== "full" && (ms < start || (end > 0 && ms >= end));
+  }
   function publishPosition() {
     // The editor already displays the latest requested scrub position. An
     // earlier native seek completing must not pull that playhead backward.
-    if (pending.current != null) return;
+    if (pending.current != null || videoRef.current?.seeking) return;
     const ms = (videoRef.current?.currentTime ?? 0) * 1000;
-    setPositionMs(Math.round(ms / 100) * 100);
+    // Keep native precision; formatting happens once at display so elapsed
+    // within an interval is not distorted by source-time rounding.
+    setPositionMs(ms);
     latest.current.onPlayheadChange?.(ms);
   }
   function nativePlay() {
@@ -94,6 +114,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     const gen = generation.current;
     const action = playAction.current;
     wantsPlayback.current = true;
+    playSuppressed.current = false;
     void video.play().catch(() => {
       if (gen !== generation.current || action !== playAction.current) return;
       wantsPlayback.current = false;
@@ -106,20 +127,84 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     const video = videoRef.current;
     if (!video || !resumePending.current || gesture.current || pending.current != null || video.seeking) return;
     resumePending.current = false;
-    if (!inspectionRef.current) nativePlay();
+    if (inspectionRef.current) {
+      // The pending scope no longer covers the request. Play must start from
+      // the current effective interval on the next click, not consume a stale
+      // playback intent and require a second click.
+      wantsPlayback.current = false;
+      return;
+    }
+    nativePlay();
+  }
+  function clearSeekMonitor() {
+    if (seekMonitor.current != null) window.clearTimeout(seekMonitor.current);
+    seekMonitor.current = null;
+    seekStarted.current = null;
+    seekWrites.current = 0;
+  }
+  function queueSeek(ms: number, kind: "manual" | "scope" = "scope") {
+    pending.current = ms;
+    pendingKind.current = kind;
+    clearSeekMonitor();
+    scheduleSeek();
+  }
+  function monitorSeek() {
+    if (seekMonitor.current != null || pending.current == null) return;
+    const gen = generation.current;
+    seekStarted.current ??= performance.now();
+    seekMonitor.current = window.setTimeout(() => {
+      seekMonitor.current = null;
+      if (gen !== generation.current || pending.current == null) return;
+      if (performance.now() - seekStarted.current! >= 5000) {
+        failedSeek.current = pending.current;
+        pending.current = null;
+        inFlight.current = null;
+        clearSeekMonitor();
+        stopPlayback();
+        setStatus("seek-timeout");
+        return;
+      }
+      operations.current.flushSeek();
+      monitorSeek();
+    }, 100);
+  }
+  function settleSeek() {
+    const video = videoRef.current;
+    if (!video || video.seeking || pending.current == null) return false;
+    const duration = Number.isFinite(video.duration) ? video.duration * 1000 : Infinity;
+    const target = Math.max(0, Math.min(duration, pending.current));
+    // Native seeking=false alone does not identify which request completed.
+    if (inFlight.current != null && inFlight.current !== target) return false;
+    const tolerance = inFlight.current === target
+      ? NATIVE_SEEK_CLOCK_TOLERANCE_MS * Math.max(1, video.playbackRate) : 1;
+    if (Math.abs(video.currentTime * 1000 - target) > tolerance) return false;
+    pending.current = null;
+    inFlight.current = null;
+    clearSeekMonitor();
+    failedSeek.current = null;
+    publishPosition();
+    resumeIfSettled();
+    return true;
   }
   function flushSeek() {
     const video = videoRef.current;
-    if (!video || video.readyState < 1 || video.seeking || pending.current == null) return;
+    if (!video || video.readyState < 1 || pending.current == null) return;
+    if (video.seeking) { monitorSeek(); return; }
+    if (settleSeek()) return;
     const duration = Number.isFinite(video.duration) ? video.duration * 1000 : Infinity;
     const target = Math.max(0, Math.min(duration, pending.current));
-    pending.current = null;
+    if (inFlight.current === target || seekWrites.current >= 3) { monitorSeek(); return; }
     try {
-      if (Math.abs(video.currentTime * 1000 - target) > 0.01) video.currentTime = target / 1000;
-      publishPosition();
-      resumeIfSettled();
+      inFlight.current = target;
+      seekWrites.current++;
+      video.currentTime = target / 1000;
+      // Assignment is a request, not evidence of a decoded/settled target.
+      monitorSeek();
     } catch {
-      resumePending.current = false;
+      pending.current = null;
+      inFlight.current = null;
+      clearSeekMonitor();
+      stopPlayback();
       setStatus("decode-error");
     }
   }
@@ -135,10 +220,13 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   function stopPlayback() {
     playAction.current++;
     wantsPlayback.current = false;
+    playSuppressed.current = true;
     resumePending.current = false;
     if (loopRestart.current) {
       loopRestart.current = false;
       pending.current = null;
+      inFlight.current = null;
+      clearSeekMonitor();
       playingChanged(false);
     }
     videoRef.current?.pause();
@@ -148,14 +236,13 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     setLoop(enabled);
     if (!enabled && loopRestart.current) stopPlayback();
   }
-  function seekTo(ms: number) {
+  function seekTo(ms: number, kind: "manual" | "scope" = "manual") {
     if (!Number.isFinite(ms)) return;
-    const { start, end } = scope();
-    const outside = modeRef.current !== "full" && (ms < start || (end > 0 && ms >= end));
+    failedSeek.current = null;
+    const outside = outsideScope(ms);
     inspect(outside);
     if (outside && !gesture.current) stopPlayback();
-    pending.current = ms;
-    scheduleSeek();
+    queueSeek(ms, kind);
   }
   function syncMetadata() {
     const video = videoRef.current;
@@ -172,12 +259,24 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     setMode(selected);
     const video = videoRef.current;
     if (!video) return;
+    // A seek watchdog exposes a truthful retry, not a generic reset to zero.
+    // Retry the exact target that did not settle before starting playback.
+    if (failedSeek.current != null) {
+      const target = failedSeek.current;
+      failedSeek.current = null;
+      inspect(outsideScope(target));
+      queueSeek(target, "manual");
+      resumePending.current = true;
+      scheduleSeek();
+      return;
+    }
     const { start, end } = scope(selected);
     const now = pending.current ?? video.currentTime * 1000;
     const restart = inspectionRef.current || now < start || (end > 0 && now >= end - 20);
     inspect(false);
     if (restart || pending.current != null || video.seeking) {
-      if (restart) pending.current = start;
+      if (restart) queueSeek(start);
+      else if (pending.current == null) queueSeek(now);
       resumePending.current = true;
       scheduleSeek();
     } else {
@@ -190,30 +289,45 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     if (!video.paused || wantsPlayback.current) stopPlayback();
     else playScope();
   }
-  function beginScrub(kind: "trim" | "playhead") {
-    if (gesture.current) return;
+  function beginScrub(kind: "trim" | "playhead", owner: string | null = null) {
     const resume = wantsPlayback.current || videoRef.current?.paused === false;
     stopPlayback();
-    gesture.current = { kind, resume, action: playAction.current };
+    gesture.current = { kind, owner, resume, action: playAction.current,
+      origin: pending.current ?? (videoRef.current?.currentTime ?? 0) * 1000,
+      inspection: inspectionRef.current, superseded: false };
   }
-  function endScrub() {
+  function endScrub(cancelled = false, owner?: string | null) {
     const current = gesture.current;
+    if (!current) return;
+    // An older save/gesture completion must not end or rewind a newer owner.
+    if (owner != null && current.owner != null && current.owner !== owner) return;
     gesture.current = null;
+    const ownerChanged = current.kind === "trim" && current.owner != null &&
+      latest.current.sampleId != null && current.owner !== latest.current.sampleId;
+    if (cancelled && (current.superseded || ownerChanged)) {
+      // Explicit navigation already owns the source position.
+      inspect(outsideScope(pending.current ?? (videoRef.current?.currentTime ?? 0) * 1000));
+    } else if (cancelled) {
+      inspect(current.inspection);
+      queueSeek(current.origin, "manual");
+    } else {
+      inspect(outsideScope(pending.current ?? (videoRef.current?.currentTime ?? 0) * 1000));
+    }
     if (current?.kind === "playhead" && current.resume && current.action === playAction.current && !inspectionRef.current) {
       resumePending.current = true;
     }
     resumeIfSettled();
   }
-  const operations = useRef({ seekTo, togglePlay, beginScrub, endScrub, playScope, setLoopEnabled });
-  operations.current = { seekTo, togglePlay, beginScrub, endScrub, playScope, setLoopEnabled };
+  const operations = useRef({ seekTo, togglePlay, beginScrub, endScrub, playScope, setLoopEnabled, flushSeek });
+  operations.current = { seekTo, togglePlay, beginScrub, endScrub, playScope, setLoopEnabled, flushSeek };
   useImperativeHandle(ref, () => ({
     togglePlay: () => operations.current.togglePlay(),
     seekTo: (ms) => operations.current.seekTo(ms),
     positionMs: () => (videoRef.current?.currentTime ?? 0) * 1000,
     toggleLoop: () => operations.current.setLoopEnabled(!loopRef.current),
     getLoop: () => loopRef.current,
-    beginScrub: (kind) => operations.current.beginScrub(kind),
-    endScrub: () => operations.current.endScrub(),
+    beginScrub: (kind, owner) => operations.current.beginScrub(kind, owner),
+    endScrub: (cancelled, owner) => operations.current.endScrub(cancelled, owner),
     playEdited: () => operations.current.playScope("edited"),
   }), []);
 
@@ -222,10 +336,16 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     generation.current++;
     playAction.current++;
     wantsPlayback.current = false;
+    playSuppressed.current = sourceIdentity.current !== src;
+    sourceIdentity.current = src;
     loopRestart.current = false;
     if (seekFrame.current != null) window.cancelAnimationFrame(seekFrame.current);
     seekFrame.current = null;
     pending.current = latest.current.seekRequestMs ?? scope().start;
+    pendingKind.current = "scope";
+    inFlight.current = null;
+    failedSeek.current = null;
+    clearSeekMonitor();
     gesture.current = null;
     resumePending.current = false;
     inspect(false);
@@ -235,6 +355,10 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     syncMetadata();
     return () => {
       generation.current++;
+      playAction.current++;
+      wantsPlayback.current = false;
+      resumePending.current = false;
+      clearSeekMonitor();
       if (seekFrame.current != null) window.cancelAnimationFrame(seekFrame.current);
       seekFrame.current = null;
     };
@@ -244,12 +368,65 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     // Selecting an inactive clip during press-drag is part of that trim,
     // not a separate navigation request. Its imperative boundary seek owns
     // the target; do not replace it with the newly selected interval start.
-    if (gesture.current?.kind === "trim" || latest.current.seekRequestMs === null) return;
-    operations.current.seekTo(latest.current.seekRequestMs ?? scope().start);
+    playAction.current++;
+    const current = gesture.current;
+    failedSeek.current = null;
+    if (current?.kind === "trim") {
+      const sameOwner = current.owner == null || latest.current.sampleId == null ||
+        current.owner === latest.current.sampleId;
+      if (sameOwner) return;
+      // A different sample is now selected; the old trim may not restore over it.
+      current.superseded = true;
+    }
+    if (latest.current.seekRequestMs === null) return;
+    resumePending.current = wantsPlayback.current;
+    operations.current.seekTo(latest.current.seekRequestMs ?? scope().start, "scope");
   }, [sampleId]);
   useEffect(() => {
-    if (seekRequestMs != null) operations.current.seekTo(seekRequestMs);
+    if (seekRequestMs == null) return;
+    if (gesture.current?.kind === "trim") gesture.current.superseded = true;
+    operations.current.seekTo(seekRequestMs, "scope");
   }, [seekRequestMs]);
+  useEffect(() => {
+    // Scope changes never reposition a paused inspection by themselves, but an
+    // active playback must not continue outside the effective interval. The
+    // clock may not freeze while video keeps advancing past a shortened end.
+    const video = videoRef.current;
+    const now = pending.current ?? (video?.currentTime ?? 0) * 1000;
+    if (!video || gesture.current || pending.current != null || video.seeking) {
+      const target = pending.current;
+      if (target != null && outsideScope(target)) {
+        // The user changed scope while a seek/Play was outstanding. Keep the
+        // manual inspection target, but do not resume playback in a scope that
+        // no longer contains it; the next Play derives the current boundary.
+        wantsPlayback.current = false;
+        resumePending.current = false;
+      }
+      if (!gesture.current) inspect(outsideScope(now));
+      return;
+    }
+    if (!video.paused && modeRef.current !== "full") {
+      const { start, end } = scope();
+      if (end > 0 && now >= end - 20) {
+        inspect(false);
+        if (loopRef.current) {
+          resumePending.current = wantsPlayback.current;
+          queueSeek(start);
+        } else {
+          stopPlayback();
+          queueSeek(end);
+        }
+        return;
+      }
+      if (now < start) {
+        inspect(false);
+        resumePending.current = wantsPlayback.current;
+        queueSeek(start);
+        return;
+      }
+    }
+    inspect(outsideScope(now));
+  }, [startMs, endMs, autoStartMs, autoEndMs, mode]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -264,11 +441,11 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         const { start, end } = scope();
         if (modeRef.current !== "full" && end > 0 && video.currentTime * 1000 >= end - 20) {
           if (loopRef.current) {
-            pending.current = start;
+            queueSeek(start);
             flushSeek();
           } else {
             stopPlayback();
-            pending.current = end;
+            queueSeek(end);
             flushSeek();
           }
         } else publishPosition();
@@ -288,8 +465,8 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     const video = videoRef.current;
     return () => {
       video?.pause();
-      video?.removeAttribute("src");
-      video?.load();
+      // React owns src. StrictMode rehearses cleanup on the same DOM node;
+      // removing its attribute here leaves the replayed setup without media.
     };
   }, []);
   function playingChanged(value: boolean) {
@@ -297,15 +474,25 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     latest.current.onPlayingChange?.(value);
   }
   function selectMode(value: PreviewMode) {
+    const cancelPendingPlay = videoRef.current?.paused && wantsPlayback.current;
+    failedSeek.current = null;
+    playAction.current++;
+    resumePending.current = false;
+    if (cancelPendingPlay) stopPlayback();
+    if (value === "full" && pendingKind.current === "scope") {
+      pending.current = null;
+      inFlight.current = null;
+      clearSeekMonitor();
+    }
     modeRef.current = value;
     setMode(value);
     inspect(false);
-    if (value !== "full") seekTo(scope(value).start);
+    if (value !== "full") seekTo(scope(value).start, "scope");
   }
   function canRestartAtEnd(video: HTMLVideoElement) {
     return video.ended && wantsPlayback.current && loopRef.current && !inspectionRef.current && !gesture.current;
   }
-  const usable = status === "ready" || status === "unsupported";
+  const usable = status === "ready" || status === "unsupported" || status === "seek-timeout";
   return (
     <div className="stack source-preview">
       <video ref={videoRef} className="video" preload="metadata" playsInline src={src}
@@ -316,18 +503,29 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
           resumePending.current = false;
           wantsPlayback.current = false;
           loopRestart.current = false;
+          pending.current = null;
+          inFlight.current = null;
+          clearSeekMonitor();
+          failedSeek.current = null;
           playingChanged(false);
           setStatus("unavailable");
         }}
         onSeeked={(event) => {
           if (event.currentTarget.seeking) return;
-          publishPosition();
           setStatus("ready");
-          if (pending.current != null) scheduleSeek();
-          else resumeIfSettled();
+          if (pending.current != null) {
+            if (!settleSeek()) {
+              inFlight.current = null;
+              scheduleSeek();
+            }
+          } else publishPosition();
         }}
         onPlay={(event) => {
           if (event.currentTarget.paused) return;
+          if (playSuppressed.current) {
+            event.currentTarget.pause();
+            return;
+          }
           wantsPlayback.current = true;
           loopRestart.current = false;
           setStatus("ready");
@@ -342,7 +540,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
           if (!event.currentTarget.ended || loopRestart.current) return;
           if (canRestartAtEnd(event.currentTarget)) {
             loopRestart.current = true;
-            pending.current = scope().start;
+            queueSeek(scope().start);
             resumePending.current = true;
             scheduleSeek();
           } else {
@@ -351,8 +549,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
             if (pending.current != null || gesture.current || inspectionRef.current) return;
             const { end } = scope();
             if (modeRef.current !== "full" && end > 0 && end < event.currentTarget.currentTime * 1000) {
-              pending.current = end;
-              scheduleSeek();
+              queueSeek(end);
             } else {
               publishPosition();
             }
@@ -381,6 +578,9 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         <span className="hint mono source-preview-time" aria-label="Playback position">
           {fmt(positionMs)} / {fmt(interval.end)} · interval {fmt(interval.end - interval.start)}
         </span>
+        <span className="hint mono" aria-label="Interval elapsed">
+          elapsed {fmt(Math.min(Math.max(0, positionMs - interval.start), Math.max(0, interval.end - interval.start)))}
+        </span>
       </div>
       <p className="source-preview-inspection" role="status">
         {inspection ? `Inspecting source · Play resumes ${effectiveMode === "proposal" ? "original proposal" : "edited interval"}` : ""}
@@ -388,6 +588,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       {status === "loading" ? <p className="hint" role="status">Loading source recording…</p> : null}
       {status === "unavailable" ? <p className="banner banner-error" role="alert">Source recording is unavailable. Check the recording’s storage location.</p> : null}
       {status === "decode-error" ? <p className="banner banner-error" role="alert">The browser could not decode this recording format.</p> : null}
+      {status === "seek-timeout" ? <p className="banner banner-error" role="alert">Seeking did not finish. Press Play to retry or check the recording’s storage location.</p> : null}
       {status === "unsupported" ? <p className="banner banner-error" role="alert">Playback was blocked by the browser. Press Play to retry.</p> : null}
     </div>
   );

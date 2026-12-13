@@ -38,6 +38,417 @@ async function openEditor(page: Page, id: string) {
   await expect(list(page)).toHaveCount(4);
 }
 
+async function openMarkerInterval(page: Page) {
+  const identityPath = test.info().outputPath("served-identity.json");
+  await Bun.write(identityPath, JSON.stringify(await server.api("/health"), null, 2));
+  await test.info().attach("served-identity", { path: identityPath, contentType: "application/json" });
+  const id = await reviewFixture(server, box.dir, importId, "marker.webm", true, { visualMarker: true });
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const second = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 2);
+  const target = await server.api(`/samples/${second.id}`, json("PATCH", {
+    expectedVersion: second.version, startMs: 4500, endMs: 7800,
+  }));
+  await openEditor(page, id);
+  await list(page).nth(1).click();
+  await button(page, "Trim").click();
+  await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue("4500");
+  await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue("7800");
+  await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) =>
+    !v.seeking && Math.abs(v.currentTime - 4.5) < 0.034)).toBe(true);
+  return { id, target, read: () => server.api(`/samples/${target.id}`) };
+}
+
+async function presentedFrameProbe(page: Page) {
+  return page.locator("video").evaluateHandle((video: HTMLVideoElement) => {
+    const frames: Array<{ at: number; mediaMs: number; pixel: number[]; phase: string; paused: boolean; seeking: boolean }> = [];
+    const events: Array<{ at: number; type: string; mediaMs: number; phase: string }> = [];
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 1;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true })!;
+    let phase = "initial";
+    let token = 0;
+    const callback: VideoFrameRequestCallback = (now, metadata) => {
+      ctx.drawImage(video, 20, 20, 1, 1, 0, 0, 1, 1);
+      if (frames.length < 1800) frames.push({
+        at: now, mediaMs: metadata.mediaTime * 1000, phase, paused: video.paused, seeking: video.seeking,
+        pixel: [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3),
+      });
+      token = video.requestVideoFrameCallback(callback);
+    };
+    const listener = (event: Event) => {
+      if (events.length < 300) events.push({ at: performance.now(), type: event.type, mediaMs: video.currentTime * 1000, phase });
+    };
+    const names = ["play", "playing", "pause", "seeking", "seeked", "waiting", "stalled", "error"];
+    names.forEach(name => video.addEventListener(name, listener));
+    token = video.requestVideoFrameCallback(callback);
+    return {
+      mark: (next: string) => { phase = next; },
+      read: () => ({ frames, events, sameNode: document.querySelector("video") === video }),
+      stop: () => {
+        video.cancelVideoFrameCallback(token);
+        names.forEach(name => video.removeEventListener(name, listener));
+        return { frames, events, sameNode: document.querySelector("video") === video };
+      },
+    };
+  });
+}
+
+test("marker playback: exact 3.3 to 2.2 second LEFT trim, outside scrub and Play present advancing frames", async ({ page }, testInfo) => {
+  const { id, target, read } = await openMarkerInterval(page);
+  const probe = await presentedFrameProbe(page);
+  try {
+    // Astra order: native Play with Loop on, decoded advancement, Pause, LEFT trim.
+    // A native pause may land between decoded frame timestamps; do not round it
+    // into an expected frame or require it to equal the interval start.
+    const beforePlayback = await read();
+    await expect(page.getByRole("checkbox", { name: "Loop", exact: true })).toBeChecked();
+    await probe.evaluate(p => p.mark("initial-play"));
+    await button(page, "Play").click();
+    await expect.poll(async () => (await probe.evaluate(p => p.read())).frames
+      .filter(f => f.phase === "initial-play" && !f.paused && !f.seeking).length).toBeGreaterThan(30);
+    await button(page, "Pause").click();
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused && !v.seeking)).toBe(true);
+    const initialFrames = (await probe.evaluate(p => p.read())).frames
+      .filter(f => f.phase === "initial-play" && !f.paused && !f.seeking);
+    expect(Math.max(...initialFrames.map(f => f.mediaMs)) - Math.min(...initialFrames.map(f => f.mediaMs))).toBeGreaterThan(750);
+    expect(await read()).toEqual(beforePlayback);
+    await probe.evaluate(p => p.mark("initial-paused"));
+    // Keyboard on the actual timeline handle gives an exact 1.1 s LEFT trim:
+    // Shift+Right = 500 ms; Right = 50 ms (not an inspector-only PATCH).
+    const handle = page.locator(".tl-handle-start");
+    await handle.focus();
+    for (const [key, startMs] of [["Shift+ArrowRight", 5000], ["Shift+ArrowRight", 5500], ["ArrowRight", 5550], ["ArrowRight", 5600]] as const) {
+      await handle.press(key);
+      await expect.poll(read).toMatchObject({ startMs, endMs: 7800 });
+      await expect(page.getByLabel("Draft interval feedback")).toBeHidden();
+      await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(startMs));
+      await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement, ms: number) =>
+        !v.seeking && Math.abs(v.currentTime * 1000 - ms) < 34, startMs)).toBe(true);
+    }
+    expect((await read()).endMs - (await read()).startMs).toBe(2200);
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => v.paused)).toBe(true);
+    await probe.evaluate(p => p.mark("trimmed-play"));
+    await button(page, "Play").click();
+    await expect.poll(async () => (await probe.evaluate(p => p.read())).frames.filter(f => f.phase === "trimmed-play").length).toBeGreaterThan(40);
+    await expect.poll(async () => new Set((await probe.evaluate(p => p.read())).frames
+      .filter(f => f.phase === "trimmed-play" && !f.paused && !f.seeking)
+      .map(f => f.pixel.indexOf(Math.max(...f.pixel)))).size).toBe(3);
+    await button(page, "Pause").click();
+    const ruler = page.getByRole("slider", { name: "Seek ruler" });
+    await button(page, "Fit").click();
+    const rect = (await ruler.boundingBox())!;
+    await page.mouse.click(rect.x + rect.width * 0.5, rect.y + rect.height / 2);
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) =>
+      v.paused && !v.seeking && Math.abs(v.currentTime - 12) < 0.1)).toBe(true);
+    await probe.evaluate(p => p.mark("outside-play"));
+    await button(page, "Play").click();
+    await expect.poll(async () => (await probe.evaluate(p => p.read())).frames.filter(f => f.phase === "outside-play").length).toBeGreaterThan(75);
+    await button(page, "Pause").click();
+    const result = await probe.evaluate(p => p.read());
+    expect(result.sameNode).toBe(true);
+    for (const phase of ["trimmed-play", "outside-play"]) {
+      const frames = result.frames.filter(f => f.phase === phase && !f.paused && !f.seeking);
+      expect(Math.max(...frames.map(f => f.mediaMs)) - Math.min(...frames.map(f => f.mediaMs))).toBeGreaterThan(1000);
+      expect(frames.at(-1)!.at - frames[0].at).toBeGreaterThan(1000);
+      expect(frames.every(f => f.mediaMs >= 5600 - 34 && f.mediaMs < 7800 + 34)).toBe(true);
+      // Marker is blue at 5.6 s, then red at 6 s and green at 7 s.
+      expect(new Set(frames.map(f => f.pixel.indexOf(Math.max(...f.pixel)))).size).toBe(3);
+    }
+    expect(result.events.filter(e => e.type === "stalled" || e.type === "error")).toEqual([]);
+    expect(await versionsOf(target.id)).toBe(target.versions.length + 4);
+    expect((await read()).sessionId).toBe(id);
+  } finally {
+    const trace = await probe.evaluate(p => p.stop());
+    const path = testInfo.outputPath("marker-native-frame-trace.json");
+    await Bun.write(path, JSON.stringify(trace, null, 2));
+    await testInfo.attach("marker-native-frame-trace", { path, contentType: "application/json" });
+    await probe.dispose();
+  }
+});
+
+for (const failure of ["cancelled", "rejected"] as const) {
+  test(`marker playback: ${failure} LEFT trim restores the pregesture decoded frame without a revision`, async ({ page }, testInfo) => {
+    const { target, read } = await openMarkerInterval(page);
+    const before = await read();
+    await button(page, "⟵ Start").click();
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) =>
+      v.paused && !v.seeking && Math.abs(v.currentTime - 4.5) < 0.034)).toBe(true);
+    if (failure === "rejected") {
+      await page.route(`**/api/v1/samples/${target.id}`, route => route.request().method() === "PATCH"
+        ? route.fulfill({ status: 409, contentType: "application/json", body: JSON.stringify({ error: { code: "conflict", message: "Synthetic rejected edit" } }) })
+        : route.continue());
+    }
+    const probe = await presentedFrameProbe(page);
+    try {
+      const handle = (await page.locator(".tl-handle-start").boundingBox())!;
+      await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+      await page.mouse.down();
+      await probe.evaluate(p => p.mark("preview"));
+      await page.mouse.move(handle.x + handle.width / 2 + 35, handle.y + handle.height / 2, { steps: 5 });
+      await page.mouse.move(handle.x + handle.width / 2 + 60, handle.y + handle.height / 2, { steps: 5 });
+      await expect.poll(async () => (await probe.evaluate(p => p.read())).frames
+        .filter(f => f.phase === "preview" && !f.seeking && f.mediaMs > 4700).length).toBeGreaterThan(0);
+      await probe.evaluate(p => p.mark("restored"));
+      if (failure === "cancelled") await page.keyboard.press("Escape");
+      await page.mouse.up();
+      await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue("4500");
+      await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => ({
+        paused: v.paused, seeking: v.seeking, restored: Math.abs(v.currentTime - 4.5) < 0.034,
+      }))).toEqual({ paused: true, seeking: false, restored: true });
+      if (failure === "rejected") await expect(page.getByRole("alert")).toContainText("Synthetic rejected edit");
+      // A restored currentTime is not enough: a decoded frame for the restored
+      // source position must actually be presented while paused.
+      await expect.poll(async () => (await probe.evaluate(p => p.read())).frames
+        .filter(f => f.phase === "restored" && f.paused && !f.seeking &&
+          Math.abs(f.mediaMs - 4500) < 34).length).toBeGreaterThan(0);
+      await expect(page.getByText(/Inspecting source/)).toHaveCount(0);
+      expect(await read()).toEqual(before);
+    } finally {
+      const trace = await probe.evaluate(p => p.stop());
+      const path = testInfo.outputPath(`${failure}-restored-frame-trace.json`);
+      await Bun.write(path, JSON.stringify(trace, null, 2));
+      await testInfo.attach(`${failure}-restored-frame-trace`, { path, contentType: "application/json" });
+      await probe.dispose();
+    }
+  });
+}
+
+test("marker playback: a delayed rejected trim on A cannot rewind B's preview", async ({ page }) => {
+  const { id, target } = await openMarkerInterval(page);
+  const beforeSamples = await server.api(`/samples?sessionId=${id}`);
+  await button(page, "⟵ Start").click();
+  await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) =>
+    v.paused && !v.seeking && Math.abs(v.currentTime - 4.5) < 0.034)).toBe(true);
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let started!: () => void;
+  const requestStarted = new Promise<void>(resolve => { started = resolve; });
+  await page.route(`**/api/v1/samples/${target.id}`, async route => {
+    if (route.request().method() !== "PATCH") return route.continue();
+    started();
+    await gate;
+    await route.fulfill({ status: 409, contentType: "application/json",
+      body: JSON.stringify({ error: { code: "conflict", message: "Synthetic delayed rejection" } }) });
+  });
+  try {
+    const handle = (await page.locator(".tl-handle-start").boundingBox())!;
+    await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(handle.x + handle.width / 2 + 60, handle.y + handle.height / 2, { steps: 6 });
+    await page.mouse.up();
+    await requestStarted;
+    // The A save is still in flight. Select a different sample and settle it.
+    await list(page).nth(2).click();
+    const bStart = Number(await page.getByLabel("Start (ms)", { exact: true }).inputValue());
+    expect(bStart).not.toBe(4500);
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement, start: number) =>
+      v.paused && !v.seeking && Math.abs(v.currentTime * 1000 - start) < 34, bStart)).toBe(true);
+    await expect(page.getByRole("slider", { name: "Playhead" })).toHaveAttribute("aria-valuenow", String(bStart));
+    release();
+    await expect(page.getByRole("alert")).toContainText("Synthetic delayed rejection");
+    // A's failed completion must not restore A's old source position over B.
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement, start: number) =>
+      v.paused && !v.seeking && Math.abs(v.currentTime * 1000 - start) < 34, bStart)).toBe(true);
+    await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(bStart));
+    await expect(page.getByRole("slider", { name: "Playhead" })).toHaveAttribute("aria-valuenow", String(bStart));
+    const afterSamples = await server.api(`/samples?sessionId=${id}`);
+    expect(afterSamples.samples.map((s: any) => [s.id, s.version]))
+      .toEqual(beforeSamples.samples.map((s: any) => [s.id, s.version]));
+  } finally {
+    release();
+    await page.unroute(`**/api/v1/samples/${target.id}`);
+  }
+});
+
+test("marker playback: shortening End during playback keeps the clock advancing inside the new interval", async ({ page }) => {
+  const { read } = await openMarkerInterval(page);
+  await expect(page.getByRole("checkbox", { name: "Loop", exact: true })).toBeChecked();
+  await button(page, "Play").click();
+  await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => !v.paused)).toBe(true);
+  const fields = page.getByLabel("End (ms)", { exact: true });
+  await fields.fill("6000");
+  await fields.press("Tab");
+  await expect.poll(read).toMatchObject({ startMs: 4500, endMs: 6000 });
+  // Loop is on, so the shortened end returns to the effective start and keeps
+  // presenting frames rather than freezing the clock outside the interval.
+  await button(page, "Fit").click();
+  const clock = page.getByLabel("Playback position", { exact: true });
+  const sample = async () => page.locator("video").evaluate((v: HTMLVideoElement) => ({
+    paused: v.paused, seeking: v.seeking, ms: v.currentTime * 1000,
+  }));
+  await expect.poll(async () => {
+    const s = await sample();
+    return !s.seeking && !s.paused && s.ms >= 4500 - 34 && s.ms <= 6000 + 34;
+  }).toBe(true);
+  const first = await sample();
+  await expect.poll(async () => {
+    const next = await sample();
+    return !next.paused && !next.seeking && Math.abs(next.ms - first.ms) > 200;
+  }).toBe(true);
+  await expect(clock).toContainText("interval 00:00:01.5");
+  await button(page, "Pause").click();
+});
+
+
+test("marker playback: rapid sample switches during playing and pending seek retain one advancing decoder", async ({ page }, testInfo) => {
+  const { read } = await openMarkerInterval(page);
+  const before = await read();
+  const probe = await presentedFrameProbe(page);
+  try {
+    await button(page, "Play").click();
+    await expect.poll(async () => (await probe.evaluate(p => p.read())).frames.length).toBeGreaterThan(6);
+    // Actual clicks change selection while the previous play/seek work is active.
+    await list(page).nth(2).click();
+    await list(page).nth(0).click();
+    await list(page).nth(1).click();
+    await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue("4500");
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => !v.seeking)).toBe(true);
+    // Selection must retain playback intent and the latest decoder position
+    // before any recovery click or seek assertion can mask a stale owner.
+    await probe.evaluate(p => p.mark("switch-settle"));
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) =>
+      !v.seeking && !v.paused && v.currentTime >= 4.45 && v.currentTime < 7.8)).toBe(true);
+    await expect.poll(async () => (await probe.evaluate(p => p.read())).frames
+      .filter(f => f.phase === "switch-settle" && !f.paused && !f.seeking).length).toBeGreaterThan(6);
+    await expect(button(page, "Pause")).toBeVisible();
+    await button(page, "Pause").click();
+    await button(page, "⟵ Start").click();
+    await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) =>
+      !v.seeking && Math.abs(v.currentTime - 4.5) < 0.034)).toBe(true);
+    await probe.evaluate(p => p.mark("latest"));
+    await button(page, "Play").click();
+    await expect.poll(async () => (await probe.evaluate(p => p.read())).frames.filter(f => f.phase === "latest").length).toBeGreaterThan(45);
+    const result = await probe.evaluate(p => p.read());
+    const frames = result.frames.filter(f => f.phase === "latest");
+    expect(Math.max(...frames.map(f => f.mediaMs)) - Math.min(...frames.map(f => f.mediaMs))).toBeGreaterThan(1000);
+    expect(frames.every(f => f.mediaMs >= 4500 - 34 && f.mediaMs < 7800 + 34)).toBe(true);
+    expect(result.sameNode).toBe(true);
+    await expect(page.locator("video")).toHaveCount(1);
+    expect(await read()).toEqual(before);
+  } finally {
+    const trace = await probe.evaluate(p => p.stop());
+    const path = testInfo.outputPath("rapid-switch-frame-trace.json");
+    await Bun.write(path, JSON.stringify(trace, null, 2));
+    await testInfo.attach("rapid-switch-frame-trace", { path, contentType: "application/json" });
+    await probe.dispose();
+  }
+});
+
+test("marker playback: absolute source clock and interval elapsed remain distinct after LEFT trim and outside inspection", async ({ page }) => {
+  const { read } = await openMarkerInterval(page);
+  const clock = page.getByLabel("Playback position", { exact: true });
+  const elapsed = page.getByLabel("Interval elapsed", { exact: true });
+  await button(page, "⟵ Start").click();
+  await expect(clock).toContainText("00:00:04.5");
+  await expect(clock).toContainText("interval 00:00:03.3");
+  await expect(elapsed).toContainText("00:00:00.0");
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  await start.fill("5600");
+  await start.press("Tab");
+  await expect.poll(read).toMatchObject({ startMs: 5600, endMs: 7800 });
+  await button(page, "⟵ Start").click();
+  await expect(clock).toContainText("00:00:05.6");
+  await expect(clock).toContainText("interval 00:00:02.2");
+  await expect(elapsed).toContainText("00:00:00.0");
+  await button(page, "End ⟶").click();
+  await expect(clock).toContainText("00:00:07.8");
+  await expect(elapsed).toContainText("00:00:02.2");
+  await button(page, "Fit").click();
+  const rect = (await page.getByRole("slider", { name: "Seek ruler" }).boundingBox())!;
+  await page.mouse.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+  await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) =>
+    v.paused && !v.seeking && Math.abs(v.currentTime - 12) < 0.1)).toBe(true);
+  await expect(clock).toContainText("00:00:12.0");
+  await expect(clock).toContainText("interval 00:00:02.2");
+  await expect(page.getByRole("status").filter({ hasText: "Inspecting source" })).toBeVisible();
+});
+
+test("marker playback: repeated edge trims survive Undo Redo reopen and playing mode switches preserve advancing source frames", async ({ page }, testInfo) => {
+  const { read } = await openMarkerInterval(page);
+  for (const [label, value, bounds] of [
+    ["Start (ms)", "5600", { startMs: 5600, endMs: 7800 }],
+    ["End (ms)", "7300", { startMs: 5600, endMs: 7300 }],
+  ] as const) {
+    const field = page.getByLabel(label, { exact: true });
+    await field.fill(value);
+    await field.press("Tab");
+    await expect.poll(read).toMatchObject(bounds);
+    await expect(page.getByLabel("Draft interval feedback")).toBeHidden();
+  }
+  for (const [command, bounds] of [
+    ["Undo", { startMs: 5600, endMs: 7800 }],
+    ["Undo", { startMs: 4500, endMs: 7800 }],
+    ["Redo", { startMs: 5600, endMs: 7800 }],
+    ["Redo", { startMs: 5600, endMs: 7300 }],
+  ] as const) {
+    await button(page, command).click();
+    await expect.poll(read).toMatchObject(bounds);
+    await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(bounds.startMs));
+    await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue(String(bounds.endMs));
+  }
+  const saved = await read();
+  await page.reload();
+  await page.getByLabel("Filter by sample type").selectOption("positive");
+  await list(page).nth(1).click();
+  await button(page, "Trim").click();
+  await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue("5600");
+  await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue("7300");
+  const video = page.locator("video");
+  const probe = await presentedFrameProbe(page);
+  try {
+    await button(page, "Full source").click();
+    await button(page, "Fit").click();
+    const ruler = (await page.getByRole("slider", { name: "Seek ruler" }).boundingBox())!;
+    await page.mouse.click(ruler.x + ruler.width / 2, ruler.y + ruler.height / 2);
+    await expect.poll(() => video.evaluate((v: HTMLVideoElement) => !v.seeking && Math.abs(v.currentTime - 12) < 0.1)).toBe(true);
+    await probe.evaluate(p => p.mark("full-nonzero-play"));
+    await button(page, "Play").click();
+    await expect.poll(async () => (await probe.evaluate(p => p.read())).frames
+      .filter(f => f.phase === "full-nonzero-play" && !f.paused && !f.seeking).length).toBeGreaterThan(35);
+    const fullFrames = (await probe.evaluate(p => p.read())).frames
+      .filter(f => f.phase === "full-nonzero-play" && !f.paused && !f.seeking);
+    expect(Math.min(...fullFrames.map(f => f.mediaMs))).toBeGreaterThanOrEqual(11_966);
+    expect(Math.max(...fullFrames.map(f => f.mediaMs))).toBeGreaterThan(13_000);
+    for (const [mode, phase, startMs, endMs] of [
+      ["Edited interval", "edited-playing", 5600, 7300],
+      ["Original proposal", "proposal-playing", 6300, 7800],
+    ] as const) {
+      await button(page, mode).click();
+      await expect(button(page, "Pause")).toBeVisible();
+      // Wait for a decoded frame at the new scope before marking the measured
+      // phase. currentTime can be optimistically assigned before a frame from
+      // the old scope has been replaced.
+      await probe.evaluate(p => p.mark("mode-transition"));
+      await expect.poll(async () => (await probe.evaluate(p => p.read())).frames.some(f =>
+        f.phase === "mode-transition" && !f.seeking && Math.abs(f.mediaMs - startMs) < 34)).toBe(true);
+      await probe.evaluate((p, phase) => p.mark(phase), phase);
+      await expect.poll(async () => (await probe.evaluate(p => p.read())).frames
+        .filter(f => f.phase === phase && !f.paused && !f.seeking).length).toBeGreaterThan(20);
+      const frames = (await probe.evaluate(p => p.read())).frames.filter(f => f.phase === phase && !f.paused && !f.seeking);
+      expect(frames.every(f => f.mediaMs >= startMs - 34 && f.mediaMs <= endMs + 34)).toBe(true);
+      expect(Math.max(...frames.map(f => f.mediaMs)) - Math.min(...frames.map(f => f.mediaMs))).toBeGreaterThan(500);
+    }
+    const prior = await video.evaluate((v: HTMLVideoElement) => v.currentTime);
+    await button(page, "Full source").click();
+    await probe.evaluate(p => p.mark("full-playing"));
+    await expect(button(page, "Pause")).toBeVisible();
+    await expect.poll(async () => (await probe.evaluate(p => p.read())).frames
+      .filter(f => f.phase === "full-playing" && !f.paused && !f.seeking).length).toBeGreaterThan(20);
+    const result = await probe.evaluate(p => p.read());
+    const continued = result.frames.filter(f => f.phase === "full-playing" && !f.paused && !f.seeking);
+    expect(continued[0].mediaMs).toBeGreaterThanOrEqual(prior * 1000 - 34);
+    expect(continued.at(-1)!.mediaMs - continued[0].mediaMs).toBeGreaterThan(500);
+    expect(result.sameNode).toBe(true);
+    expect(result.events.filter(e => e.type === "stalled" || e.type === "error")).toEqual([]);
+    expect(await read()).toEqual(saved);
+  } finally {
+    const path = testInfo.outputPath("mode-switch-native-frame-trace.json");
+    await Bun.write(path, JSON.stringify(await probe.evaluate(p => p.stop()), null, 2));
+    await testInfo.attach("mode-switch-native-frame-trace", { path, contentType: "application/json" });
+    await probe.dispose();
+  }
+});
+
 async function capture(page: Page, name: string) {
   const dir = join(artifacts, "screenshots");
   mkdirSync(dir, { recursive: true });

@@ -11,6 +11,24 @@ bun run build
 bunx playwright install chromium             # when Playwright Chromium is missing
 bun run qa:browser                          # one worker; use QA_CHROME_CHANNEL=chrome for system Chrome
 bun run qa:browser:served                   # same suite through `bun run start` (QA_USE_START=1)
+```
+
+Firefox uses the project-local Playwright browser. On macOS 27, the bundled
+Firefox fails before navigation (`Could not find profile folder`) because its
+app-data lookup reaches the normal profile area. Run it with a disposable empty
+`CFFIXED_USER_HOME`; no system Firefox profile or permission is used:
+
+```sh
+PLAYWRIGHT_BROWSERS_PATH="$PWD/dev-artifacts/qa/playwright-browsers" \
+CFFIXED_USER_HOME="$(mktemp -d /tmp/nsl-firefox.XXXXXX)" \
+QA_BROWSER=firefox bun run qa:browser --grep 'marker playback|real 1× interval loop'
+```
+
+`QA_OUTPUT_DIR`, when used, must be a subdirectory of `dev-artifacts/qa`;
+Playwright cleans that directory at startup, so an unrestricted override is
+rejected.
+
+```sh
 bun run qa:recovery
 bun run qa:load
 bun run qa:inventory

@@ -59,6 +59,8 @@ describe("SourcePreview seek ownership", () => {
     await run("settleSeek");
     expect((await state()).positions).toEqual([]);
     await run("frame");
+    expect((await state()).positions).toEqual([]);
+    await run("settleSeek");
     expect((await state()).positions).toEqual([2500]);
   });
 
@@ -94,6 +96,93 @@ describe("SourcePreview seek ownership", () => {
     expect((await state()).writes).toEqual([]);
   });
 
+  test("obsolete native completion cannot publish or resume the latest requested target", async () => {
+    await command("seekTo", 2000);
+    await run("frame");
+    await command("seekTo", 2500);
+    await command("togglePlay");
+    await run("resetPositions");
+    await run("obsoleteSeek", 2000);
+    await run("frame");
+    expect((await state()).positions).toEqual([]);
+    await run("obsoleteSeek", 2000); // seeking=false is insufficient evidence
+    expect((await state()).playCalls).toBe(0);
+    expect((await state()).positions).toEqual([]);
+    await run("frame");
+    await run("settleSeek");
+    expect((await state()).positions).toEqual([2500]);
+    expect((await state()).playCalls).toBe(1);
+  });
+
+  test("native loop settlement permits clock precision and playing advancement", async () => {
+    await command("togglePlay");
+    await run("nativePlay");
+    for (const offset of [2, 50, 90]) {
+      await run("nativePosition", 2990);
+      await run("enforce");
+      await run("resetPositions");
+      await run("obsoleteSeek", 1000 + offset);
+      expect((await state()).positions).toEqual([1000 + offset]);
+      await run("frame");
+    }
+    expect((await state()).writes).toEqual([1, 1, 1]);
+  });
+
+  test("a nearby queued but unissued target cannot settle from an older completion", async () => {
+    await command("seekTo", 2000);
+    await run("frame");
+    await command("seekTo", 2050);
+    await run("resetPositions");
+    await run("obsoleteSeek", 2002);
+    expect((await state()).positions).toEqual([]);
+    await run("frame");
+    expect((await state()).writes).toEqual([2, 2.05]);
+  });
+
+  test("development StrictMode rehearsal preserves the declarative source", async () => {
+    await page.goto(`${server.url}?strict`);
+    await page.waitForFunction(() => Boolean((window as any).previewTest));
+    expect(await page.locator("video").getAttribute("src")).toBe("/synthetic.mp4");
+  });
+
+  test("bounded monitoring settles a verified target if native seeked was missed", async () => {
+    await command("seekTo", 2300);
+    await command("togglePlay");
+    await run("frame");
+    await run("nativePosition", 2300);
+    await run("monitor", 100);
+    expect((await state()).positions.at(-1)).toBe(2300);
+    expect((await state()).playCalls).toBe(1);
+  });
+
+  test("unsettled seek monitoring terminates without retries or fabricated progress", async () => {
+    await command("seekTo", 2300);
+    await command("togglePlay");
+    await run("frame");
+    await run("resetPositions");
+    await run("monitor", 5001);
+    expect((await state()).positions).toEqual([]);
+    expect((await state()).playCalls).toBe(0);
+    expect((await state()).writes).toEqual([2.3]);
+    expect(await page.getByRole("alert").count()).toBe(1);
+    expect(await page.getByRole("button", { name: "Play", exact: true }).isEnabled()).toBe(true);
+    await run("monitor", 10000);
+    expect((await state()).writes).toEqual([2.3]);
+    await command("togglePlay");
+    await run("settleSeek");
+    expect((await state()).playCalls).toBe(1);
+  });
+
+  test("replacing a target while native seeking stays bounded even without seeked", async () => {
+    await command("seekTo", 2000);
+    await run("frame");
+    await command("seekTo", 2500);
+    await run("frame");
+    await run("monitor", 5001);
+    expect(await page.getByRole("alert").count()).toBe(1);
+    expect((await state()).writes).toEqual([2]);
+  });
+
   test("same-start sample switches explicitly reposition the existing video", async () => {
     await page.locator("video").evaluate((video) => video.setAttribute("data-original", "yes"));
     await command("seekTo", 2500);
@@ -118,6 +207,53 @@ describe("SourcePreview seek ownership", () => {
     expect((await state()).playCalls).toBe(0);
   });
 
+  test("explicit sample navigation owns the preview after an older trim fails", async () => {
+    await command("seekTo", 1700);
+    await run("frame"); await run("settleSeek");
+    await command("beginScrub", "trim");
+    await command("seekTo", 2400);
+    await run("frame"); await run("settleSeek");
+    // The editor selects B and requests its start while A's PATCH is delayed.
+    await run("render", { sampleId: "b", startMs: 4000, endMs: 6000, seekRequestMs: 4000 });
+    await run("frame"); await run("settleSeek");
+    expect((await state()).time).toBe(4);
+    await run("resetWrites");
+    await command("endScrub", true); // late failed A PATCH
+    await run("frame"); await run("settleSeek");
+    expect((await state()).time).toBe(4);
+    expect((await state()).writes).toEqual([]);
+  });
+
+  test("explicit navigation to the same sample supersedes an older trim restoration", async () => {
+    await command("seekTo", 1700);
+    await run("frame"); await run("settleSeek");
+    await command("beginScrub", "trim");
+    await command("seekTo", 2400);
+    await run("frame"); await run("settleSeek");
+    await run("render", { seekRequestMs: 1000 });
+    await run("frame"); await run("settleSeek");
+    await command("endScrub", true);
+    await run("frame"); await run("settleSeek");
+    expect((await state()).time).toBe(1);
+  });
+
+  test("an old sample completion cannot end a newer sample's trim", async () => {
+    await run("beginOwned", "a");
+    await command("seekTo", 2400);
+    await run("frame"); await run("settleSeek");
+    await run("render", { sampleId: "b", startMs: 4000, endMs: 6000, seekRequestMs: 4000 });
+    await run("frame"); await run("settleSeek");
+    await run("beginOwned", "b");
+    await command("seekTo", 4500);
+    await run("frame"); await run("settleSeek");
+    await run("endOwned", "a");
+    await run("frame"); await run("settleSeek");
+    expect((await state()).time).toBe(4.5);
+    await run("endOwned", "b");
+    await run("frame"); await run("settleSeek");
+    expect((await state()).time).toBe(4);
+  });
+
   test("source replacement invalidates an older scheduled seek", async () => {
     await command("seekTo", 8000);
     await run("render", { src: "/replacement.mp4", sampleId: "b", startMs: 2000, endMs: 4000 });
@@ -137,6 +273,186 @@ describe("SourcePreview seek ownership", () => {
 });
 
 describe("SourcePreview gesture and playback authority", () => {
+  test("cancelled trim restores the pre-gesture native position without playing", async () => {
+    await command("seekTo", 1700);
+    await run("frame"); await run("settleSeek");
+    await command("beginScrub", "trim");
+    await command("seekTo", 2400);
+    await run("frame"); await run("settleSeek");
+    await command("endScrub", true);
+    await run("frame"); await run("settleSeek");
+    expect((await state()).time).toBe(1.7);
+    expect((await state()).playCalls).toBe(0);
+  });
+
+  test("trim completion classifies inspection against updated bounds, not pre-render scope", async () => {
+    await command("beginScrub", "trim");
+    await command("seekTo", 500);
+    await run("render", { startMs: 500 });
+    await run("frame"); await run("settleSeek");
+    await command("endScrub");
+    expect(await page.getByText(/Inspecting source/).count()).toBe(0);
+  });
+
+  test("scope edits rederive inspection without repositioning the source", async () => {
+    await command("seekTo", 500);
+    await run("frame"); await run("settleSeek");
+    await run("resetWrites");
+    await run("render", { startMs: 500 });
+    expect(await page.getByText(/Inspecting source/).count()).toBe(0);
+    expect((await state()).writes).toEqual([]);
+  });
+
+  test("shortening the interval end during playback returns to the current start", async () => {
+    await run("nativePlay");
+    await run("nativePosition", 3500);
+    await run("render", { startMs: 1000, endMs: 2500 });
+    await run("frame");
+    expect((await state()).writes).toEqual([1]);
+    expect((await state()).paused).toBe(false);
+    expect(await page.getByText(/Inspecting source/).count()).toBe(0);
+  });
+
+  test("shortening the interval end during playback with Loop off stops at the new end", async () => {
+    await page.getByRole("checkbox", { name: "Loop" }).uncheck();
+    await run("nativePlay");
+    await run("nativePosition", 3500);
+    await run("render", { startMs: 1000, endMs: 2500 });
+    await run("frame");
+    expect((await state()).writes).toEqual([2.5]);
+    expect((await state()).paused).toBe(true);
+  });
+
+  test("a scope change during pending Play does not leave stale playback intent", async () => {
+    await command("seekTo", 2300);
+    await command("togglePlay");
+    await run("render", { startMs: 2500, endMs: 3000 });
+    await run("settleSeek");
+    expect((await state()).playCalls).toBe(0);
+    expect(await page.getByText(/Inspecting source/).count()).toBe(1);
+    await command("togglePlay");
+    await run("frame");
+    expect((await state()).writes).toContain(2.5);
+    await run("settleSeek");
+    expect((await state()).playCalls).toBe(1);
+  });
+
+  test("Play retries the exact failed seek target instead of the old native position", async () => {
+    await command("seekTo", 2300);
+    await command("togglePlay");
+    await run("frame");
+    await run("monitor", 5001);
+    expect(await page.getByRole("alert").count()).toBe(1);
+    await run("nativePosition", 1000);
+    await command("togglePlay");
+    await run("frame");
+    expect((await state()).writes).toEqual([2.3, 2.3]);
+    expect((await state()).time).toBe(2.3);
+  });
+
+  test("Pause cancels resume even when an obsolete seeked event arrives", async () => {
+    await command("seekTo", 2300);
+    await command("togglePlay");
+    await run("frame");
+    await command("togglePlay");
+    await run("obsoleteSeek", 1000);
+    await run("frame"); await run("settleSeek");
+    expect((await state()).playCalls).toBe(0);
+    expect((await state()).paused).toBe(true);
+  });
+
+  test("late native play after explicit Pause cannot resurrect cancelled intent", async () => {
+    await command("togglePlay");
+    await command("togglePlay");
+    await run("nativePlay");
+    expect((await state()).paused).toBe(true);
+    expect(await page.getByRole("button", { name: "Play", exact: true }).isVisible()).toBe(true);
+  });
+
+  test("sample selection invalidates an outstanding play rejection", async () => {
+    await command("togglePlay");
+    await run("render", { sampleId: "b", startMs: 2000, endMs: 4000 });
+    await run("rejectRequest", 0);
+    expect(await page.getByRole("alert").count()).toBe(0);
+    await run("frame"); await run("settleSeek");
+    expect((await state()).positions.at(-1)).toBe(2000);
+  });
+
+  test("a replaced source rejects a late native play from the old lifecycle", async () => {
+    await command("togglePlay");
+    await run("render", { src: "/replacement.mp4" });
+    await run("nativePlay");
+    expect((await state()).paused).toBe(true);
+  });
+
+  test("mode change invalidates an outstanding play rejection", async () => {
+    await command("togglePlay");
+    await page.getByRole("button", { name: "Full source", exact: true }).click();
+    await run("rejectRequest", 0);
+    expect(await page.getByRole("alert").count()).toBe(0);
+  });
+
+  test("mode change cancels pending play intent without requiring a double Play", async () => {
+    await command("seekTo", 2300);
+    await command("togglePlay");
+    await run("frame");
+    await page.getByRole("button", { name: "Full source", exact: true }).click();
+    await run("settleSeek");
+    expect((await state()).playCalls).toBe(0);
+    await command("togglePlay");
+    expect((await state()).playCalls).toBe(1);
+  });
+
+  test("Full source cancels an obsolete scope return but preserves a manual seek", async () => {
+    await run("render", { autoStartMs: 2000, autoEndMs: 4000 });
+    await run("nativePlay");
+    await page.getByRole("button", { name: "Original proposal", exact: true }).click();
+    await page.getByRole("button", { name: "Full source", exact: true }).click();
+    await run("frame");
+    expect((await state()).writes).toEqual([]);
+    expect((await state()).paused).toBe(false);
+    await command("seekTo", 2300);
+    await page.getByRole("button", { name: "Full source", exact: true }).click();
+    await run("frame");
+    expect((await state()).writes).toEqual([2.3]);
+  });
+
+  test("Full source cancels the former interval EOF restart", async () => {
+    await run("nativePlay");
+    await run("nativeEnd");
+    await page.getByRole("button", { name: "Full source", exact: true }).click();
+    await run("frame"); await run("settleSeek");
+    expect((await state()).writes).toEqual([]);
+    expect((await state()).playCalls).toBe(0);
+    expect((await state()).time).toBe(10);
+  });
+
+  test("sample change preserving manual inspection still invalidates an old play rejection", async () => {
+    await command("togglePlay");
+    await command("seekTo", 2400);
+    await run("render", { sampleId: "b", startMs: 3000, endMs: 4000, seekRequestMs: null });
+    await run("rejectRequest", 0);
+    expect(await page.getByRole("alert").count()).toBe(0);
+    await run("frame"); await run("settleSeek");
+    expect((await state()).time).toBe(2.4);
+  });
+
+  test("elapsed clock is derived from absolute source position and active scope", async () => {
+    await command("seekTo", 2400);
+    await run("frame"); await run("settleSeek");
+    expect(await page.getByLabel("Playback position", { exact: true }).textContent()).toContain("00:00:02.4");
+    expect(await page.locator('[aria-label="Interval elapsed"]').count()).toBe(1);
+    expect(await page.getByLabel("Interval elapsed", { exact: true }).textContent()).toContain("00:00:01.4");
+    await run("render", { startMs: 2000 });
+    expect(await page.getByLabel("Interval elapsed", { exact: true }).textContent()).toContain("00:00:00.4");
+  });
+
+  test("elapsed derives from raw native time at a non-tenth interval boundary", async () => {
+    await run("render", { startMs: 5650, endMs: 7800 });
+    await command("seekTo", 5650);
+    await run("frame"); await run("settleSeek");
+    expect(await page.getByLabel("Interval elapsed", { exact: true }).textContent()).toBe("elapsed 00:00:00.0");
+  });
   test("keeps the full video and clickable playback controls inside desktop and phone viewports", async () => {
     for (const [width, height] of [[1440, 900], [1280, 800], [1024, 768], [900, 900], [480, 844]] as const) {
       await page.setViewportSize({ width, height });

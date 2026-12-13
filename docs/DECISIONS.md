@@ -65,6 +65,26 @@ processing worker by default; no fixed trimming.
   Splitting/merging samples needs a separate provenance and review contract;
   hover skimming is deferred pending decoder measurements on real workstations.
 
+## Review playback time and scope
+
+- Native seeking, timeline position and annotation endpoints use absolute
+  source time. The playback clock derives elapsed time and duration from the
+  active preview scope; an outside-scope seek is source inspection.
+- For edited playback, the active gesture draft overrides the latest persisted
+  interval through the save. Original proposal and Full source keep their own
+  established scope. A seek never writes annotation boundaries.
+- A preview update is not a decoded-frame confirmation. Verify native
+  settlement and presented frame timestamps separately. Browser interval
+  timing is bounded by native media and frame scheduling precision.
+- A trim gesture belongs to the sample it started on. Explicit navigation
+  supersedes a canceled/failed restoration. Active playback follows a changed
+  scope immediately (loop return or stop at the new end), and a target left
+  outside a new scope clears pending playback intent.
+- A timed-out seek preserves its target for an explicit retry. Native clock
+  settlement uses a documented 100 ms × rate tolerance for the issued target;
+  it is not frame-accuracy. Mode-switch verification uses decoded frames, not
+  optimistic `currentTime`.
+
 ## Review Editor sample sidebar (2026-12-11)
 
 - Keep native selects and put the category in the option text. Replace the

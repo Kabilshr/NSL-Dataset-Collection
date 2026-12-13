@@ -556,7 +556,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
 
   const startTimelineGesture = useCallback((id: string, kind: "start" | "end" | "move" | "playhead") => {
     timelineEditing.current = kind !== "playhead";
-    previewRef.current?.beginScrub(kind === "playhead" ? "playhead" : "trim");
+    previewRef.current?.beginScrub(kind === "playhead" ? "playhead" : "trim", kind === "playhead" ? null : id);
     if (kind === "move" && requestedSample.current !== id) void selectSample(id, false, false);
   }, [selectSample]);
 
@@ -567,9 +567,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     if (previewMs !== undefined) seekTimeline(previewMs);
   }, [seekTimeline]);
 
-  const endTimelineGesture = useCallback(() => {
+  const endTimelineGesture = useCallback((id: string, cancelled: boolean) => {
     timelineEditing.current = false;
-    previewRef.current?.endScrub();
+    previewRef.current?.endScrub(cancelled, id || null);
     setGestureDraft(null);
   }, []);
 

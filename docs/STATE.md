@@ -1,5 +1,25 @@
 # Project state
 
+## Review playback synchronization investigation (2026-12-13)
+
+- Started from `b9c715a`; the prior audit left the post-seek stall open.
+  An isolated, normally served Chrome run reached 2.2 s from 3.3 s and
+  resumed decoded playback after an outside seek. The reported persistent
+  stall did not reproduce and is **not claimed fixed**.
+- Reproduced defects fixed: canceled/failed trim preview was not restored;
+  React development Strict Mode removed the native source; a delayed failed
+  trim could rewind another selected sample; scope changes during playback or
+  pending Play could leave the clock or intent stale; interval elapsed used a
+  pre-rounded source time; timeout retry lost the failed target.
+- Evidence: 52 component tests; focused Chromium and Firefox 159 browser suites
+  over the served application (13/13 each); true-baseline and candidate traces
+  under `dev-artifacts/project-audit/`.
+- Final gates: `bun run test`, `qa:recovery` and `build` passed. `qa:browser`
+  passed 58/62; four fake-camera/heap cases fail under current host memory
+  pressure, and a camera case also fails on the detached `b9c715a` baseline.
+  These are environmental/pre-existing and remain open rather than reported as
+  passed. Physical/researcher acceptance remains pending.
+
 ## Project acceptance audit (2026-12-13)
 
 See [PROJECT-AUDIT.md](PROJECT-AUDIT.md). The isolated `b676d78` baseline passed
