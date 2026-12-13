@@ -227,6 +227,11 @@ test("marker playback: shortening End immediately after requesting End returns t
   await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => ({
     paused: v.paused, seeking: v.seeking, inScope: v.currentTime * 1000 >= 4500 - 34 && v.currentTime * 1000 <= 6000 + 34,
   }))).toEqual({ paused: false, seeking: false, inScope: true });
+  const first = await page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime * 1000);
+  await expect.poll(async () => {
+    const next = await page.locator("video").evaluate((v: HTMLVideoElement) => ({ ms: v.currentTime * 1000, paused: v.paused }));
+    return !next.paused && Math.abs(next.ms - first) > 150;
+  }).toBe(true);
   await expect(page.getByLabel("Playback position", { exact: true })).toContainText("interval 00:00:01.5");
   await button(page, "Pause").click();
 });

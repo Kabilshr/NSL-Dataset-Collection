@@ -78,12 +78,14 @@ processing worker by default; no fixed trimming.
   timing is bounded by native media and frame scheduling precision.
 - A trim gesture belongs to the sample it started on. Explicit navigation
   supersedes a canceled/failed restoration. Active playback follows a changed
-  scope immediately (loop return or stop at the new end), and a target left
-  outside a new scope clears pending playback intent.
-- A timed-out seek preserves its target for an explicit retry. Native clock
-  settlement uses a documented 100 ms × rate tolerance for the issued target;
-  it is not frame-accuracy. Mode-switch verification uses decoded frames, not
-  optimistic `currentTime`.
+  scope immediately (loop return or stop at the new end), including while a
+  native seek is outstanding. A target left outside a new scope clears pending
+  playback intent when playback is paused.
+- A timed-out seek preserves its target for an explicit retry. An outside
+  inspection retries the effective interval start in one Play; an in-scope
+  failure retries its exact target. Native clock settlement uses a documented
+  100 ms × rate tolerance for the issued target; it is not frame-accuracy.
+  Mode-switch verification uses decoded frames, not optimistic `currentTime`.
 
 ## Review Editor sample sidebar (2026-12-11)
 
