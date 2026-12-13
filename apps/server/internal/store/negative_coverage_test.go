@@ -291,6 +291,32 @@ func TestNegativeCoverageProtectsRejectedAttempt(t *testing.T) {
 	}
 }
 
+func TestNegativeCoverageProtectsLegacyExportedAnnotation(t *testing.T) {
+	st, sample := editorFixture(t)
+	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{SessionID: sample.SessionID, Kind: "source", RelPath: "sessions/x/source/source.webm", DurationMs: ptrInt64(9000)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE samples SET state='exported' WHERE id=?`, sample.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.EnsureNegativeCoverage(ctx, sample.SessionID, store.NegativeCoverageOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range activeNegatives(t, st, sample.SessionID) {
+		if *n.StartMs < *sample.EndMs && *n.EndMs > *sample.StartMs {
+			t.Fatalf("automatic coverage overlaps a legacy exported annotation: %+v", n)
+		}
+	}
+	left := coverageAt(t, st, sample.SessionID, 0, *sample.StartMs)
+	overlap := *sample.StartMs + 100
+	if _, err := st.EditAnnotation(ctx, left.ID, store.SampleUpdate{
+		ExpectedVersion: left.Version, EndMs: &overlap,
+	}, "manual"); !errors.Is(err, store.ErrInvalidBoundary) {
+		t.Fatalf("editing into a legacy exported annotation must fail: %v", err)
+	}
+}
+
 func coverageAt(t *testing.T, st *store.Store, sessionID string, start, end int64) store.Sample {
 	t.Helper()
 	for _, n := range activeNegatives(t, st, sessionID) {

@@ -521,7 +521,7 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 			// Never resurrect skipped/invalid records or overwrite manual/bulk
 			// boundaries or approved samples.
 			switch p.state {
-			case "invalid", "skipped", "reviewed":
+			case "invalid", "skipped", "reviewed", "exported":
 				continue
 			}
 			if p.editSource == "manual" || p.editSource == "bulk" {
@@ -561,7 +561,7 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 			var protectedOverlap int
 			_ = tx.QueryRowContext(ctx,
 				`SELECT COUNT(*) FROM samples WHERE session_id=? AND label_ordinal=0
-				   AND state IN ('pending','provisional','proposed','reviewed')
+				   AND state IN ('pending','provisional','proposed','reviewed','exported')
 				   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
 				   AND NOT (state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
 				sessionID, prevMs, anchorMs, NegativeCoverageAlgorithm).Scan(&protectedOverlap)
@@ -574,7 +574,7 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 				var currentOverlap int
 				_ = tx.QueryRowContext(ctx,
 					`SELECT COUNT(*) FROM samples WHERE session_id=? AND label_ordinal=0
-					   AND state IN ('pending','provisional','proposed','reviewed')
+					   AND state IN ('pending','provisional','proposed','reviewed','exported')
 					   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
 					   AND NOT (state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
 					sessionID, p.curStart.Int64, p.curEnd.Int64, NegativeCoverageAlgorithm).Scan(&currentOverlap)
@@ -658,8 +658,8 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COUNT(*) FROM samples a JOIN samples b
 			   ON a.session_id=b.session_id AND a.id<b.id
-			 WHERE a.session_id=? AND a.state IN ('pending','provisional','proposed','reviewed')
-			   AND b.state IN ('pending','provisional','proposed','reviewed')
+			 WHERE a.session_id=? AND a.state IN ('pending','provisional','proposed','reviewed','exported')
+			   AND b.state IN ('pending','provisional','proposed','reviewed','exported')
 			   AND a.start_ms IS NOT NULL AND a.end_ms IS NOT NULL
 			   AND b.start_ms IS NOT NULL AND b.end_ms IS NOT NULL
 			   AND a.start_ms < b.end_ms AND a.end_ms > b.start_ms`, sessionID).Scan(&overlaps); err != nil {

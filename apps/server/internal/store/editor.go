@@ -54,7 +54,7 @@ func (s *Store) overlaps(ctx context.Context, tx *sql.Tx, sessionID, sampleID st
 	var n int
 	err := tx.QueryRowContext(ctx,
 		`SELECT COUNT(*) FROM samples
-		 WHERE session_id=? AND id<>? AND state IN ('pending','provisional','proposed','reviewed')
+		 WHERE session_id=? AND id<>? AND state IN ('pending','provisional','proposed','reviewed','exported')
 		   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
 		   AND NOT (label_ordinal=0 AND state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
 		sessionID, sampleID, start, end, NegativeCoverageAlgorithm).Scan(&n)
@@ -490,7 +490,7 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 				continue
 			}
 			manuallyEdited := r.editSource == "manual"
-			if r.state == "reviewed" && !includeApproved {
+			if (r.state == "reviewed" || r.state == "exported") && !includeApproved {
 				protected = append(protected, map[string]any{"id": r.id, "reason": "approved"})
 				continue
 			}
@@ -512,14 +512,20 @@ func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, e
 				skipped = append(skipped, map[string]any{"id": r.id, "reason": "end exceeds attempt window"})
 				continue
 			}
-			var n int
-			_ = tx.QueryRowContext(ctx,
-				`SELECT COUNT(*) FROM samples WHERE session_id=? AND id<>? AND state IN ('pending','provisional','proposed','reviewed')
-				 AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
-				 AND NOT (label_ordinal=0 AND state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
-				sessionID, r.id, newStart, newEnd, NegativeCoverageAlgorithm).Scan(&n)
-			if n > 0 {
+			overlap, err := s.overlaps(ctx, tx, sessionID, r.id, newStart, newEnd)
+			if err != nil {
+				return err
+			}
+			if overlap {
 				skipped = append(skipped, map[string]any{"id": r.id, "reason": "would overlap an active sample"})
+				continue
+			}
+			rejected, err := overlapsRejectedAttempt(ctx, tx, sessionID, newStart, newEnd)
+			if err != nil {
+				return err
+			}
+			if rejected {
+				skipped = append(skipped, map[string]any{"id": r.id, "reason": "would overlap a protected rejected attempt"})
 				continue
 			}
 			// Before snapshot (actual current values).

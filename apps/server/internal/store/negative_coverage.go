@@ -57,7 +57,7 @@ type coverageRow struct {
 
 func (r coverageRow) active() bool {
 	switch r.state {
-	case "pending", "provisional", "proposed", "reviewed":
+	case "pending", "provisional", "proposed", "reviewed", "exported":
 		return r.start.Valid && r.end.Valid && r.end.Int64 > r.start.Int64
 	default:
 		return false
