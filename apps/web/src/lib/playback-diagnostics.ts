@@ -11,7 +11,7 @@ export type DiagnosticStatus =
 export type DiagnosticKind =
   | "lifecycle" | "media" | "intent" | "seek" | "transition" | "gesture";
 export type DiagnosticEventName =
-  | "source" | "reset" | "export"
+  | "source" | "sample-selected" | "reset" | "export"
   | "loadedmetadata" | "loadeddata" | "play" | "pause" | "ended" | "seeked" | "error" | "ratechange"
   | "seeking" | "waiting" | "stalled" | "suspend" | "emptied" | "abort" | "durationchange"
   | "canplay" | "canplaythrough"
@@ -32,7 +32,7 @@ export interface DiagnosticDetail {
 export interface PlaybackDiagnosticSnapshot {
   mode: DiagnosticMode;
   effectiveMode: DiagnosticMode;
-  bounds: [number, number];
+  bounds: [number, number | null];
   proposal: [number | null, number | null];
   loop: boolean;
   speed: number;
@@ -57,6 +57,7 @@ export interface PlaybackDiagnosticSnapshot {
   seekWrites: number;
   playAction: number;
   generation: number;
+  frameClock: "rvfc" | "none";
 }
 
 export interface DiagnosticRuntime {
@@ -64,7 +65,7 @@ export interface DiagnosticRuntime {
   servedUi: { main: string; builtAt: number | null } | null;
 }
 
-export interface PlaybackDiagnosticEvent extends PlaybackDiagnosticSnapshot {
+export interface PlaybackDiagnosticEvent extends Omit<PlaybackDiagnosticSnapshot, "frameClock"> {
   seq: number;
   atMs: number;
   kind: DiagnosticKind;
@@ -75,6 +76,7 @@ export interface PlaybackDiagnosticEvent extends PlaybackDiagnosticSnapshot {
   playing?: boolean;
   cancelled?: boolean;
   presentedMs: number | null;
+  presentedAtMs: number | null;
 }
 
 export interface PlaybackDiagnostics {
@@ -143,10 +145,6 @@ function round(value: number | null | undefined, digits = 3): number | null {
   return Math.round(value * factor) / factor;
 }
 
-function numberOrZero(value: number | null | undefined): number {
-  return round(value) ?? 0;
-}
-
 function normalizeBuild(build: { commit: string; builtAt: string } | null | undefined) {
   const source = build ?? frontendBuild();
   return {
@@ -189,6 +187,7 @@ export function createPlaybackDiagnostics(options: PlaybackDiagnosticOptions): P
   let sequence = 0;
   let operation = 0;
   let presented: number | null = null;
+  let presentedAt: number | null = null;
   let startedAt = enabled ? now() : 0;
 
   function push(entry: PlaybackDiagnosticEvent) {
@@ -208,7 +207,7 @@ export function createPlaybackDiagnostics(options: PlaybackDiagnosticOptions): P
       event: name,
       mode: state.mode,
       effectiveMode: state.effectiveMode,
-      bounds: [numberOrZero(state.bounds[0]), numberOrZero(state.bounds[1])],
+      bounds: [round(state.bounds[0]) ?? 0, round(state.bounds[1])],
       proposal: [round(state.proposal[0]), round(state.proposal[1])],
       loop: state.loop,
       speed: round(state.speed, 4) ?? 0,
@@ -234,6 +233,7 @@ export function createPlaybackDiagnostics(options: PlaybackDiagnosticOptions): P
       playAction: state.playAction,
       generation: state.generation,
       presentedMs: presented,
+      presentedAtMs: presentedAt,
     };
     const op = round(detail?.op, 0);
     if (op != null && op >= 0) entry.op = op;
@@ -255,10 +255,12 @@ export function createPlaybackDiagnostics(options: PlaybackDiagnosticOptions): P
     if (!enabled) return;
     if (ms == null) {
       presented = null;
+      presentedAt = null;
       return;
     }
     if (!Number.isFinite(ms)) return;
     presented = Math.max(0, round(ms) ?? 0);
+    presentedAt = round(now() - startedAt, 1);
   }
 
   function setRuntime(next: DiagnosticRuntime | null) {
@@ -275,6 +277,7 @@ export function createPlaybackDiagnostics(options: PlaybackDiagnosticOptions): P
     sequence = 0;
     operation = 0;
     presented = null;
+    presentedAt = null;
     startedAt = now();
     record("lifecycle", "reset", { reason });
   }
@@ -308,7 +311,9 @@ export function createPlaybackDiagnostics(options: PlaybackDiagnosticOptions): P
       limit,
       eventCount: count,
       droppedEvents: dropped,
+      frameClock: options.describe().frameClock,
       presentedMs: presented,
+      presentedAtMs: presentedAt,
       events: ordered,
     }, null, 2);
   }

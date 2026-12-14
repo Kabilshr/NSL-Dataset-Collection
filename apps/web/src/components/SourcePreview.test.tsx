@@ -733,18 +733,36 @@ describe("Playback diagnostics opt-in", () => {
     }
   });
 
-  test("resets buffered evidence across a source switch", async () => {
-    await page.goto(`${server.url}?diag=playback`);
+  test("the animation-frame fallback does not report native clock time as a presented frame", async () => {
+    await page.goto(`${server.url}?diag=playback&no-frame-callback`);
+    await page.waitForFunction(() => Boolean((window as any).previewTest));
+    await run("frame");
+    await run("settleSeek");
+    await run("nativePlay");
+    await run("nativePosition", 1500);
+    await run("frame");
+    const data = await exportDiagnostics();
+    expect(data.frameClock).toBe("none");
+    expect(data.presentedMs).toBeNull();
+    expect(data.events.at(-1)).toMatchObject({ nativeMs: 1500, presentedAtMs: null });
+  });
+
+  test("resets buffered evidence across a source switch under Strict Mode", async () => {
+    await page.goto(`${server.url}?diag=playback&strict`);
     await page.waitForFunction(() => Boolean((window as any).previewTest));
     await run("nativePlay");
     await run("render", { src: "/replacement.mp4", sampleId: "b", startMs: 2000, endMs: 4000 });
     await run("frame");
+    await run("mediaEvent", "waiting");
     const data = await exportDiagnostics();
     const events = data.events as Array<Record<string, unknown>>;
     expect(events[0]).toMatchObject({
       kind: "lifecycle", event: "reset", reason: "source-change", presentedMs: null,
+      pendingMs: 2000, inFlightMs: null, gesture: null, wantsPlay: false,
     });
     expect(events.some((event) => event.event === "source")).toBe(true);
+    expect(events.some((event) => event.event === "sample-selected")).toBe(true);
+    expect(events.filter((event) => event.event === "waiting")).toHaveLength(1);
     expect(events.some((event) => event.event === "play")).toBe(false);
     expect(JSON.stringify(data)).not.toContain("replacement.mp4");
     expect(JSON.stringify(data)).not.toContain("synthetic.mp4");

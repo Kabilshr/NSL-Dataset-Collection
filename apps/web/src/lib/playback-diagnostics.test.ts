@@ -35,6 +35,7 @@ function snapshot(overrides: Partial<PlaybackDiagnosticSnapshot> = {}): Playback
     seekWrites: 0,
     playAction: 0,
     generation: 1,
+    frameClock: "rvfc",
     ...overrides,
   };
 }
@@ -45,7 +46,7 @@ const EVENT_KEYS = new Set([
   "nativeMs", "durationMs", "paused", "seeking", "ended", "readyState", "networkState",
   "rate", "errorCode", "wantsPlay", "suppressed", "resumePending", "inspection",
   "status", "gesture", "pendingMs", "pendingKind", "inFlightMs", "seekWrites",
-  "playAction", "generation", "presentedMs",
+  "playAction", "generation", "presentedMs", "presentedAtMs",
 ]);
 
 describe("playback diagnostics helper", () => {
@@ -138,7 +139,7 @@ describe("playback diagnostics helper", () => {
     for (const forbidden of [
       "/private/secret", "secret-branch", "secret.css", "dataDir", "storage",
       "freeBytes", "branch", "css", "version", "http", "/api/", "participant",
-      "session", "sample", "recording", "name", "url", "frame",
+      "session", "sample", "recording", "name", "url", '"frame"', '"frames"', "pixels",
     ]) {
       expect(text).not.toContain(forbidden);
     }
@@ -203,7 +204,7 @@ describe("playback diagnostics helper", () => {
     const data = JSON.parse(diagnostics.exportJson()!);
     expect(data.events).toHaveLength(1);
     expect(data.events[0]).toMatchObject({
-      kind: "lifecycle", event: "reset", reason: "source-change", presentedMs: null,
+      kind: "lifecycle", event: "reset", reason: "source-change", presentedMs: null, presentedAtMs: null,
     });
     expect(data.events[0].seq).toBe(1);
     expect(data.presentedMs).toBeNull();
@@ -211,20 +212,25 @@ describe("playback diagnostics helper", () => {
   });
 
   test("records presented media time without logging a frame event", () => {
+    let now = 0;
     const diagnostics = createPlaybackDiagnostics({
       enabled: true,
-      now: () => 0,
+      now: () => now,
       wallClock: () => Date.UTC(2026, 0, 1),
       build: { commit: "front", builtAt: "" },
       describe: () => snapshot(),
     });
+    now = 10;
     diagnostics.setPresented(1234.56789);
+    now = 12;
     diagnostics.setPresented(Number.NaN);
     diagnostics.event("media", "play");
     let data = JSON.parse(diagnostics.exportJson()!);
     expect(data.presentedMs).toBe(1234.568);
     expect(data.events).toHaveLength(1);
     expect(data.events[0].presentedMs).toBe(1234.568);
+    expect(data.events[0]).toMatchObject({ atMs: 12, presentedAtMs: 10 });
+    expect(data.frameClock).toBe("rvfc");
     diagnostics.setPresented(null);
     diagnostics.event("media", "pause");
     data = JSON.parse(diagnostics.exportJson()!);

@@ -24,6 +24,18 @@
   `bun run test` passed (251 web tests, contracts, typecheck, Go tests and vet);
   `bun run build` passed; the served diagnostic download test passed in
   Chrome and Firefox. Synthetic results do not resolve the field freeze.
+- On `8d624da` both focused served suites passed 15/15 (Chromium and
+  Firefox). The sequential full direct and served Chromium gates each
+  passed 59/64. Both hit camera cases and a review-session switching
+  locator timeout. Direct additionally hit an editor startup locator
+  timeout and stopped at a rounded 449 ms in the 450 ms Loop-off check;
+  that loop check passed in focused and full served runs. Logs are under
+  `dev-artifacts/qa/physical-playback-8d624da/`.
+- Independent source review closed its trace-interpretation findings after
+  adding frame-clock capability and observation time, nullable unknown
+  bounds, and identifier-free sample-switch events. The isolated follow-up
+  `bun run test` passed 252 web tests, including the frame-clock fallback
+  and Strict Mode reset regressions; `bun run build` passed.
 
 ## Review playback synchronization investigation (2026-12-13)
 

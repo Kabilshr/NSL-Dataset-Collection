@@ -111,15 +111,16 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     const selectedMode = modeRef.current;
     const proposalReady = p.autoStartMs != null && p.autoEndMs != null && p.autoEndMs > p.autoStartMs;
     const { start, end } = scope(selectedMode);
+    const durationMs = video && Number.isFinite(video.duration) ? video.duration * 1000 : null;
     return {
       mode: selectedMode,
       effectiveMode: selectedMode === "proposal" && !proposalReady ? "edited" : selectedMode,
-      bounds: [start, end],
+      bounds: [start, end === 0 && durationMs === null ? null : end],
       proposal: [p.autoStartMs ?? null, p.autoEndMs ?? null],
       loop: loopRef.current,
       speed: speedRef.current,
       nativeMs: video && Number.isFinite(video.currentTime) ? video.currentTime * 1000 : null,
-      durationMs: video && Number.isFinite(video.duration) ? video.duration * 1000 : null,
+      durationMs,
       paused: video ? video.paused : null,
       seeking: video ? video.seeking : null,
       ended: video ? video.ended : null,
@@ -139,6 +140,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       seekWrites: seekWrites.current,
       playAction: playAction.current,
       generation: generation.current,
+      frameClock: typeof video?.requestVideoFrameCallback === "function" ? "rvfc" : "none",
     };
   }
   const diagnosticsRef = useRef<PlaybackDiagnostics | null>(null);
@@ -218,8 +220,8 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     pending.current = ms;
     pendingKind.current = kind;
     seekOp.current = op;
-    diag.event("seek", "queued", { op, targetMs: ms });
     clearSeekMonitor();
+    diag.event("seek", "queued", { op, targetMs: ms });
     scheduleSeek();
   }
   function monitorSeek() {
@@ -235,9 +237,9 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         pending.current = null;
         inFlight.current = null;
         clearSeekMonitor();
-        diag.event("seek", "timeout", { op: seekOp.current, targetMs: target });
         stopPlayback();
         updateStatus("seek-timeout");
+        diag.event("seek", "timeout", { op: seekOp.current, targetMs: target });
         return;
       }
       operations.current.flushSeek();
@@ -394,8 +396,8 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     if (!current) return;
     // An older save/gesture completion must not end or rewind a newer owner.
     if (owner != null && current.owner != null && current.owner !== owner) return;
-    gesture.current = null;
     diag.event("gesture", "end", { op: diag.nextOperation(), cancelled });
+    gesture.current = null;
     const ownerChanged = current.kind === "trim" && current.owner != null &&
       latest.current.sampleId != null && current.owner !== latest.current.sampleId;
     if (cancelled && (current.superseded || ownerChanged)) {
@@ -465,6 +467,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   }, [src]);
 
   useEffect(() => {
+    diag.event("lifecycle", "sample-selected");
     // Selecting an inactive clip during press-drag is part of that trim,
     // not a separate navigation request. Its imperative boundary seek owns
     // the target; do not replace it with the newly selected interval start.
@@ -592,7 +595,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     let frame = 0;
     const tick = (_now: number, metadata: VideoFrameCallbackMetadata) => {
       if (stopped) return;
-      if (Number.isFinite(metadata.mediaTime) && metadata.mediaTime >= 0) {
+      if (metadata && Number.isFinite(metadata.mediaTime) && metadata.mediaTime >= 0) {
         diag.setPresented(metadata.mediaTime * 1000);
       }
       frame = video.requestVideoFrameCallback(tick);
@@ -693,8 +696,8 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
           updateStatus("unavailable");
         }}
         onSeeked={(event) => {
-          if (event.currentTarget.seeking) return;
           diag.event("media", "seeked");
+          if (event.currentTarget.seeking) return;
           updateStatus("ready");
           if (pending.current != null) {
             if (!settleSeek()) {
@@ -704,8 +707,8 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
           } else publishPosition();
         }}
         onPlay={(event) => {
-          if (event.currentTarget.paused) return;
           diag.event("media", "play");
+          if (event.currentTarget.paused) return;
           if (playSuppressed.current) {
             event.currentTarget.pause();
             return;
@@ -716,14 +719,14 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
           playingChanged(true);
         }}
         onPause={(event) => {
-          if (!event.currentTarget.paused || canRestartAtEnd(event.currentTarget)) return;
           diag.event("media", "pause");
+          if (!event.currentTarget.paused || canRestartAtEnd(event.currentTarget)) return;
           if (!resumePending.current) wantsPlayback.current = false;
           playingChanged(false);
         }}
         onEnded={(event) => {
-          if (!event.currentTarget.ended || loopRestart.current) return;
           diag.event("media", "ended");
+          if (!event.currentTarget.ended || loopRestart.current) return;
           if (canRestartAtEnd(event.currentTarget)) {
             loopRestart.current = true;
             queueSeek(scope().start);

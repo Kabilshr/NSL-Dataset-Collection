@@ -119,6 +119,7 @@ test("marker playback: opt-in local diagnostics capture native playback without 
   const health = await server.api("/health");
   expect(trace).toMatchObject({
     schema: "nsl.playback-diagnostic.v1",
+    frameClock: "rvfc",
     build: {
       frontend: { commit: await page.locator('meta[name="nsl-build"]').getAttribute("content") },
       backend: { commit: health.commit },
@@ -130,6 +131,8 @@ test("marker playback: opt-in local diagnostics capture native playback without 
     expect.objectContaining({ kind: "media", event: "playing", paused: false }),
   ]));
   expect(trace.presentedMs).toBeGreaterThan(4500);
+  expect(trace.presentedAtMs).toBeGreaterThanOrEqual(0);
+  expect(trace.presentedAtMs).toBeLessThanOrEqual(trace.events.at(-1).atMs);
   expect(trace.events.length).toBeLessThanOrEqual(trace.limit);
   for (const privateValue of [id, target.id, server.address, "/api/v1/"]) {
     expect(text).not.toContain(privateValue);

@@ -86,6 +86,9 @@ HTMLMediaElement.prototype.load = function () {};
 let videoFrame: VideoFrameRequestCallback | undefined;
 HTMLVideoElement.prototype.requestVideoFrameCallback = (callback) => { videoFrame = callback; return 1; };
 HTMLVideoElement.prototype.cancelVideoFrameCallback = () => { videoFrame = undefined; };
+if (new URLSearchParams(location.search).has("no-frame-callback")) {
+  Reflect.deleteProperty(HTMLVideoElement.prototype, "requestVideoFrameCallback");
+}
 
 function render(next: Partial<Props> = {}) {
   props = {

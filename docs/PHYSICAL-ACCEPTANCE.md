@@ -60,9 +60,15 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
    interval. If a trim would save an annotation revision, use a disposable
    review setup for that step.
 3. As soon as playback freezes, click **Export diagnostics** before switching
-   recordings or reloading. The local JSON contains recent playback events,
-   timing and build identity; it excludes participant identifiers, media URLs
-   and footage. Note the browser version, interval and action sequence separately.
+   samples or recordings, or reloading. The local JSON contains recent playback
+   events, timing and build identity; it excludes participant identifiers, media
+   URLs and footage. Note the browser version, interval and action sequence separately.
+   `frameClock: "none"` means the browser cannot report frame presentation.
+   Otherwise `presentedMs` is the last observed frame time; `presentedAtMs`
+   shows when it was observed relative to the start of the trace. Neither
+   field is proof that a just-completed seek presented its target frame. If the
+   browser supports frame reporting but the timestamps are null, no frame
+   callback was observed.
 
 ## Known limitations
 - Safari/mp4 capture unverified and disabled.
