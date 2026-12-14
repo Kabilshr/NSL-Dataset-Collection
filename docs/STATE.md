@@ -1,5 +1,31 @@
 # Project state
 
+## Minimum review and clip export (2026-12-14)
+
+- Started from `c5b59de`. The researcher narrowed review to source playback,
+  one interval, approval and export of individual sign clips. The prior field
+  freeze remains unverified; no affected recording or browser identity is known.
+- Implementation and acceptance use an isolated loopback instance and synthetic
+  sources. The new browser acceptance case recorded real VP8/WebM with
+  MediaRecorder and failed on the previous editor's missing native controls,
+  as expected. Preserve recording, versioning, negative records, landmark
+  processing and export validation; remove advanced UI expectations only.
+- Backend processing now pages over the whole session and checks queue activity
+  against the exact annotation version. The processing summary exposes
+  `clipsReady` separately from optional landmark work. Focused Go tests passed
+  for real FFmpeg export, current-version queueing and stale job isolation.
+- Initial integrated Chromium and Firefox runs displayed and played the
+  MediaRecorder selection. They exposed that a combined boundary/approval PATCH
+  advances the UI while backend approval invalidation leaves the edited sample
+  proposed. The editor must save the interval and approve the returned version
+  in two calls before advancing.
+- The two-step editor passed all three normally served MVP cases in Chromium
+  and Firefox: approvals survived reload, both range handles sought on release,
+  a failed approval retried without resaving the trim, and each downloaded
+  H.264 clip played independently. The Firefox frame-marker trace showed one
+  last source frame at 2360 ms for an interval ending at 2350 ms; exact
+  half-open clip output remains under verification.
+
 ## Targeted physical playback diagnosis (2026-12-14)
 
 - Started from `e62938c` and reused the existing synthetic marker and

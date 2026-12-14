@@ -16,8 +16,14 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
 - [ ] Framing: face, both hands, upper body visible; lighting checklist all green.
 - [ ] 5-label × 2-repetition test recording; verify continuity across presentations.
 - [ ] Try Again on a wrong sign; confirm source contains it and accepted clip excludes it.
-- [ ] Review playback: seeking, interval looping, original comparison on the recorded file.
-- [ ] Process 1–2 approved samples; verify clip + landmark files; validate export.
+- [ ] On the affected recording in the researcher's browser, seek with the
+      native video controls. Edit a sign's start/end and use **Play Selection**.
+      Confirm it pauses near the end and that the source still plays normally.
+- [ ] Select two or more signs, approve them with **Approve & Next**, reload,
+      and confirm the intervals and approval state persisted. Use **Export
+      Approved Clips** and play the exported MP4s independently; confirm labels
+      and clip contents match the chosen intervals. Validate the export.
+- [ ] Separately verify clip and landmark export when landmarks are required.
 - [ ] 30-minute and 60-minute memory tests (record peak RSS for server and browser).
 - [ ] External drive: register, record, finalize, remount, re-check.
 - [ ] Offline: disconnect network after setup; collection/review/processing must work.
@@ -28,54 +34,29 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
       collection device; agree a retention policy for cached participant frames.
 - [ ] Check optional landmark alignment and recording performance with a real
       camera and signer; verify the saved recording contains no overlay.
-- [ ] Review automatic UNKNOWN proposals, protected attempts and undo/redo on
-      consented material before relying on them for research.
-- [ ] Drag both bulk-trim handles and confirm the numeric fields, retained
-      interval and persisted offsets on the collection laptop.
+- [ ] On consented material, verify the simple start/end range and numeric
+      fields agree and that a draft edit does not save until approved.
 - [ ] Check every admin screen and the volunteer flow at the collection laptop
       width; confirm the shared controls, dialogs and tables remain usable.
-- [ ] Retest dragging on the collection laptop: both handles, whole interval,
-       release outside the track, zoomed, and a positive expanding into grey
-       UNKNOWN coverage. Researcher drag acceptance is still pending.
-- [ ] With the researcher's trackpad and mouse, try horizontal pan, scoped
-      pointer-centred zoom, snapping (on and off), manual inspection with Follow
-      enabled, and returning to playback. Verify the expected source time stays
-      under the pointer when zooming.
-- [ ] On the collection laptop and touch device, check trim feedback and
-      boundary footage while paused, real-media scrubbing during playback, and
-      cancellation by Escape, focus loss, or an interrupted touch gesture.
-- [ ] Open annotation actions by right-click, keyboard and touch. Confirm
-      protected attempts, approved negatives and unrelated signs stay intact.
-- [ ] Resize the timeline and collapse both panels at 1024×768 and below; open
-      the Sheet drawers on the tablet/phone widths used in the field.
-- [ ] On the collection laptop and a narrow screen, check the Status and Type
-      filters, current/selected indicators, bilingual sample overview and
-      bottom Trim, Relabel and Details controls using the keyboard.
+- [ ] On the laptop and narrow screens, check that the native controls,
+      start/end fields, **Play Selection**, and **Approve & Next** are
+      reachable with the keyboard.
 
-## Capture a Review Editor playback freeze
+## If playback freezes
 
-1. Use the affected browser and add `?diag=playback` before `#/review/…` in
-   the local Review URL. Reload to start a fresh trace.
-2. Repeat the actions that caused the freeze with the same recording and
-   interval. If a trim would save an annotation revision, use a disposable
-   review setup for that step.
-3. As soon as playback freezes, click **Export diagnostics** before switching
-   samples or recordings, or reloading. The local JSON contains recent playback
-   events, timing and build identity; it excludes participant identifiers, media
-   URLs and footage. Note the browser version, interval and action sequence separately.
-   `frameClock: "none"` means the browser cannot report frame presentation.
-   Otherwise `presentedMs` is the last observed frame time; `presentedAtMs`
-   shows when it was observed relative to the start of the trace. Neither
-   field is proof that a just-completed seek presented its target frame. If the
-   browser supports frame reporting but the timestamps are null, no frame
-   callback was observed.
+Use the affected browser and recording, and try the same timestamp with the
+native video controls. Note the browser version, interval, build identity from
+Settings and exact action sequence. Record whether the native controls also
+stall. Keep the recording on the research machine. Previewing a draft does not
+write an annotation; use a disposable review setup if the reproduction would
+change an original approval.
 
 ## Known limitations
 - Safari/mp4 capture unverified and disabled.
 - Handedness assumes mirrored MediaPipe input (unmirrored cameras may swap L/R).
 - Live quality checks require locally fetched models; otherwise show unavailable.
 - Structural dataset validation ≠ sign-language correctness.
-- Automated synthetic inspector evidence for 1280×800, 1440×900, 1512×982,
+- Automated synthetic review layout coverage for 1280×800, 1440×900, 1512×982,
   1024×768, 900×900 and 480×844 is described in
   [AUTOMATED-ACCEPTANCE.md](AUTOMATED-ACCEPTANCE.md).
   Physical layout and researcher acceptance remain pending.

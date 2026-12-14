@@ -50,12 +50,15 @@ describe("admin screens", () => {
     expect(html).toContain("No recordings in progress.");
   });
 
-  it("renders the review editor with the state filter and empty selection", () => {
+  it("renders the review editor with one native source and the approval actions", () => {
     const html = render(<ReviewEditor sessionId="ses_synthetic" onBack={noop} />);
-    expect(html).toContain('<option value="">Status: All</option>');
-    expect(html).toContain("Type: All");
-    expect(html).toContain("Select a sample.");
-    expect(html).toContain("Approve");
+    expect(html).toContain("<video");
+    expect(html).toContain("controls");
+    expect(html).toContain("Start (ms)");
+    expect(html).toContain("End (ms)");
+    expect(html).toContain("Play Selection");
+    expect(html).toContain("Approve &amp; Next");
+    expect(html).toContain("Export Approved Clips");
   });
 
   it("renders Exports with consent-aware note and no polling button", () => {

@@ -65,7 +65,21 @@ processing worker by default; no fixed trimming.
   Splitting/merging samples needs a separate provenance and review contract;
   hover skimming is deferred pending decoder measurements on real workstations.
 
-## Review playback time and scope
+## Minimum Review Editor and video export
+
+- The primary editor is a sign-repetition list, one native source player, and
+  one draft interval. Browser controls own ordinary playback; **Play Selection**
+  adds a one-shot stop at the draft end. Do not add a custom loop or alternate
+  source time domain.
+- Save the interval with the existing optimistic mutation, then approve the
+  saved version. Keep the sample selected if either call fails. The server
+  remains authoritative for attempt windows, overlap, and invalidation of an
+  old approval or asset.
+- **Export Approved Clips** requests existing current-version processing and a
+  session-scoped videos-only export. Keep consent, manifest validation, and
+  optional landmark workflows. No source or annotation migration is needed.
+
+## Historical review playback time and scope
 
 - Native seeking, timeline position and annotation endpoints use absolute
   source time. The playback clock derives elapsed time and duration from the

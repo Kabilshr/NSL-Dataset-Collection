@@ -15,53 +15,26 @@ approves a sample.
 
 ## Reviewing a sample
 
-1. Open the sample; the UI shows the source around the window and the latest clip.
-2. Check the start and end against hands, face and shoulders (the signer may leave
-   frame or continue a facial expression after the hands stop).
-3. If needed, adjust `startMs`/`endMs` in the form and save. Every change creates a
-   new version with source `manual`, the actor and a timestamp.
-4. Approve (`state=reviewed`) or reject (`state=invalid`, pick a negative class).
+1. In Review, open a completed recording and select the sign repetition.
+   Automatic boundaries populate the start and end when available.
+2. Adjust either handle or enter precise **Start (ms)** and **End (ms)**.
+   These values are absolute source timestamps. End must be greater than start
+   and within the recording. The selected duration is end minus start.
+3. Use the browser video controls to inspect the source or **Play Selection**
+   to seek to the start and play the chosen interval once. Check the hands,
+   face and shoulders; the end of hand motion does not always end the sign.
+4. Click **Approve & Next**. The editor saves changed boundaries, approves
+   the resulting version, and opens the next unapproved repetition. Approved
+   signs remain selectable for correction. A failed save or approval leaves
+   the current sign selected and shows the error.
 
 Writes are optimistic: the client sends `expectedVersion`. A stale review receives
 `409 version_conflict` and must reload; nothing is silently overwritten.
-
-### Working in the timeline
-
-- Click an active annotation to inspect it. Cmd/Ctrl-click toggles its bulk
-  selection; Shift-click adds the chronological range. The Samples filters
-  do not prevent selecting an annotation in the timeline. Right-click or use
-  the **Annotation actions** toolbar button; keyboard focus can open the same
-  context menu. The ruler and playhead seek without changing selection.
-- Drag either edge to trim; drag the active annotation body to move the whole
-  interval at its current duration. The trim cursor is horizontal resize; the
-  body uses grab/grabbing. Check the floating time, signed adjustment, retained
-  duration and any constraint before releasing. Trim pauses playback and previews
-  the changed boundary on the source. It stays paused on release.
-- Escape, pointer cancellation, capture loss or window blur cancels a gesture.
-  A no-op or cancelled gesture creates no revision. Source, attempt and
-  protected/neighbor boundaries constrain movement; neighboring signs never
-  move. Half-open intervals can touch. An annotation with legacy boundaries
-  can only be repaired by a gesture that leaves a legal pair of boundaries.
-- The magnet snaps within five screen pixels to legal targets: the playhead,
-  nearby annotation edges, proposal or attempt bounds, and source endpoints.
-  The guide and draft feedback show the exact snapped time. Turn Snap off for
-  free adjustment; the preference is saved on this browser.
-- **Fit**, **Zoom sample**, the zoom buttons and **Timeline zoom** change the
-  visible time range. Ctrl/Cmd-wheel over the timeline anchors zoom to the
-  pointer; the buttons and slider anchor to the visible playhead. Pan with
-  horizontal wheel/trackpad, Shift-wheel or the pan buttons. Manual pan suspends
-  **Follow playhead** until it is re-enabled or playback is restarted.
-- Automatic coverage changes shown during a drag are a preview until save.
-  Commit uses the existing annotation revision; the server reconciles the
-  coverage, preserves protected negatives and records the changes together for
-  Undo/Redo. There is no automatic approval or clip generation.
-- **Edited interval**, **Original proposal**, and **Full source** are playback
-  scopes. You can inspect footage outside an interval without changing the
-  annotation. Play from outside an interval returns to that scope’s start;
-  Full source plays from the inspected position. The timeline shows source
-  time; elapsed playback time is relative to the active scope. Left/Right
-  steps are approximately 33 ms, not frame-exact for variable-rate video.
-  Shift+Left/Right seeks one second.
+A saved change invalidates the previous approval and clip version. Attempts and
+protected boundaries still constrain edits; neighboring annotations never move.
+Historical tracks, negative editing, snapping, loops, zoom and contextual
+editing controls are outside the primary workflow. Existing records and
+their version history remain intact.
 
 ## Progress
 
@@ -78,8 +51,8 @@ always computed from the session's samples, never from the current filter.
 - Missing repetitions (expected but never captured) are a coverage fact, not a
   progress denominator; they are reported per sign plan.
 
-The Review landing (`#/review`) shows both counts per session; direct
-`#/review/<sessionId>` links keep the editor's compact per-session indicators.
+The Review landing (`#/review`) shows both counts per session. The recording
+editor (`#/review/<sessionId>`) shows progress for its positive repetitions.
 
 ## Negative candidates
 
@@ -124,12 +97,17 @@ its own transaction. Nothing is approved and no media is processed.
 
 ## Uncertainty
 
-Every proposal stores `confidence` (0–1), `uncertaintyMs`, `algorithmVersion` and the
-anchor event id. Low confidence, large uncertainty or missing features must be
-visible in the review UI; they are never rounded away. If features are unavailable the
-proposal is anchor-only at confidence ≤ 0.3 and the note says so.
+Every proposal stores `confidence` (0–1), `uncertaintyMs`, `algorithmVersion`
+and the anchor event ID. This provenance remains in the existing records.
+Without features, proposals are anchor-only at confidence ≤ 0.3. Always
+preview before approving.
 
 ## Export gate
+
+Use **Export Approved Clips** in the recording editor to generate current
+approved sign clips and create a video-only export for that recording. Open the
+export files to play or download each MP4. The existing Exports and Dataset
+Explorer screens still support manifests, validation, and landmark exports.
 
 Exports include `reviewed` samples only by default and require an active consent with
 both training and retention scope. Excluded samples are written into the manifest with

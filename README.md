@@ -1,6 +1,11 @@
-# NSL Dataset Collector | OpenCode starter v2
-Independent local-first dataset collection project. This is an instruction kit, not application code.
-Extract all contents (including .opencode) into an empty repository. Open OpenCode at the root, select its build agent, and submit `Read prompts/00-bootstrap.md and execute it.` Then run prompts 01–05 in order, or use prompts/overnight.md for gated autonomous execution. Do not run phases concurrently.
+# NSL Dataset Collector
+
+Local-first collection, review, and export for a Nepali Sign Language dataset.
+In **Review**, open a completed recording, choose a sign repetition, set and
+preview its start and end, then select **Approve & Next**. **Export Approved
+Clips** produces individual MP4 files for that recording.
+See the [review workflow](docs/REVIEW-WORKFLOW.md) for details.
+
 Primary command: `bun run start` — one terminal, no manual dependency, Python, model, frontend or backend steps.
 It provisions missing tools/deps once, fetches MediaPipe models if absent, applies migrations, rebuilds only stale parts,
 serves the built UI and API together at http://localhost:8787, refuses to run on an occupied port, and shuts down cleanly with Ctrl+C.

@@ -21,7 +21,7 @@ app-data lookup reaches the normal profile area. Run it with a disposable empty
 ```sh
 PLAYWRIGHT_BROWSERS_PATH="$PWD/dev-artifacts/qa/playwright-browsers" \
 CFFIXED_USER_HOME="$(mktemp -d /tmp/nsl-firefox.XXXXXX)" \
-QA_BROWSER=firefox bun run qa:browser --grep 'marker playback|real 1× interval loop'
+QA_BROWSER=firefox bun run qa:browser:served --grep 'MVP review:'
 ```
 
 `QA_OUTPUT_DIR`, when used, must be a subdirectory of `dev-artifacts/qa`;
@@ -44,8 +44,8 @@ record the worker integration and model-dependent tests as unexecuted.
 Run the larger suites sequentially. Each case starts the compiled Go binary on
 a new loopback port and passes explicit `--db`, `--data`, and `--web` paths.
 Synthetic video is generated locally. The default fixture explicitly disables
-the on-demand vision worker and registers generated feature rows where activity
-and landmark slicing need them. The live fake camera uses Chromium-generated
+the on-demand vision worker and registers generated feature rows for tests
+that exercise landmark slicing. The live fake camera uses Chromium-generated
 media. Browser routing rejects other HTTP origins for the test page. Tests close
 the server and remove the test storage tree. For fault tests SQL changes only a
 newly created synthetic database. Never substitute real recordings for fixtures.
@@ -75,26 +75,15 @@ PNG screenshots and element/viewport/scroll/focus measurements in
 `dev-artifacts/qa/playwright/`. The test changes only the viewport dimensions,
 so it does not simulate physical display pixel density or real viewing distance.
 Long Nepali and English strings in the first vocabulary entry exercise wrapping.
-The inspector acceptance adds `review-inspector-*.png` at the four desktop
-sizes plus 900×900 and 480×844. It checks keyboard focus, disclosure controls,
-and stable playback geometry. Separate tests cover label search after reload,
-hidden selections, safe empty bulk scope, and approval during sample switching.
-The reviewed screenshot evidence and untested paths are recorded in
-[PENDING-FIXES.md](PENDING-FIXES.md) and [QA-AUDIT.md](QA-AUDIT.md).
+The MVP suite records synthetic canvas video using the browser's real
+MediaRecorder, finalizes it through the collection API, then operates the served
+Review Editor. It checks draft interval playback, persisted approvals, saved
+correction recovery, and video-only export without features. The exported files
+are opened independently and checked against manifest versions, sizes,
+durations, checksums, effective labels and known source-time colors. The
+separate full dataset export case still exercises landmarks and the Explorer.
 
-The browser tests separate the layout matrix, recording, editor and export
-workflows so one detected defect does not hide unrelated coverage. Editor
-fixtures run explicit Repair boundaries before exercising comparison and bulk
-trim; a separate recovery characterization demonstrates why fresh automatic
-proposals need that workaround at this baseline. Mutating tests read back the
-session, timeline, sample or export from the API and check the specific change.
-
-The Playwright drag tests specify the desired behavior and can fail on the
-audited baseline. Recovery tests with “Characterization” comments assert the
-current defect; flip those assertions to the intended behavior when integrating
-the corresponding fix. A passed characterization does not mean the feature passed.
-
-### Executed browser results
+### Historical browser results (advanced editor baseline)
 
 Chrome 158.0.8127.108 with Playwright 1.65.2: **10 passed, 4 failed, 0 skipped**.
 The 76 captures cover 19 states at four sizes. The matrix ran in headless Chrome,

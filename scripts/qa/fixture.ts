@@ -1,6 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
+import type { Page } from "@playwright/test";
 import { findBin, root, toolEnv } from "../lib/tools";
 
 export const artifacts = join(root, "dev-artifacts", "qa");
@@ -164,6 +165,77 @@ export function chunk(server: Server, { id, token }: { id: string; token: string
   return server.request(`/sessions/${id}/chunks?seq=${seq}&sha256=${sha}&mediaMs=0&wallMs=1`, {
     method: "POST", headers: { "X-NSL-Ingest": token, "Content-Type": "application/octet-stream" }, body,
   });
+}
+
+/** Real browser MediaRecorder WebM with visible source-time colors and no landmarks. */
+export async function recorderReviewFixture(page: Page, server: Server, importId: string) {
+  const session = await startRecording(server, importId);
+  await page.goto(server.address);
+  const parts = await page.evaluate(async () => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 240;
+    canvas.height = 160;
+    const ctx = canvas.getContext("2d")!;
+    const colors = ["#f00", "#0f0", "#00f", "#ff0", "#f0f", "#0ff"];
+    const start = performance.now();
+    let serial = 0;
+    const paint = () => {
+      const ms = performance.now() - start;
+      ctx.fillStyle = colors[Math.floor(ms / 1000) % colors.length];
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      // Eight top-edge blocks encode the frame identity independently of the
+      // colour bands. Decoding them in both source and clip gives source PTS
+      // evidence even if the recorder drops or combines paint ticks.
+      for (let bit = 0; bit < 8; bit++) {
+        ctx.fillStyle = (serial & (1 << bit)) !== 0 ? "#fff" : "#000";
+        ctx.fillRect(bit * 12, 0, 12, 12);
+      }
+      serial++;
+      ctx.fillStyle = "#fff";
+      ctx.fillText(String(Math.round(ms)), 90, 80);
+    };
+    paint();
+    const stream = canvas.captureStream(15);
+    const recorder = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp8" });
+    const blobs: Blob[] = [];
+    recorder.ondataavailable = ({ data }) => { if (data.size) blobs.push(data); };
+    const stopped = new Promise<void>((resolve, reject) => {
+      recorder.onstop = () => resolve();
+      recorder.onerror = () => reject(new Error("Synthetic MediaRecorder failed"));
+    });
+    const timer = window.setInterval(paint, 60);
+    try {
+      recorder.start(500);
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 12_000));
+      recorder.stop();
+      await stopped;
+      return Promise.all(blobs.map(async (blob) => Array.from(new Uint8Array(await blob.arrayBuffer()))));
+    } finally {
+      window.clearInterval(timer);
+      stream.getTracks().forEach((track) => track.stop());
+    }
+  });
+  if (parts.length === 0) throw new Error("MediaRecorder produced no video data");
+  for (const [index, part] of parts.entries()) {
+    const response = await chunk(server, session, index + 1, Uint8Array.from(part));
+    if (!response.ok) throw new Error(`Recorder fixture ingest: ${response.status} ${await response.text()}`);
+    await response.body?.cancel();
+  }
+  for (const [index, mediaMs] of [3000, 6000, 9000, 11000].entries()) {
+    await server.post(`/sessions/${session.id}/events`, {
+      seq: index + 1, clientEventId: `recorder-next-${index}`, type: "next",
+      labelOrdinal: index < 2 ? 1 : 2, repetitionIndex: index % 2 + 1, mediaMs, wallMs: mediaMs,
+    }, { "X-NSL-Ingest": session.token });
+  }
+  await server.post(`/sessions/${session.id}/finish`);
+  const samples = await until(async () => {
+    const { samples } = await server.api(`/samples?sessionId=${session.id}`);
+    const positives = samples.filter((sample: any) => sample.labelOrdinal > 0);
+    return positives.length === 4 && positives.every((sample: any) => sample.state === "proposed")
+      ? positives.sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex)
+      : undefined;
+  }, "four MediaRecorder proposals");
+  return { id: session.id, samples };
 }
 
 export async function reviewFixture(

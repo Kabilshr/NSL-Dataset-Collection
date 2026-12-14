@@ -1,9 +1,8 @@
-# Review editor architecture contract (non-destructive annotation workspace)
+# Review editor architecture contract
 
-Status: contract locked 2026-12-10; implementation tracked in docs/NEXT_PHASES.md.
-This document defines the invariants for the redesign. Existing recording
-integrity safeguards (durable ingest, capture-clock guard, reconciliation) carry
-over unchanged.
+The December 14 minimum review scope supersedes the advanced timeline UI.
+Recording, annotation, and export integrity safeguards carry over. See
+[Review workflow](REVIEW-WORKFLOW.md) for the operator steps.
 
 ## Three-layer model (adapt existing schema, no new tables unless required)
 - **A Source recording**: immutable `source/source.webm`; authoritative duration
@@ -20,8 +19,8 @@ over unchanged.
   stale assets. Assets never satisfy a newer annotation version.
 
 ## Backend invariants (enforced server-side)
-1. Editing/approval **never** enqueues FFmpeg; `export_sample_clip` becomes an
-   explicit "Process" operation (rename/re-route, keep self-healing adoption).
+1. Editing/approval **never** enqueues FFmpeg. **Export Approved Clips**
+   requests the existing processing operation before building the export.
 2. Trim validation: `0 <= start < end <= sourceDuration`; positive samples must
    stay within the permitted attempt window (previous timeline boundary to their
    Next anchor); rejection (`error`) intervals may not be captured into active
@@ -41,23 +40,18 @@ over unchanged.
 
 ## Editor contract (frontend)
 - One `<video>` element streaming `GET /sessions/{id}/source` with native HTTP
-  range seeking; selected-interval playback = seek to edited start, timeupdate/
-  rVFC loop at edited end; never blob-load the full source.
-- Timeline = abstract representation of the source timeline with tracks: ruler,
-  thumbnails (disk-cached, lazy, visible-range), sample intervals by state,
-  rejected/protected regions, unassigned footage, optional landmark activity
-  (collapsible, aggregated from the existing session landmark artifact).
-- Bulk trim = one double-ended slider bound to two absolute removal offsets
-  (beginning/end), with preview counts and per-sample skip reasons; reapplying
-  with different offsets must be computed from the automatic proposal values.
-- Keyboard: Space play/pause, I/O draft boundaries, ←/→ approximate 33 ms step
-  (variable-rate source frames may differ), Shift+←/→ seek 1 s, J next sample,
-  K previous sample,
-  A approve+advance (only after save succeeded), R reject, L loop, Ctrl/Cmd+Z
-  undo, Ctrl/Cmd+Shift+Z redo, Esc cancel interaction. Same handlers as buttons.
-- Processing = explicit "Process approved clips" (session/selected/all-retries);
-  jobs snapshot the approved version; processing state (queued/processing/ready/
-  outdated/failed) independent of review state.
+  range seeking and browser controls. **Play Selection** seeks to the draft
+  start and pauses at the end once. Native source playback is unrestricted;
+  preview stop precision is limited by browser frame/event scheduling.
+- The interval uses one simple range and editable integer millisecond fields.
+  The draft is local until **Approve & Next**. Validation, version conflicts
+  and approval errors must leave the current sign accessible for correction.
+- Approved repetitions stay selectable. Changing and saving an approved
+  interval invalidates the prior decision and derived clip version before the
+  new approval. A failed approval never advances the selection.
+- **Export Approved Clips** processes current approvals for the open
+  recording, then requests a video export using the existing jobs and
+  manifest contract. Ordinary video export does not require landmarks.
 - Export: approved + valid + `ready` asset for the **current** version only;
   pending/invalid/rejected/unprocessed never included; landmarks aligned to the
   approved interval; no clip regeneration during export.

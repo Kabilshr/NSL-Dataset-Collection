@@ -12,9 +12,11 @@ export const Slider = forwardRef<
     /** Optional human-readable value text for each thumb. */
     thumbAriaText?: (index: number, value: number) => string;
     thumbAriaLabel?: (index: number) => string;
+    /** Reports which thumb the user grabbed so a commit can target it. */
+    onThumbActivate?: (index: number) => void;
   }
 >(
-  function Slider({ className, value, defaultValue, thumbAriaText, thumbAriaLabel, ...props }, ref) {
+  function Slider({ className, value, defaultValue, thumbAriaText, thumbAriaLabel, onThumbActivate, ...props }, ref) {
     const thumbs: number[] = value ?? defaultValue ?? [0];
     return (
       <SliderPrimitive.Root
@@ -33,6 +35,9 @@ export const Slider = forwardRef<
             className="ui-slider-thumb"
             aria-label={thumbAriaLabel?.(index) ?? (index === 0 ? "Beginning removal handle" : "Ending removal handle")}
             aria-valuetext={thumbAriaText?.(index, thumbs[index] ?? 0)}
+            onPointerDown={() => onThumbActivate?.(index)}
+            onKeyDown={() => onThumbActivate?.(index)}
+            onFocus={() => onThumbActivate?.(index)}
           />
         ))}
       </SliderPrimitive.Root>
