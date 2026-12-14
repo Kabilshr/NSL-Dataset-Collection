@@ -72,8 +72,10 @@
   commands/browser) and confirmed the captured 1440×900 and 1024×768 views show
   no clipping or privacy issue. The screenshot evidence is synthetic only.
 - The contract/UI implementer reran focused helper/browser tests; coordinator
-  final tests above independently cover the integrated tree. Next: finish the
-  staged-diff/privacy review and commit without pushing.
+  final tests above independently cover the integrated tree. The implementation
+  milestone was committed as `7a1262f` (`feat(review): harden simplified
+  annotation workflow`); it was not pushed. The unrelated `opencode.jsonc`
+  modification remains unstaged and untouched.
 - The originally reported physical/researcher playback freeze has not been
   reproduced or verified as fixed. Synthetic Chromium loop/seek checks are not
   a substitute for that field acceptance.
