@@ -227,11 +227,28 @@ test("marker playback: shortening End immediately after requesting End returns t
   await expect.poll(() => page.locator("video").evaluate((v: HTMLVideoElement) => ({
     paused: v.paused, seeking: v.seeking, inScope: v.currentTime * 1000 >= 4500 - 34 && v.currentTime * 1000 <= 6000 + 34,
   }))).toEqual({ paused: false, seeking: false, inScope: true });
-  const first = await page.locator("video").evaluate((v: HTMLVideoElement) => v.currentTime * 1000);
-  await expect.poll(async () => {
-    const next = await page.locator("video").evaluate((v: HTMLVideoElement) => ({ ms: v.currentTime * 1000, paused: v.paused }));
-    return !next.paused && Math.abs(next.ms - first) > 150;
-  }).toBe(true);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await expect.poll(async () => {
+      const { frames } = await probe.evaluate(p => p.read());
+      let runStart: number | null = null;
+      let previous: number | null = null;
+      for (const { mediaMs, paused, seeking } of frames) {
+        if (paused || seeking || mediaMs < 4500 - 34 || mediaMs > 6000 + 34) {
+          runStart = previous = null;
+          continue;
+        }
+        // Loop returns and isolated jumps do not prove forward playback.
+        if (previous === null || mediaMs < previous || mediaMs - previous > 150) runStart = mediaMs;
+        previous = mediaMs;
+        if (runStart !== null && mediaMs - runStart > 150) return true;
+      }
+      return false;
+    }).toBe(true);
+  } finally {
+    await probe.evaluate(p => p.stop());
+    await probe.dispose();
+  }
   await expect(page.getByLabel("Playback position", { exact: true })).toContainText("interval 00:00:01.5");
   await button(page, "Pause").click();
 });

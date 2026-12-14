@@ -1,5 +1,21 @@
 # Project state
 
+## Targeted physical playback diagnosis (2026-12-14)
+
+- Started from `e62938c` and reused the existing synthetic marker and
+  MediaRecorder traces. The exact affected recording, sample and browser
+  version are needed for a physical comparison.
+- The running default listener reported backend `b9c715a` while serving
+  frontend `e62938c` (`assets/index-ChLwAHuG.js`). This is a verified build
+  mismatch, not evidence of the cause of the original freeze.
+- The synthetic MediaRecorder control has no declared duration or seek index.
+  FFprobe could not seek directly into it, but Chromium and Firefox presented
+  advancing frames after browser seeks. A missing index by itself does not
+  establish a playback failure.
+- Strengthened the pending-seek regression to require forward presented-frame
+  progress within the shortened interval. The isolated served test passed
+  once each in Chrome and Firefox; a rewind no longer satisfies the check.
+
 ## Review playback synchronization investigation (2026-12-13)
 
 - Started from `b9c715a`; the prior audit left the post-seek stall open.
