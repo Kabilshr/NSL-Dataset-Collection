@@ -204,6 +204,14 @@ func TestProcessingSummaryKeepsClipReadinessIndependentOfLandmarks(t *testing.T)
 	if got := countJobs(t, h, "export_sample_clip"); got != 0 {
 		t.Fatalf("clip re-rendered for a landmark-only gap: %d job(s)", got)
 	}
+	if counts := summary(t, h, sess.ID); counts["clipsInFlight"] != 0 {
+		t.Fatalf("landmark work counted as a live video clip job: %+v", counts)
+	}
+	second := insertSample(t, h, sess.ID, 1, 2, "reviewed", 1000, 2000, "")
+	activeJob(t, h, "export_sample_clip", fmt.Sprintf("clip:%s:v1", second), second, 1, "running")
+	if counts := summary(t, h, sess.ID); counts["clipsInFlight"] != 1 || counts["clipsReady"] != 1 {
+		t.Fatalf("video clip readiness and active clip count must remain independent: %+v", counts)
+	}
 }
 
 // activeJob inserts a queued/running processing job row directly. It simulates

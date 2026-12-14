@@ -49,11 +49,12 @@ function markedFrames(path: string) {
   expect(frames.length).toBeGreaterThan(1);
   expect(bytes.length).toBe(frames.length * 8);
   const firstPts = Number(frames[0].best_effort_timestamp_time);
-  return frames.map((frame: { best_effort_timestamp_time: string }, index: number) => {
+  const decoded = frames.map((frame: { best_effort_timestamp_time: string }, index: number) => {
     const marker = bytes.subarray(index * 8, index * 8 + 8)
       .reduce((bits, brightness, bit) => brightness > 128 ? bits | (1 << bit) : bits, 0);
     return { marker, ptsMs: Math.round((Number(frame.best_effort_timestamp_time) - firstPts) * 1000) };
   }) as Array<{ marker: number; ptsMs: number }>;
+  return { frames: decoded, firstPtsMs: Math.round(firstPts * 1000) };
 }
 
 test("MVP review: MediaRecorder source, approve two intervals and independently play the exported clips", async ({ page, context, browser, browserName }, testInfo) => {
@@ -138,7 +139,7 @@ test("MVP review: MediaRecorder source, approve two intervals and independently 
   expect(exportedCsv).not.toContain(id);
   expect(exportedCsv).toContain(longNepali);
   expect(await server.post(`/exports/${exportId}/validate`)).toMatchObject({ valid: true, clips: 2 });
-  const sourceFrames = markedFrames(sourcePath);
+  const { frames: sourceFrames, firstPtsMs: sourceFirstPtsMs } = markedFrames(sourcePath);
   const confirmed = [];
   for (const [index, sample] of reviewed.entries()) {
     const clip = manifest.clips.find((item: any) => item.sampleId === sample.id);
@@ -168,15 +169,16 @@ test("MVP review: MediaRecorder source, approve two intervals and independently 
     expect(metadata.streams).toEqual([{ codec_name: "h264", codec_type: "video" }]);
     const durationMs = Math.round(Number(metadata.format.duration) * 1000);
     expect(Math.abs(durationMs - 1750)).toBeLessThan(100);
-    const clipFrames = markedFrames(clipPath);
-    const firstSourceFrame = sourceFrames.find((frame) => frame.marker === clipFrames[0].marker && frame.ptsMs >= clip.startMs - 100);
-    const lastSourceFrame = sourceFrames.findLast((frame) =>
-      frame.marker === clipFrames.at(-1)!.marker && frame.ptsMs <= clip.endMs + 100);
-    expect(firstSourceFrame).toBeDefined();
-    expect(lastSourceFrame).toBeDefined();
-    expect(Math.abs(firstSourceFrame!.ptsMs - clip.startMs)).toBeLessThan(100);
-    expect(Math.abs(lastSourceFrame!.ptsMs - clip.endMs)).toBeLessThan(100);
-    expect(clipFrames.at(-1)!.marker).toBeGreaterThan(clipFrames[0].marker);
+    const expectedFrames = sourceFrames.filter(({ ptsMs }) => ptsMs >= clip.startMs && ptsMs < clip.endMs);
+    const { frames: clipFrames, firstPtsMs: clipFirstPtsMs } = markedFrames(clipPath);
+    // A capture can repeat a painted marker. Compare each distinct visual
+    // frame in order against the independently decoded half-open source range.
+    const markers = (frames: typeof sourceFrames) => [...new Set(frames.map(({ marker }) => marker))];
+    expect(markers(clipFrames)).toEqual(markers(expectedFrames));
+    const firstSourceFrame = expectedFrames.find((frame) => frame.marker === clipFrames[0].marker)!;
+    const lastSourceFrame = expectedFrames.find((frame) => frame.marker === clipFrames.at(-1)!.marker)!;
+    expect(firstSourceFrame.ptsMs - clip.startMs).toBeLessThan(100);
+    expect(clip.endMs - lastSourceFrame.ptsMs).toBeLessThan(100);
 
     const clipPage = await context.newPage();
     try {
@@ -184,22 +186,41 @@ test("MVP review: MediaRecorder source, approve two intervals and independently 
       await clipPage.setContent(`<video muted controls src="${url.href.replaceAll("&", "&amp;").replaceAll('"', "&quot;")}"></video>`);
       const exportedVideo = clipPage.locator("video");
       await expect.poll(() => exportedVideo.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(2);
-      await exportedVideo.evaluate((element: HTMLVideoElement) => element.play());
-      await expect.poll(() => exportedVideo.evaluate((element: HTMLVideoElement) => element.currentTime)).toBeGreaterThan(0.15);
       const colors = await exportedVideo.evaluate(async (element: HTMLVideoElement) => {
-        element.pause();
         const canvas = document.createElement("canvas");
         canvas.width = canvas.height = 1;
         const ctx = canvas.getContext("2d")!;
-        const result: boolean[][] = [];
-        for (const time of [0.2, 1.6]) {
-          const seeked = new Promise<void>((resolve) => element.addEventListener("seeked", () => resolve(), { once: true }));
-          element.currentTime = time;
-          await seeked;
-          ctx.drawImage(element, 20, 20, 1, 1, 0, 0, 1, 1);
-          result.push([...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((value) => value > 128));
-        }
-        return result;
+        return new Promise<boolean[][]>((resolve, reject) => {
+          const result: boolean[][] = [];
+          let token: number;
+          const cleanup = () => {
+            window.clearTimeout(timeout);
+            element.cancelVideoFrameCallback(token);
+            element.pause();
+          };
+          const timeout = window.setTimeout(() => {
+            cleanup();
+            reject(new Error("Independent clip playback did not present both observation windows"));
+          }, 8_000);
+          const frame: VideoFrameRequestCallback = (_now, metadata) => {
+            const time = metadata.mediaTime;
+            if ((result.length === 0 && time >= 0.09 && time < 0.25) || (result.length === 1 && time >= 1.5)) {
+              ctx.drawImage(element, 20, 20, 1, 1, 0, 0, 1, 1);
+              result.push([...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3).map((value) => value > 128));
+            }
+            if (result.length === 2) {
+              cleanup();
+              resolve(result);
+            } else {
+              token = element.requestVideoFrameCallback(frame);
+            }
+          };
+          token = element.requestVideoFrameCallback(frame);
+          void element.play().catch((error) => {
+            cleanup();
+            reject(error);
+          });
+        });
       });
       expect(colors).toEqual(index === 0 ? [[true, false, false], [false, false, true]]
         : [[true, true, false], [false, true, true]]);
@@ -207,7 +228,8 @@ test("MVP review: MediaRecorder source, approve two intervals and independently 
         startMs: clip.startMs, endMs: clip.endMs, annotationVersion: clip.annotationVersion,
         signId: clip.signId, labelNe: clip.labelNe, repetitionIndex: clip.repetitionIndex,
         durationMs, bytes: bytes.byteLength, sha256: clip.sha256, observedRgbChannels: colors,
-        firstSourceFramePtsMs: firstSourceFrame!.ptsMs, lastSourceFramePtsMs: lastSourceFrame!.ptsMs,
+        firstSourceFramePtsMs: firstSourceFrame.ptsMs, lastSourceFramePtsMs: lastSourceFrame.ptsMs,
+        clipFirstPtsMs, clipLastRelativePtsMs: clipFrames.at(-1)!.ptsMs, distinctMarkerCount: markers(clipFrames).length,
       });
       await testInfo.attach(`synthetic exported clip ${index + 1}`, { path: clipPath, contentType: "video/mp4" });
     } finally { await clipPage.close(); }
@@ -218,7 +240,7 @@ test("MVP review: MediaRecorder source, approve two intervals and independently 
   const evidence = testInfo.outputPath("mvp-clips.json");
   await Bun.write(evidence, JSON.stringify({
     browser: `${browserName} ${browser.version()}`, backend: health.commit, asset: health.web.main,
-    sourceSha256BeforeAndAfter: sourceSha, manifestIntegrity: listing.manifestIntegrity,
+    sourceSha256BeforeAndAfter: sourceSha, sourceFirstPtsMs, manifestIntegrity: listing.manifestIntegrity,
     exportId, manifestSha256: listing.manifestSha256, clips: confirmed,
   }, null, 2));
   await testInfo.attach("verified exported clips", { path: evidence, contentType: "application/json" });
@@ -519,6 +541,45 @@ test("MVP review: failed reapproval keeps the saved correction selected and retr
   expect(await server.api(route)).toMatchObject({
     startMs: 700, endMs: 3500, state: "reviewed", version: saved.version + 1,
   });
+});
+
+test("MVP review: a version conflict offers reload without replaying the review write", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const first = (await server.api(`/samples?sessionId=${id}`)).samples
+    .find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue(String(first.startMs));
+  await start.fill("700");
+  await end.fill("3500");
+  const samplePath = `/samples/${first.id}`;
+  let reviewWrites = 0;
+  await page.route(`**/api/v1${samplePath}`, async (request) => {
+    if (request.request().method() === "PATCH" && request.request().postDataJSON().state === "reviewed") {
+      reviewWrites++;
+      if (reviewWrites === 1) {
+        const saved = await server.api(samplePath);
+        await server.api(samplePath, json("PATCH", {
+          expectedVersion: saved.version, startMs: 750, endMs: 3550,
+        }));
+      }
+    }
+    await request.continue();
+  });
+  await button(page, "Approve & Next").click();
+  const reload = page.getByRole("alert").getByRole("button", { name: "Reload", exact: true });
+  await expect(reload).toBeVisible();
+  await expect(start).toHaveValue("700");
+  await expect(end).toHaveValue("3500");
+  expect(reviewWrites).toBe(1);
+  const saved = await server.api(samplePath);
+  expect(saved).toMatchObject({ state: "proposed", startMs: 750, endMs: 3550, version: first.version + 2 });
+  await reload.click();
+  await expect(start).toHaveValue("750");
+  await expect(end).toHaveValue("3550");
+  expect(reviewWrites).toBe(1);
+  expect(await server.api(samplePath)).toMatchObject({ state: "proposed", version: saved.version });
 });
 
 test("MVP review: the range seeks on release without saving and its controls remain reachable", async ({ page }) => {

@@ -203,17 +203,22 @@ describe("approved clip export", () => {
   it("does not create a partial export when processing fails after queuing", async () => {
     const { api, calls } = fakeApi({
       summaries: [
-        { approved: 2, clipsReady: 0, requiringProcessing: 2 },
-        { approved: 2, clipsReady: 1, failed: 1, queued: 1, requiringProcessing: 1 },
-        { approved: 2, clipsReady: 1, failed: 1, queued: 0, processing: 0, requiringProcessing: 0 },
+        { approved: 2, clipsReady: 0, clipsInFlight: 0, requiringProcessing: 2 },
+        { approved: 2, clipsReady: 1, clipsInFlight: 1, failed: 1, queued: 1, requiringProcessing: 1 },
+        // A failed clip still requires processing, while a different sample's
+        // optional landmarks are queued. Neither represents a live clip job.
+        { approved: 2, clipsReady: 1, clipsInFlight: 0, failed: 1, queued: 1, requiringProcessing: 1 },
       ],
     });
 
+    let now = 0;
     const error = await runApprovedClipExport({
       api,
       sessionId: "session-1",
       name: "Approved clips",
-      wait: async () => undefined,
+      now: () => now,
+      timeoutMs: 10,
+      wait: async () => { now += 5; },
     }).catch((caught: unknown) => caught);
 
     expect(error).toBeInstanceOf(ExportApprovedError);

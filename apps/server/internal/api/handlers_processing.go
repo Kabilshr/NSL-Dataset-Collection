@@ -197,7 +197,7 @@ func (s *Server) handleProcessingSummary(w http.ResponseWriter, r *http.Request)
 	}
 	counts := map[string]int{
 		"approved": 0, "ready": 0, "outdated": 0, "failed": 0, "queued": 0,
-		"processing": 0, "pending": 0, "clipsReady": 0, "requiringProcessing": 0,
+		"processing": 0, "pending": 0, "clipsReady": 0, "clipsInFlight": 0, "requiringProcessing": 0,
 	}
 	want := map[string]bool{}
 	for _, id := range r.URL.Query()["sampleId"] {
@@ -211,10 +211,13 @@ func (s *Server) handleProcessingSummary(w http.ResponseWriter, r *http.Request)
 		counts["approved"]++
 		key := store.SampleVersionKey{SampleID: smp.ID, Version: smp.Version}
 		clipCurrent := s.hasCurrentClip(ctx, smp)
-		if smp.StartMs != nil && smp.EndMs != nil && clipCurrent {
-			// Videos-only readiness: a current-version clip is exportable even
-			// if the optional landmark slice is queued or failed.
-			counts["clipsReady"]++
+		if smp.StartMs != nil && smp.EndMs != nil {
+			// Videos-only readiness and activity exclude optional landmark jobs.
+			if clipCurrent {
+				counts["clipsReady"]++
+			} else if activeClips[key] {
+				counts["clipsInFlight"]++
+			}
 		}
 		if smp.StartMs != nil && smp.EndMs != nil &&
 			!(smp.ProcessingState == "ready" && clipCurrent) &&

@@ -172,7 +172,16 @@ func (t Tool) ProbeDurationMs(ctx context.Context, path string) (int64, error) {
 	return int64(duration * 1000), nil
 }
 
-// Cut writes an independent, exactly-trimmed clip. Re-encoding avoids keyframe drift.
+// cutPreroll keeps the fast input seek safely before the requested start. The
+// input seek position is interpreted relative to the container start time, so
+// the margin also covers a non-zero start_time; the exact bounds are enforced
+// afterwards on absolute source timestamps.
+const cutPreroll = 5 * time.Second
+
+// Cut writes an independent, exactly-trimmed clip. Re-encoding avoids keyframe
+// drift. Input seeking stays for efficiency, but the seek only prefetches:
+// absolute trim bounds then keep exactly startMs <= sourcePTS < endMs, so VFR
+// or off-grid frame timestamps cannot leak a frame before start or past end.
 func (t Tool) Cut(ctx context.Context, src, out string, startMs, endMs int64) error {
 	if t.FFmpeg == "" {
 		return errors.New("ffmpeg not available")
@@ -183,14 +192,21 @@ func (t Tool) Cut(ctx context.Context, src, out string, startMs, endMs int64) er
 	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
 		return err
 	}
-	dur := float64(endMs-startMs) / 1000.0
+	seekMs := startMs - cutPreroll.Milliseconds()
+	if seekMs < 0 {
+		seekMs = 0
+	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	args := []string{"-hide_banner", "-loglevel", "error", "-y",
-		"-ss", fmt.Sprintf("%.3f", float64(startMs)/1000.0),
+		"-ss", fmt.Sprintf("%.3f", float64(seekMs)/1000.0),
+		"-copyts",
 		"-i", src,
-		"-t", fmt.Sprintf("%.3f", dur),
-		"-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+		"-vf", fmt.Sprintf("trim=start=%.3f:end=%.3f,setpts=PTS-STARTPTS",
+			float64(startMs)/1000.0, float64(endMs)/1000.0),
+		"-an", "-sn", "-dn",
+		"-fps_mode", "vfr",
+		"-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
 		"-movflags", "+faststart", out + ".part.mp4"}
 	cmd := exec.CommandContext(ctx, t.FFmpeg, args...)
 	if outb, err := cmd.CombinedOutput(); err != nil {

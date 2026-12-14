@@ -134,9 +134,9 @@ export async function runApprovedClipExport({
       if (clipsReady === true) break;
       if (clipsReady === null) failOnClipErrors(summary);
       const pending = remaining(summary);
-      if (clipsReady === false && pending === 0 && missingClips(summary) > 0) {
+      if (clipsReady === false && (summary.clipsInFlight ?? pending) === 0 && missingClips(summary) > 0) {
         throw new ExportApprovedError(
-          "Approved clips are still missing after processing. Retry processing before exporting.",
+          "Approved clips are still missing after processing. Use Export Approved Clips to retry.",
         );
       }
       if (clipsReady === null && pending === 0) break;

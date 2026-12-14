@@ -23,8 +23,15 @@
   and Firefox: approvals survived reload, both range handles sought on release,
   a failed approval retried without resaving the trim, and each downloaded
   H.264 clip played independently. The Firefox frame-marker trace showed one
-  last source frame at 2360 ms for an interval ending at 2350 ms; exact
-  half-open clip output remains under verification.
+  last-marker timestamp at 2360 ms for an interval ending at 2350 ms.
+  A deterministic VFR FFmpeg regression independently confirmed that the
+  previous relative duration cut could include a frame after End. The
+  absolute source-PTS cut passed the regression, including an off-grid
+  interval, a non-zero input seek and a frame exactly at End.
+- A served browser version-conflict case passed without replaying the review
+  write; the user must explicitly reload the changed annotation. A video-only
+  `clipsInFlight` count now lets the export report missing clips promptly when
+  no clip job remains, even if optional landmark jobs are still active.
 
 ## Targeted physical playback diagnosis (2026-12-14)
 
