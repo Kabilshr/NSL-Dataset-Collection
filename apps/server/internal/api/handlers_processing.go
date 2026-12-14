@@ -9,6 +9,58 @@ import (
 	"nslcollector/internal/store"
 )
 
+// processPageSize is the ListSamples page size used by whole-session handlers.
+// It is a paging size, not a result cap: callers keep going until total is met.
+const processPageSize = 500
+
+// listSessionSamples returns every matching sample in a session. Processing and
+// its summary must cover the whole session, so this pages instead of inheriting
+// the ListSamples page limit (which silently hides samples after 500).
+func (s *Server) listSessionSamples(ctx context.Context, sessionID, state string) ([]store.Sample, error) {
+	out := []store.Sample{}
+	for offset := 0; ; {
+		page, total, err := s.App.Store.ListSamples(ctx, sessionID, state, "", processPageSize, offset)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, page...)
+		offset += len(page)
+		if len(page) == 0 || offset >= total {
+			break
+		}
+	}
+	return out, nil
+}
+
+// currentClipSuffix is the version-keyed clip path suffix for a sample.
+func currentClipSuffix(smp store.Sample) string {
+	return fmt.Sprintf("-v%d.mp4", smp.Version)
+}
+
+// hasCurrentClip reports a registered clip rendered for the sample's current
+// annotation version with a validated duration. It does not require
+// processing_state "ready": a clip already valid for videos must stay usable
+// while an optional landmark job is queued or has failed.
+func (s *Server) hasCurrentClip(ctx context.Context, smp store.Sample) bool {
+	asset, err := s.App.Store.Asset(ctx, smp.SessionID, "clip", smp.ID)
+	if err != nil {
+		return false
+	}
+	if asset.DurationMs == nil || *asset.DurationMs <= 0 {
+		return false
+	}
+	return strings.HasSuffix(asset.RelPath, currentClipSuffix(smp))
+}
+
+// hasCurrentLandmarks reports a landmark asset sliced for the current version.
+func (s *Server) hasCurrentLandmarks(ctx context.Context, smp store.Sample) bool {
+	asset, err := s.App.Store.Asset(ctx, smp.SessionID, "landmarks", smp.ID)
+	if err != nil {
+		return false
+	}
+	return strings.HasSuffix(asset.RelPath, fmt.Sprintf("-v%d.jsonl", smp.Version))
+}
+
 // handleProcess enqueues explicit, version-snapshot processing for approved
 // samples. It is the ONLY path that renders clips; approval/editing never do.
 func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
@@ -22,7 +74,12 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	sessionID := pathID(r, "sessionId")
-	approved, _, err := s.App.Store.ListSamples(ctx, sessionID, "reviewed", "", 500, 0)
+	approved, err := s.listSessionSamples(ctx, sessionID, "reviewed")
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	activeClips, activeLandmarks, err := s.App.Store.ActiveProcessingSampleIDs(ctx)
 	if err != nil {
 		mapStoreError(w, err)
 		return
@@ -51,40 +108,69 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		eligible++
-		if smp.ProcessingState == "queued" || smp.ProcessingState == "processing" {
-			continue
-		}
-		if s.sampleReady(ctx, smp) {
+		key := store.SampleVersionKey{SampleID: smp.ID, Version: smp.Version}
+		// A queued/processing state only means "in flight" while a real job for
+		// this annotation version exists. Otherwise the state was left behind by
+		// an exhausted retry, an interrupted run or a superseded version and
+		// must be re-armed, or the sample is stuck.
+		if smp.ProcessingState == "ready" && s.hasCurrentClip(ctx, smp) {
 			ready++
 			continue
 		}
-		suffix := fmt.Sprintf("-v%d.mp4", smp.Version)
-		if asset, aerr := s.App.Store.Asset(ctx, smp.SessionID, "clip", smp.ID); aerr == nil && strings.HasSuffix(asset.RelPath, suffix) {
-			// Clip exists but landmarks matter independently: if features exist and
-			// the landmark asset is missing/outdated, queue only that job.
-			if _, lerr := s.App.Store.Asset(ctx, smp.SessionID, "landmarks", smp.ID); lerr != nil {
-				if _, ferr := s.App.Store.Asset(ctx, smp.SessionID, "features", ""); ferr == nil {
-					if _, qerr := s.App.Store.EnqueueJob(ctx, "extract_sample_landmarks",
-						fmt.Sprintf("landmarks:%s:v%d", smp.ID, smp.Version), map[string]any{
-							"sampleId": smp.ID, "version": smp.Version,
-						}); qerr == nil {
-						_ = s.App.Store.SetProcessingState(ctx, smp.ID, "queued")
-						ids = append(ids, smp.ID)
-						queued++
-					}
+		if s.hasCurrentClip(ctx, smp) {
+			if activeClips[key] {
+				continue
+			}
+			// Clip is current; landmark slicing is an independent, optional
+			// follow-up. Without a features artifact there is nothing left to
+			// produce, so the clip alone completes processing.
+			if _, ferr := s.App.Store.Asset(ctx, smp.SessionID, "features", ""); ferr != nil {
+				_ = s.App.Store.SetProcessingStateForVersion(ctx, smp.ID, smp.Version, "ready")
+				ready++
+				continue
+			}
+			if !s.hasCurrentLandmarks(ctx, smp) {
+				if activeLandmarks[key] {
 					continue
 				}
+				// Mark queued before enqueue so an extremely fast job cannot
+				// finish first and then be overwritten by a stale queued state.
+				if serr := s.App.Store.SetProcessingStateForVersion(ctx, smp.ID, smp.Version, "queued"); serr != nil {
+					excluded = append(excluded, map[string]any{"id": smp.ID, "reason": serr.Error()})
+					continue
+				}
+				if _, qerr := s.App.Store.RequeueProcessingJob(ctx, "extract_sample_landmarks",
+					fmt.Sprintf("landmarks:%s:v%d", smp.ID, smp.Version), map[string]any{
+						"sampleId": smp.ID, "version": smp.Version,
+					}); qerr != nil {
+					_ = s.App.Store.SetProcessingStateForVersion(ctx, smp.ID, smp.Version, "failed")
+					excluded = append(excluded, map[string]any{"id": smp.ID, "reason": qerr.Error()})
+					continue
+				}
+				ids = append(ids, smp.ID)
+				queued++
+				continue
 			}
+			_ = s.App.Store.SetProcessingStateForVersion(ctx, smp.ID, smp.Version, "ready")
+			ready++
+			continue
 		}
-		if _, qerr := s.App.Store.EnqueueJob(ctx, "export_sample_clip",
+		if activeClips[key] {
+			continue
+		}
+		if serr := s.App.Store.SetProcessingStateForVersion(ctx, smp.ID, smp.Version, "queued"); serr != nil {
+			excluded = append(excluded, map[string]any{"id": smp.ID, "reason": serr.Error()})
+			continue
+		}
+		if _, qerr := s.App.Store.RequeueProcessingJob(ctx, "export_sample_clip",
 			fmt.Sprintf("clip:%s:v%d", smp.ID, smp.Version), map[string]any{
 				"sampleId": smp.ID, "version": smp.Version,
 				"startMs": *smp.StartMs, "endMs": *smp.EndMs,
 			}); qerr != nil {
+			_ = s.App.Store.SetProcessingStateForVersion(ctx, smp.ID, smp.Version, "failed")
 			excluded = append(excluded, map[string]any{"id": smp.ID, "reason": qerr.Error()})
 			continue
 		}
-		_ = s.App.Store.SetProcessingState(ctx, smp.ID, "queued")
 		ids = append(ids, smp.ID)
 		queued++
 	}
@@ -95,27 +181,24 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) sampleReady(ctx context.Context, smp store.Sample) bool {
-	if smp.ProcessingState != "ready" {
-		return false
-	}
-	asset, err := s.App.Store.Asset(ctx, smp.SessionID, "clip", smp.ID)
-	if err != nil || !strings.HasSuffix(asset.RelPath, fmt.Sprintf("-v%d.mp4", smp.Version)) {
-		return false
-	}
-	return true
-}
-
 // handleProcessingSummary reports counts for the processing panel.
 func (s *Server) handleProcessingSummary(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	sessionID := pathID(r, "sessionId")
-	all, _, err := s.App.Store.ListSamples(ctx, sessionID, "", "", 500, 0)
+	all, err := s.listSessionSamples(ctx, sessionID, "")
 	if err != nil {
 		mapStoreError(w, err)
 		return
 	}
-	counts := map[string]int{"approved": 0, "ready": 0, "outdated": 0, "failed": 0, "queued": 0, "processing": 0, "pending": 0}
+	activeClips, activeLandmarks, err := s.App.Store.ActiveProcessingSampleIDs(ctx)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	counts := map[string]int{
+		"approved": 0, "ready": 0, "outdated": 0, "failed": 0, "queued": 0,
+		"processing": 0, "pending": 0, "clipsReady": 0, "requiringProcessing": 0,
+	}
 	want := map[string]bool{}
 	for _, id := range r.URL.Query()["sampleId"] {
 		want[id] = true
@@ -126,8 +209,17 @@ func (s *Server) handleProcessingSummary(w http.ResponseWriter, r *http.Request)
 			continue
 		}
 		counts["approved"]++
+		key := store.SampleVersionKey{SampleID: smp.ID, Version: smp.Version}
+		clipCurrent := s.hasCurrentClip(ctx, smp)
+		if smp.StartMs != nil && smp.EndMs != nil && clipCurrent {
+			// Videos-only readiness: a current-version clip is exportable even
+			// if the optional landmark slice is queued or failed.
+			counts["clipsReady"]++
+		}
 		if smp.StartMs != nil && smp.EndMs != nil &&
-			smp.ProcessingState != "queued" && smp.ProcessingState != "processing" && !s.sampleReady(ctx, smp) {
+			!(smp.ProcessingState == "ready" && clipCurrent) &&
+			!((smp.ProcessingState == "queued" || smp.ProcessingState == "processing") &&
+				(activeClips[key] || activeLandmarks[key])) {
 			counts["requiringProcessing"]++
 		}
 		switch smp.ProcessingState {

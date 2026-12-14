@@ -39,6 +39,69 @@ func (s *Store) jobByKey(ctx context.Context, key string) (Job, error) {
 	return scanJob(s.db.QueryRowContext(ctx, jobSelect+` WHERE unique_key=?`, key))
 }
 
+// RequeueProcessingJob is EnqueueJob for the explicit clip/landmark processing
+// path. A previous run that already succeeded is re-armed so an explicit
+// reprocess can regenerate a lost or missing derived asset; queued and running
+// jobs are never interrupted.
+func (s *Store) RequeueProcessingJob(ctx context.Context, kind, uniqueKey string, payload any) (Job, error) {
+	j, err := s.EnqueueJob(ctx, kind, uniqueKey, payload)
+	if err != nil {
+		return j, err
+	}
+	if j.State != "succeeded" {
+		return j, nil
+	}
+	if _, err := s.db.ExecContext(ctx,
+		`UPDATE jobs SET state='queued', attempts=0, run_after_ms=?, last_error='', lease_owner='', lease_expires_at_ms=0, updated_at_ms=?
+		 WHERE id=? AND state='succeeded'`, NowMs(), NowMs(), j.ID); err != nil {
+		return j, err
+	}
+	return s.GetJob(ctx, j.ID)
+}
+
+// SampleVersionKey identifies one annotation version of one sample. Processing
+// jobs are version-keyed, so in-flight detection must be too: a stale job for
+// an older version must not mask the current version.
+type SampleVersionKey struct {
+	SampleID string
+	Version  int
+}
+
+// ActiveProcessingSampleIDs reports, per derived artifact, which sample
+// versions currently have a queued or running job. It lets the processing
+// handlers distinguish a genuinely in-flight artifact from a processing state
+// left behind by an exhausted retry or an interrupted run, keeps clip and
+// landmark readiness independent, and ignores work for superseded versions.
+func (s *Store) ActiveProcessingSampleIDs(ctx context.Context) (clips, landmarks map[SampleVersionKey]bool, err error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT kind, payload_json FROM jobs WHERE state IN ('queued','running') AND kind IN ('export_sample_clip','extract_sample_landmarks')`)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	clips, landmarks = map[SampleVersionKey]bool{}, map[SampleVersionKey]bool{}
+	for rows.Next() {
+		var kind, raw string
+		if err := rows.Scan(&kind, &raw); err != nil {
+			return nil, nil, err
+		}
+		var p struct {
+			SampleID string `json:"sampleId"`
+			Version  int    `json:"version"`
+		}
+		if json.Unmarshal([]byte(raw), &p) != nil || p.SampleID == "" {
+			continue
+		}
+		key := SampleVersionKey{SampleID: p.SampleID, Version: p.Version}
+		if kind == "extract_sample_landmarks" {
+			landmarks[key] = true
+		} else {
+			clips[key] = true
+		}
+	}
+	return clips, landmarks, rows.Err()
+}
+
 const jobSelect = `SELECT id, kind, payload_json, unique_key, state, attempts, max_attempts, run_after_ms, last_error, created_at_ms, updated_at_ms FROM jobs`
 
 func scanJob(sc interface{ Scan(...any) error }) (Job, error) {

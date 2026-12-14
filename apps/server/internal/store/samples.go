@@ -685,11 +685,30 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 
 // SetProcessingState updates the independent processing lifecycle of a sample.
 func (s *Store) SetProcessingState(ctx context.Context, sampleID, state string) error {
-	switch state {
-	case "", "not_processed", "queued", "processing", "ready", "outdated", "failed":
-	default:
-		return fmt.Errorf("invalid processing state %q", state)
+	if err := validProcessingState(state); err != nil {
+		return err
 	}
 	_, err := s.db.ExecContext(ctx, `UPDATE samples SET processing_state=? WHERE id=?`, state, sampleID)
 	return err
+}
+
+// SetProcessingStateForVersion applies a job's processing state only while the
+// sample still has the annotation version that job rendered. A stale job
+// finishing after a correction must never overwrite the newer version's state.
+func (s *Store) SetProcessingStateForVersion(ctx context.Context, sampleID string, version int, state string) error {
+	if err := validProcessingState(state); err != nil {
+		return err
+	}
+	_, err := s.db.ExecContext(ctx,
+		`UPDATE samples SET processing_state=? WHERE id=? AND version=?`, state, sampleID, version)
+	return err
+}
+
+func validProcessingState(state string) error {
+	switch state {
+	case "", "not_processed", "queued", "processing", "ready", "outdated", "failed":
+		return nil
+	default:
+		return fmt.Errorf("invalid processing state %q", state)
+	}
 }

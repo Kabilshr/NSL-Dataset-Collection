@@ -417,11 +417,11 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	// Snapshot eligibility: the annotation must still be the requested approved
 	// version. Stale jobs are rejected and never publish assets.
 	if p.Version != 0 && s.Version != p.Version {
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "outdated")
 		return jobs.Permanent(fmt.Errorf("stale processing job: annotation v%d, job v%d", s.Version, p.Version))
 	}
 	if s.State != "reviewed" && s.State != "exported" {
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "outdated")
 		return jobs.Permanent(errors.New("sample is not approved"))
 	}
 	if s.StartMs == nil || s.EndMs == nil {
@@ -429,7 +429,7 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	}
 	src, err := a.Store.Asset(ctx, s.SessionID, "source", "")
 	if err != nil {
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
 		return jobs.Permanent(errors.New("source asset missing"))
 	}
 	root, _ := a.Store.SessionVolumeRoot(ctx, s.SessionID)
@@ -443,24 +443,24 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 		}
 	}
 	if err := a.Tools.Cut(ctx, srcAbs, outAbs, *s.StartMs, *s.EndMs); err != nil {
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
 		return err
 	}
 	info, statErr := os.Stat(outAbs)
 	if statErr != nil || info.Size() == 0 {
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
 		return jobs.Permanent(errors.New("clip output missing or empty"))
 	}
 	dur, probeErr := a.Tools.ProbeDurationMs(ctx, outAbs)
 	if probeErr != nil {
 		_ = os.Remove(outAbs)
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
 		return jobs.Permanent(fmt.Errorf("clip is not decodable: %w", probeErr))
 	}
 	// Frame-aware tolerance: ~2 frames at 30 fps, floor 120 ms.
 	if dur < want-120 || dur > want+120 {
 		_ = os.Remove(outAbs)
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
 		return jobs.Permanent(fmt.Errorf("clip duration %dms does not match interval %dms", dur, want))
 	}
 	// Re-check eligibility after rendering: an edit during processing must not
@@ -468,7 +468,7 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	latest, lerr := a.Store.GetSample(ctx, p.SampleID)
 	if lerr != nil || latest.Version != p.Version || (latest.State != "reviewed" && latest.State != "exported") {
 		_ = os.Remove(outAbs)
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "outdated")
 		return jobs.Permanent(errors.New("annotation changed during processing"))
 	}
 	sum, hashErr := fileSHA256(outAbs)
@@ -490,7 +490,7 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	}); err != nil {
 		return err
 	}
-	_ = a.Store.SetProcessingState(ctx, p.SampleID, "processing")
+	_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "processing")
 	a.Bus.Publish("processing", map[string]any{"sessionId": s.SessionID, "sampleId": p.SampleID})
 	return nil
 }
@@ -508,13 +508,13 @@ func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
 		return jobs.Permanent(err)
 	}
 	if s.Version != p.Version || (s.State != "reviewed" && s.State != "exported") || s.StartMs == nil || s.EndMs == nil {
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "outdated")
 		return jobs.Permanent(errors.New("stale or unapproved landmark job"))
 	}
 	feat, err := a.Store.Asset(ctx, s.SessionID, "features", "")
 	if err != nil {
 		// Features are optional: clip remains ready, landmarks unavailable.
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "ready")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "ready")
 		return nil
 	}
 	root, _ := a.Store.SessionVolumeRoot(ctx, s.SessionID)
@@ -526,13 +526,13 @@ func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
 	}
 	n, err := clipLandmarks(featAbs, outAbs, *s.StartMs, *s.EndMs)
 	if err != nil {
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "failed")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
 		return jobs.Permanent(err)
 	}
 	latest, lerr := a.Store.GetSample(ctx, p.SampleID)
 	if lerr != nil || latest.Version != p.Version {
 		_ = os.Remove(outAbs)
-		_ = a.Store.SetProcessingState(ctx, p.SampleID, "outdated")
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "outdated")
 		return jobs.Permanent(errors.New("annotation changed during landmark processing"))
 	}
 	sum, _ := fileSHA256(outAbs)
@@ -551,7 +551,7 @@ func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
 		return err
 	}
 	_ = n
-	_ = a.Store.SetProcessingState(ctx, p.SampleID, "ready")
+	_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "ready")
 	a.Bus.Publish("processing", map[string]any{"sessionId": s.SessionID, "sampleId": p.SampleID})
 	return nil
 }
