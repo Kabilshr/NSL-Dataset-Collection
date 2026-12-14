@@ -32,6 +32,27 @@
   write; the user must explicitly reload the changed annotation. A video-only
   `clipsInFlight` count now lets the export report missing clips promptly when
   no clip job remains, even if optional landmark jobs are still active.
+- Verification: on product commit `43a3a7f`, `bun run test` passed (291 web
+  tests, contracts, TypeScript, Go tests and vet); `qa:recovery` passed 13/13.
+  On browser evidence commit `0c54cb5` (`assets/index-Dl9NBQML.js`), the build
+  passed and normally served MVP acceptance passed 4/4 in both Chromium 159
+  and Firefox 159. The checks used each browser's actual MediaRecorder source.
+  Both approved windows `[600,2350)` and `[3600,5350)` persisted after reload,
+  and the four downloaded H.264 MP4s fully decoded. Their marker sequences
+  matched the source frames within the approved half-open intervals. Versions,
+  labels, checksums and manifest validation matched; source hashes were unchanged.
+- Both full Chromium gates passed 14/18. The failures were fake-camera landmark
+  toggle and camera prep timeouts, a Review navigation click timeout, and
+  recording reload recovery whose finalization returned `failed`. The MVP and
+  landmark export cases passed in both full gates. Logs and synthetic MP4
+  evidence: `dev-artifacts/qa/mvp-final-0c54cb5/`.
+- In isolation, Review navigation passed. Recording reload failed in the
+  updated served pair but passed in the updated direct single-case run. The
+  baseline passed the isolated direct pair and served single case. The reload
+  failure remains open; these runs do not establish a cause.
+- The updated app was verified in an isolated served instance. The affected
+  researcher recording/browser were unavailable. Physical acceptance and the
+  original field playback report remain open.
 
 ## Targeted physical playback diagnosis (2026-12-14)
 
