@@ -98,7 +98,8 @@ func TestSampleVersionOptimisticConcurrency(t *testing.T) {
 	st, sess := fixture(t)
 	ctx := context.Background()
 	label, rep := 1, 1
-	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "c1", Type: "next", LabelOrdinal: &label, RepetitionIndex: &rep, ClientWallMs: 1}
+	media := int64(1000)
+	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "c1", Type: "next", LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media, ClientWallMs: 1}
 	st.AppendEvent(ctx, ev)
 	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
 	id := samples[0].ID
@@ -132,7 +133,8 @@ func TestExportExcludesRevokedConsent(t *testing.T) {
 	st, sess := fixture(t)
 	ctx := context.Background()
 	label, rep := 1, 1
-	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "c1", Type: "next", LabelOrdinal: &label, RepetitionIndex: &rep, ClientWallMs: 1}
+	media := int64(1000)
+	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "c1", Type: "next", LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media, ClientWallMs: 1}
 	st.AppendEvent(ctx, ev)
 	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
 	start, end := int64(0), int64(1000)

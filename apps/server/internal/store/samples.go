@@ -25,7 +25,8 @@ func (s *Store) sampleColumns() string {
 		sm.repetition_index, sm.state, sm.start_ms, sm.end_ms, sm.start_source, sm.end_source,
 		sm.confidence, sm.uncertainty_ms, sm.negative_class, sm.version, sm.created_at_ms, sm.updated_at_ms,
 		sm.note, COALESCE(sl.label_en,''), sm.corrected_label, sm.auto_start_ms, sm.auto_end_ms,
-		sm.attempt_start_ms, sm.attempt_end_ms, sm.edit_source, sm.processing_state, COALESCE(sm.algorithm_version,'')`
+		sm.attempt_start_ms, sm.attempt_end_ms, sm.edit_source, sm.processing_state, COALESCE(sm.algorithm_version,''),
+		sm.anchor_event_id`
 }
 
 func scanSample(sc interface{ Scan(...any) error }) (Sample, error) {
@@ -35,7 +36,7 @@ func scanSample(sc interface{ Scan(...any) error }) (Sample, error) {
 	err := sc.Scan(&v.ID, &v.SessionID, &v.LabelOrdinal, &v.SignID, &v.LabelNe, &v.RepetitionIndex, &v.State,
 		&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note,
 		&v.ExpectedLabelEn, &v.CorrectedLabel, &v.AutoStartMs, &v.AutoEndMs, &v.AttemptStartMs, &v.AttemptEndMs,
-		&v.EditSource, &v.ProcessingState, &v.AlgorithmVersion)
+		&v.EditSource, &v.ProcessingState, &v.AlgorithmVersion, &v.AnchorEventID)
 	if err != nil {
 		return v, err
 	}
@@ -83,7 +84,11 @@ func (s *Store) ListSamples(ctx context.Context, sessionID, state, negative stri
 		}
 		out = append(out, v)
 	}
-	return out, total, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	s.attachEditWindows(ctx, out)
+	return out, total, nil
 }
 
 func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) {
@@ -113,7 +118,9 @@ func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) 
 		}
 	}
 	var anchorEvent string
-	_ = s.db.QueryRowContext(ctx, `SELECT anchor_event_id FROM samples WHERE id=?`, id).Scan(&anchorEvent)
+	if sm.AnchorEventID != "" {
+		anchorEvent = sm.AnchorEventID
+	}
 	if anchorEvent != "" || sm.AlgorithmVersion != "" {
 		d.Provenance = map[string]any{"anchorEventId": anchorEvent, "algorithmVersion": sm.AlgorithmVersion}
 	}
@@ -129,6 +136,9 @@ func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) 
 		d.ClipPath = clip
 	}
 	d.Versions, _ = s.SampleVersions(ctx, id)
+	one := []Sample{d.Sample}
+	s.attachEditWindows(ctx, one)
+	d.Sample = one[0]
 	return d, nil
 }
 
@@ -159,7 +169,7 @@ var manualStates = map[string]bool{"proposed": true, "reviewed": true, "invalid"
 
 func (s *Store) UpdateSample(ctx context.Context, id string, in SampleUpdate) (SampleDetail, error) {
 	if in.State != nil && !manualStates[*in.State] {
-		return SampleDetail{}, fmt.Errorf("state %q cannot be set manually", *in.State)
+		return SampleDetail{}, fmt.Errorf("%w: state %q cannot be set manually", ErrInvalidTransition, *in.State)
 	}
 	return s.EditAnnotation(ctx, id, in, "manual")
 
@@ -309,6 +319,108 @@ func (s *Store) resolveEffective(ctx context.Context, row *ExportRow) {
 	row.EffectiveLabelEn = en
 }
 
+// exportSessionCheck caches the timeline evidence used to reject reviewed rows
+// whose boundaries are no longer trustworthy or conflict with other claims.
+type exportSessionCheck struct {
+	timeline *sessionTimeline
+	sourceMs int64
+	active   []exportInterval
+	rejected []interval
+}
+
+type exportInterval struct {
+	id    string
+	start int64
+	end   int64
+}
+
+func (s *Store) loadExportSessionCheck(ctx context.Context, sessionID string) (*exportSessionCheck, error) {
+	tl, err := loadSessionTimeline(ctx, s.db, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	source, err := sourceDurationMs(ctx, s.db, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	chk := &exportSessionCheck{timeline: tl, sourceMs: source}
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, start_ms, end_ms FROM samples
+		 WHERE session_id=? AND state IN ('pending','provisional','proposed','reviewed','exported')
+		   AND start_ms IS NOT NULL AND end_ms IS NOT NULL`, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var v exportInterval
+		if err := rows.Scan(&v.id, &v.start, &v.end); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		chk.active = append(chk.active, v)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, err
+	}
+	rows.Close()
+	rej, err := s.db.QueryContext(ctx, rejectedAttemptWindows, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	for rej.Next() {
+		var r interval
+		if err := rej.Scan(&r.s, &r.e); err != nil {
+			rej.Close()
+			return nil, err
+		}
+		if r.s < 0 {
+			r.s = 0
+		}
+		if source > 0 && r.e > source {
+			r.e = source
+		}
+		if r.e > r.s {
+			chk.rejected = append(chk.rejected, r)
+		}
+	}
+	if err := rej.Err(); err != nil {
+		rej.Close()
+		return nil, err
+	}
+	rej.Close()
+	return chk, nil
+}
+
+// exclusionReason applies the same trusted-window and overlap guards used by
+// review. Export eligibility is the last line of defence for reviewed rows
+// created before the guard existed or restored by undo/redo.
+func (chk *exportSessionCheck) exclusionReason(row ExportRow) string {
+	if row.LabelOrdinal > 0 {
+		w := deriveTrustedWindow(windowInputOf(row.Sample), chk.sourceMs, chk.timeline)
+		if !w.OK {
+			return "no trusted edit window"
+		}
+		if *row.StartMs < w.Start || *row.EndMs > w.End {
+			return "boundary outside trusted edit window"
+		}
+	}
+	for _, other := range chk.active {
+		if other.id == row.ID {
+			continue
+		}
+		if *row.StartMs < other.end && *row.EndMs > other.start {
+			return "overlapping annotation"
+		}
+	}
+	for _, r := range chk.rejected {
+		if *row.StartMs < r.e && *row.EndMs > r.s {
+			return "overlaps a protected rejected attempt"
+		}
+	}
+	return ""
+}
+
 // ExportCandidates applies state and consent filters, returning eligible samples
 // plus exclusion reasons for the manifest.
 func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]ExportRow, []struct{ SampleID, Reason string }, error) {
@@ -356,7 +468,7 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 		if err := rows.Scan(&v.ID, &v.SessionID, &v.LabelOrdinal, &v.SignID, &v.LabelNe, &v.RepetitionIndex, &v.State,
 			&start, &end, &v.StartSource, &v.EndSource, &conf, &unc, &v.NegativeClass, &v.Version, &v.CreatedAtMs, &v.UpdatedAtMs, &v.Note,
 			&v.ExpectedLabelEn, &v.CorrectedLabel, &nAutoStart, &nAutoEnd, &nAttStart, &nAttEnd,
-			&v.EditSource, &v.ProcessingState, &v.AlgorithmVersion,
+			&v.EditSource, &v.ProcessingState, &v.AlgorithmVersion, &v.AnchorEventID,
 			&v.ParticipantID, &v.ParticipantCode, &v.LabelEn, &v.SourceRelPath); err != nil {
 			return nil, nil, err
 		}
@@ -380,6 +492,7 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 	}
 	kept := out[:0]
 	excluded := []struct{ SampleID, Reason string }{}
+	checks := map[string]*exportSessionCheck{}
 	for _, row := range out {
 		c, err := s.ActiveConsent(ctx, row.ParticipantID)
 		if trainReq && (err != nil || !c.ScopeTraining) {
@@ -392,6 +505,17 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 		}
 		if row.StartMs == nil || row.EndMs == nil {
 			excluded = append(excluded, struct{ SampleID, Reason string }{row.ID, "missing boundary"})
+			continue
+		}
+		if checks[row.SessionID] == nil {
+			chk, err := s.loadExportSessionCheck(ctx, row.SessionID)
+			if err != nil {
+				return nil, nil, err
+			}
+			checks[row.SessionID] = chk
+		}
+		if reason := checks[row.SessionID].exclusionReason(row); reason != "" {
+			excluded = append(excluded, struct{ SampleID, Reason string }{row.ID, reason})
 			continue
 		}
 		if f.FromMs != nil && *row.EndMs < *f.FromMs {

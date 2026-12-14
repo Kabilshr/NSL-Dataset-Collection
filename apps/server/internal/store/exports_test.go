@@ -14,9 +14,10 @@ func approvedSample(t *testing.T, st *store.Store, sessionID string) store.Sampl
 	t.Helper()
 	ctx := context.Background()
 	label, rep := 1, 1
+	media := int64(1000)
 	if _, _, err := st.AppendEvent(ctx, store.Event{
 		SessionID: sessionID, Seq: 1, ClientEventID: "e1", Type: "next",
-		LabelOrdinal: &label, RepetitionIndex: &rep, ClientWallMs: 1,
+		LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media, ClientWallMs: 1,
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -51,6 +51,41 @@ describe("ReviewSampleList", () => {
     expect(html).not.toContain('type="checkbox"');
   });
 
+  it("renders adjacent selection and menu controls, never nested", () => {
+    const html = renderToStaticMarkup(
+      <ReviewSampleList
+        samples={[sample("a"), sample("b", { repetitionIndex: 2, state: "reviewed" })]}
+        detail={detail}
+        activeId="a"
+        onSelect={noop}
+        onOpenMenu={noop}
+        menuOpenId="b"
+      />,
+    );
+    expect((html.match(/class="review-sample-select"/g) ?? []).length).toBe(2);
+    expect((html.match(/class="review-sample-actions"/g) ?? []).length).toBe(2);
+    expect(html.indexOf("review-sample-select")).toBeLessThan(html.indexOf("review-sample-actions"));
+    expect(html).toContain('aria-label="Actions for घर Rep 2, Approved"');
+    expect(html).toContain('aria-expanded="true"');
+    expect(html).not.toMatch(/<button[^>]*review-sample-select[^>]*>\s*<button/);
+  });
+
+  it("marks terminal rows without removing their read-only selection", () => {
+    const html = renderToStaticMarkup(
+      <ReviewSampleList
+        samples={[sample("a", { state: "invalid" }), sample("b", { repetitionIndex: 2, state: "skipped" })]}
+        detail={detail}
+        activeId={null}
+        onSelect={noop}
+        onOpenMenu={noop}
+      />,
+    );
+    expect((html.match(/data-terminal="true"/g) ?? []).length).toBe(2);
+    expect(html).toContain("Rejected");
+    expect(html).toContain("Excluded");
+    expect((html.match(/class="review-sample-select"/g) ?? []).length).toBe(2);
+  });
+
   it("keeps approved rows selectable and marks the current row", () => {
     const html = renderToStaticMarkup(
       <ReviewSampleList

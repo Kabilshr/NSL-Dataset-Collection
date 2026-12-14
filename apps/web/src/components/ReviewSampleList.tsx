@@ -1,12 +1,15 @@
 import { useMemo } from "react";
 import type { Sample, SessionDetail } from "@nsl/contracts";
-import { CheckCircle2, CircleDashed, XCircle } from "lucide-react";
+import { CheckCircle2, CircleDashed, Ellipsis, XCircle } from "lucide-react";
 
 export interface ReviewSampleListProps {
   samples: Sample[];
   detail: SessionDetail | null;
   activeId: string | null;
   onSelect(id: string): void;
+  /** Opens row actions without selecting the row. */
+  onOpenMenu?(sample: Sample, anchor: DOMRect): void;
+  menuOpenId?: string | null;
 }
 
 interface Group {
@@ -36,12 +39,13 @@ function statusIcon(state: Sample["state"]) {
 }
 
 /**
- * Compact review list: one group per effective sign, one button per positive
- * repetition, in the session snapshot's sample order. Approved rows stay listed
- * and selectable so annotations can be corrected. Negative records are not
- * reviewable here and never appear in the primary list.
+ * Compact review list: one group per effective sign, one adjacent pair of
+ * controls per repetition. The selection button and the actions trigger are
+ * siblings so opening a menu can never select the sample.
  */
-export function ReviewSampleList({ samples, detail, activeId, onSelect }: ReviewSampleListProps) {
+export function ReviewSampleList({
+  samples, detail, activeId, onSelect, onOpenMenu, menuOpenId,
+}: ReviewSampleListProps) {
   const groups = useMemo(() => {
     const labels = new Map((detail?.labels ?? []).map((label) => [label.signId, label]));
     const bySign = new Map<string, Group>();
@@ -82,21 +86,36 @@ export function ReviewSampleList({ samples, detail, activeId, onSelect }: Review
     const current = activeId === sample.id;
     const status = STATUS[sample.state];
     const Icon = statusIcon(sample.state);
+    const terminal = sample.state === "invalid" || sample.state === "skipped";
     return (
       <li key={sample.id}>
-        <button
-          type="button"
-          className="review-sample-row"
-          aria-current={current ? "true" : undefined}
-          aria-label={`${groupLabel} Rep ${sample.repetitionIndex}, ${status}`}
-          onClick={() => onSelect(sample.id)}
-        >
-          <span className="review-sample-row-name">Rep {sample.repetitionIndex}</span>
-          <span className={`review-sample-row-status state-${sample.state}`}>
-            <Icon size={13} aria-hidden="true" />
-            <span>{status}</span>
-          </span>
-        </button>
+        <div className="review-sample-row" data-active={current ? "true" : undefined}
+          data-terminal={terminal ? "true" : undefined}>
+          <button
+            type="button"
+            className="review-sample-select"
+            aria-current={current ? "true" : undefined}
+            aria-label={`${groupLabel} Rep ${sample.repetitionIndex}, ${status}`}
+            onClick={() => onSelect(sample.id)}
+          >
+            <span className="review-sample-row-name">Rep {sample.repetitionIndex}</span>
+            <span className={`review-sample-row-status state-${sample.state}`}>
+              <Icon size={13} aria-hidden="true" />
+              <span>{status}</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="review-sample-actions"
+            aria-label={`Actions for ${groupLabel} Rep ${sample.repetitionIndex}, ${status}`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpenId === sample.id}
+            title="Sample actions"
+            onClick={(event) => onOpenMenu?.(sample, event.currentTarget.getBoundingClientRect())}
+          >
+            <Ellipsis size={14} aria-hidden="true" />
+          </button>
+        </div>
       </li>
     );
   }

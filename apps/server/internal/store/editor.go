@@ -14,7 +14,15 @@ import (
 // Annotation foundation for the non-destructive review editor.
 // Timestamps are integer milliseconds; intervals are half-open [start, end).
 
-var ErrInvalidBoundary = errors.New("invalid boundary")
+var (
+	ErrInvalidBoundary = errors.New("invalid boundary")
+	// ErrAnnotationConflict reports an overlap or protected rejected-claim
+	// conflict. It wraps ErrInvalidBoundary for backward compatibility.
+	ErrAnnotationConflict = fmt.Errorf("%w: annotation conflict", ErrInvalidBoundary)
+	// ErrInvalidTransition reports a disallowed state transition. Invalid and
+	// skipped annotations are terminal in this scope.
+	ErrInvalidTransition = errors.New("invalid state transition")
+)
 
 // SourceDuration returns the verified/estimated media duration for a session.
 func (s *Store) SourceDuration(ctx context.Context, sessionID string) (int64, error) {
@@ -28,20 +36,12 @@ func (s *Store) SourceDuration(ctx context.Context, sessionID string) (int64, er
 	return v.Int64, nil
 }
 
-func validateInterval(start, end, source int64, attemptStart, attemptEnd int64, withinAttempt bool) error {
+func validateInterval(start, end, source int64) error {
 	if start < 0 || end <= start {
 		return fmt.Errorf("%w: start=%d end=%d", ErrInvalidBoundary, start, end)
 	}
 	if source > 0 && end > source {
 		return fmt.Errorf("%w: end %d exceeds source duration %d", ErrInvalidBoundary, end, source)
-	}
-	if withinAttempt {
-		if attemptStart >= 0 && start < attemptStart {
-			return fmt.Errorf("%w: start %d precedes the attempt window %d", ErrInvalidBoundary, start, attemptStart)
-		}
-		if attemptEnd >= 0 && end > attemptEnd {
-			return fmt.Errorf("%w: end %d exceeds the attempt window %d", ErrInvalidBoundary, end, attemptEnd)
-		}
 	}
 	return nil
 }
@@ -50,6 +50,22 @@ func validateInterval(start, end, source int64, attemptStart, attemptEnd int64, 
 // Automatic coverage proposals are excluded so positives and manual annotations
 // may expand into them; reconciliation then shrinks/invalidates coverage in the
 // same transaction.
+
+// activeOverlapCountTx is the final safety gate after reconciliation. Active
+// annotations must never overlap, including automatic UNKNOWN rows.
+func activeOverlapCountTx(ctx context.Context, tx *sql.Tx, sessionID string) (int, error) {
+	var overlaps int
+	err := tx.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM samples a JOIN samples b
+		   ON a.session_id=b.session_id AND a.id<b.id
+		 WHERE a.session_id=? AND a.state IN ('pending','provisional','proposed','reviewed','exported')
+		   AND b.state IN ('pending','provisional','proposed','reviewed','exported')
+		   AND a.start_ms IS NOT NULL AND a.end_ms IS NOT NULL
+		   AND b.start_ms IS NOT NULL AND b.end_ms IS NOT NULL
+		   AND a.start_ms < b.end_ms AND a.end_ms > b.start_ms`, sessionID).Scan(&overlaps)
+	return overlaps, err
+}
+
 func (s *Store) overlaps(ctx context.Context, tx *sql.Tx, sessionID, sampleID string, start, end int64) (bool, error) {
 	var n int
 	err := tx.QueryRowContext(ctx,
@@ -59,6 +75,15 @@ func (s *Store) overlaps(ctx context.Context, tx *sql.Tx, sessionID, sampleID st
 		   AND NOT (label_ordinal=0 AND state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
 		sessionID, sampleID, start, end, NegativeCoverageAlgorithm).Scan(&n)
 	return n > 0, err
+}
+
+func overlapsIntervals(start, end int64, other []interval) bool {
+	for _, o := range other {
+		if start < o.e && end > o.s {
+			return true
+		}
+	}
+	return false
 }
 
 func overlapsRejectedAttempt(ctx context.Context, tx *sql.Tx, sessionID string, start, end int64) (bool, error) {
@@ -79,38 +104,48 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 	}
 
 	// The actual mutation runs inside one transaction with validation.
-	var out SampleDetail
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		var (
 			curStart, curEnd, attemptStart, attemptEnd sql.NullInt64
+			autoStart, autoEnd                         sql.NullInt64
 			state                                      string
 			version                                    int
-			prevStart, prevEnd                         sql.NullInt64
 			curNeg, curNote, curLabel                  string
-			editSourceOf                               string
+			editSourceOf, anchorEventID, sessionID     string
+			labelOrdinal                               int
+			confidence                                 sql.NullFloat64
 		)
 		if err := tx.QueryRowContext(ctx,
-			`SELECT start_ms, end_ms, version, state, auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms, negative_class, note, corrected_label, edit_source FROM samples WHERE id=?`,
-			sampleID).Scan(&curStart, &curEnd, &version, &state, &prevStart, &prevEnd, &attemptStart, &attemptEnd, &curNeg, &curNote, &curLabel, &editSourceOf); err != nil {
+			`SELECT session_id, label_ordinal, start_ms, end_ms, version, state, auto_start_ms, auto_end_ms,
+			        attempt_start_ms, attempt_end_ms, negative_class, note, corrected_label, edit_source,
+			        COALESCE(anchor_event_id,''), confidence
+			 FROM samples WHERE id=?`,
+			sampleID).Scan(&sessionID, &labelOrdinal, &curStart, &curEnd, &version, &state, &autoStart, &autoEnd,
+			&attemptStart, &attemptEnd, &curNeg, &curNote, &curLabel, &editSourceOf, &anchorEventID, &confidence); err != nil {
 			return err
 		}
 		if in.ExpectedVersion != version {
 			return ErrVersionConflict
 		}
-		if state == "invalid" || state == "skipped" {
-			return fmt.Errorf("%w: legacy record", ErrInvalidBoundary)
+		sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
+		if err != nil {
+			return err
 		}
-		var sessionID string
-		_ = tx.QueryRowContext(ctx, `SELECT session_id FROM samples WHERE id=?`, sampleID).Scan(&sessionID)
-		var sourceMsV sql.NullInt64
-		_ = tx.QueryRowContext(ctx,
-			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-			sessionID).Scan(&sourceMsV)
-		sourceMs := sourceMsV.Int64
+		tl, err := loadSessionTimeline(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		window := deriveTrustedWindow(windowInput{
+			LabelOrdinal: labelOrdinal, AnchorEventID: anchorEventID,
+			AttemptStart: attemptStart, AttemptEnd: attemptEnd,
+			AutoStart: autoStart, AutoEnd: autoEnd,
+		}, sourceMs, tl)
 
 		// Partial edits preserve the unspecified boundary.
 		newStart, newEnd := toNullInt64(curStart), toNullInt64(curEnd)
-		if in.StartMs != nil || in.EndMs != nil {
+		boundariesProvided := in.StartMs != nil || in.EndMs != nil
+		boundariesChanged := false
+		if boundariesProvided {
 			if in.StartMs != nil {
 				newStart = in.StartMs
 			}
@@ -120,31 +155,42 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			if newStart == nil || newEnd == nil {
 				return ErrInvalidBoundary
 			}
-			if err := validateInterval(*newStart, *newEnd, sourceMs, attemptStart.Int64, attemptEnd.Int64, attemptStart.Valid); err != nil {
+			boundariesChanged = (in.StartMs != nil && (!curStart.Valid || curStart.Int64 != *in.StartMs)) ||
+				(in.EndMs != nil && (!curEnd.Valid || curEnd.Int64 != *in.EndMs))
+		}
+		if boundariesChanged {
+			if err := validateInterval(*newStart, *newEnd, sourceMs); err != nil {
 				return err
+			}
+			if labelOrdinal > 0 {
+				if !window.OK {
+					return ErrWindowUnavailable
+				}
+				if *newStart < window.Start || *newEnd > window.End {
+					return fmt.Errorf("%w: start=%d end=%d window=%d-%d (%s)",
+						ErrOutsideWindow, *newStart, *newEnd, window.Start, window.End, window.Source)
+				}
 			}
 			overlapping, err := s.overlaps(ctx, tx, sessionID, sampleID, *newStart, *newEnd)
 			if err != nil {
 				return err
 			}
 			if overlapping {
-				return fmt.Errorf("%w: active samples must not overlap", ErrInvalidBoundary)
+				return fmt.Errorf("%w: active samples must not overlap", ErrAnnotationConflict)
 			}
 			rejected, err := overlapsRejectedAttempt(ctx, tx, sessionID, *newStart, *newEnd)
 			if err != nil {
 				return err
 			}
 			if rejected {
-				return fmt.Errorf("%w: interval overlaps a protected rejected attempt", ErrInvalidBoundary)
+				return fmt.Errorf("%w: interval overlaps a protected rejected attempt", ErrAnnotationConflict)
 			}
 		}
-		note := ""
-		_ = tx.QueryRowContext(ctx, `SELECT COALESCE(note,'') FROM samples WHERE id=?`, sampleID).Scan(&note)
+
+		note := curNote
 		if in.Note != nil {
 			note = *in.Note
 		}
-		boundariesChanged := (in.StartMs != nil && (!curStart.Valid || curStart.Int64 != *in.StartMs)) ||
-			(in.EndMs != nil && (!curEnd.Valid || curEnd.Int64 != *in.EndMs))
 		newState := state
 		if in.State != nil {
 			newState = *in.State
@@ -154,15 +200,60 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			newLabel = deref(in.CorrectedLabel)
 		}
 		if in.NegativeClass != nil {
-			var ordinal int
-			if err := tx.QueryRowContext(ctx, `SELECT label_ordinal FROM samples WHERE id=?`, sampleID).Scan(&ordinal); err != nil {
-				return err
-			}
 			newNeg = *in.NegativeClass
-			if ordinal != 0 || !negativeClasses[newNeg] {
+			if labelOrdinal != 0 || !negativeClasses[newNeg] {
 				return fmt.Errorf("%w: invalid negative classification", ErrInvalidBoundary)
 			}
 		}
+
+		changed := boundariesChanged ||
+			(in.Note != nil && *in.Note != curNote) ||
+			(in.CorrectedLabel != nil && *in.CorrectedLabel != curLabel) ||
+			(in.NegativeClass != nil && *in.NegativeClass != curNeg) ||
+			(in.State != nil && *in.State != state)
+		if state == "invalid" || state == "skipped" {
+			if !changed {
+				return nil // terminal no-op
+			}
+			return fmt.Errorf("%w: %s annotations are terminal", ErrInvalidTransition, state)
+		}
+		if !changed {
+			return nil
+		}
+
+		approving := newState == "reviewed" && state != "reviewed"
+		if approving && !boundariesChanged {
+			if newStart == nil || newEnd == nil {
+				return fmt.Errorf("%w: reviewed requires a bounded interval", ErrInvalidBoundary)
+			}
+			if err := validateInterval(*newStart, *newEnd, sourceMs); err != nil {
+				return err
+			}
+			if labelOrdinal > 0 {
+				if !window.OK {
+					return ErrWindowUnavailable
+				}
+				if *newStart < window.Start || *newEnd > window.End {
+					return fmt.Errorf("%w: start=%d end=%d window=%d-%d (%s)",
+						ErrOutsideWindow, *newStart, *newEnd, window.Start, window.End, window.Source)
+				}
+			}
+			overlapping, err := s.overlaps(ctx, tx, sessionID, sampleID, *newStart, *newEnd)
+			if err != nil {
+				return err
+			}
+			if overlapping {
+				return fmt.Errorf("%w: active samples must not overlap", ErrAnnotationConflict)
+			}
+			rejected, err := overlapsRejectedAttempt(ctx, tx, sessionID, *newStart, *newEnd)
+			if err != nil {
+				return err
+			}
+			if rejected {
+				return fmt.Errorf("%w: interval overlaps a protected rejected attempt", ErrAnnotationConflict)
+			}
+		}
+
 		provenance := editSourceOf
 		if boundariesChanged {
 			provenance = "manual"
@@ -174,64 +265,75 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		if substantive && (newState == "reviewed" || newState == "exported") {
 			newState = "proposed"
 		}
+		newVersion, err := nextAnnotationVersion(tx, sampleID)
+		if err != nil {
+			return err
+		}
 		if _, err := tx.ExecContext(ctx,
 			`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=COALESCE(?, negative_class), note=?,
 			 corrected_label=COALESCE(?, corrected_label), edit_source=?,
 			 processing_state=CASE WHEN processing_state IN ('ready','queued','processing') THEN 'outdated' ELSE processing_state END,
-			 version=version+1, updated_at_ms=? WHERE id=?`,
-			nullInt64(newStart), nullInt64(newEnd), newState, in.NegativeClass, note, in.CorrectedLabel, provenance, NowMs(), sampleID); err != nil {
+			 version=?, updated_at_ms=? WHERE id=?`,
+			nullInt64(newStart), nullInt64(newEnd), newState, in.NegativeClass, note, in.CorrectedLabel, provenance, newVersion, NowMs(), sampleID); err != nil {
 			return err
 		}
-		newVersion := version + 1
-		_, err := tx.ExecContext(ctx,
-			`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
-			 SELECT ?, ?, (SELECT COALESCE(MAX(v2.version),0)+1 FROM sample_versions v2 WHERE v2.sample_id=samples.id),
-			        ?, ?, ?, ?, ?, ?, ?
-			 FROM samples WHERE id=?`,
-			ids.New("svs"), sampleID, nullInt64(newStart), nullInt64(newEnd), newState,
-			newNeg, note, source, NowMs(), sampleID)
-		if err != nil {
+		if _, err := tx.ExecContext(ctx,
+			`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, confidence, created_at_ms)
+			 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+			ids.New("svs"), sampleID, newVersion, nullInt64(newStart), nullInt64(newEnd), newState,
+			newNeg, note, source, nullableFloat(confidence), NowMs()); err != nil {
 			return err
 		}
 		var undoEntries, redoEntries []any
-		if in.StartMs != nil || in.EndMs != nil || in.Note != nil || in.State != nil || in.NegativeClass != nil {
-			var us, ue any
-			if curStart.Valid {
-				v := curStart.Int64
-				us = v
-			}
-			if curEnd.Valid {
-				v := curEnd.Int64
-				ue = v
-			}
-			undoEntries = append(undoEntries, map[string]any{"id": sampleID, "start": us, "end": ue, "state": state,
-				"negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel, "editSource": editSourceOf})
-			var rs, re_ any
-			if newStart != nil {
-				rs = *newStart
-			}
-			if newEnd != nil {
-				re_ = *newEnd
-			}
-			redoEntries = append(redoEntries, map[string]any{"id": sampleID, "start": rs, "end": re_, "state": newState,
-				"negativeClass": newNeg, "note": note, "correctedLabel": newLabel, "editSource": provenance})
+		var us, ue any
+		if curStart.Valid {
+			us = curStart.Int64
 		}
+		if curEnd.Valid {
+			ue = curEnd.Int64
+		}
+		undoEntries = append(undoEntries, map[string]any{"id": sampleID, "start": us, "end": ue, "state": state,
+			"negativeClass": curNeg, "note": curNote, "correctedLabel": curLabel, "editSource": editSourceOf})
+		var rs, re_ any
+		if newStart != nil {
+			rs = *newStart
+		}
+		if newEnd != nil {
+			re_ = *newEnd
+		}
+		redoEntries = append(redoEntries, map[string]any{"id": sampleID, "start": rs, "end": re_, "state": newState,
+			"negativeClass": newNeg, "note": note, "correctedLabel": newLabel, "editSource": provenance})
 		// Coverage is reconciled inside the same transaction; its changes are
 		// folded into this edit's undo/redo arrays, never a separate operation.
-		if in.StartMs != nil || in.EndMs != nil || in.State != nil || in.NegativeClass != nil {
-			_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{})
+		if boundariesChanged || in.State != nil || in.NegativeClass != nil {
+			var releases []interval
+			if labelOrdinal > 0 {
+				if curStart.Valid && newStart != nil && *newStart > curStart.Int64 {
+					releases = append(releases, interval{curStart.Int64, *newStart})
+				}
+				if curEnd.Valid && newEnd != nil && *newEnd < curEnd.Int64 {
+					releases = append(releases, interval{*newEnd, curEnd.Int64})
+				}
+			}
+			_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{releases: releases})
 			if cerr != nil && !errors.Is(cerr, ErrNotFound) {
 				return cerr
 			}
 			undoEntries = append(undoEntries, covUndo...)
 			redoEntries = append(redoEntries, covRedo...)
+			overlaps, oerr := activeOverlapCountTx(ctx, tx, sessionID)
+			if oerr != nil {
+				return oerr
+			}
+			if overlaps > 0 {
+				return fmt.Errorf("%w: reconciliation left %d overlapping active annotation(s)", ErrAnnotationConflict, overlaps)
+			}
 		}
 		if len(undoEntries) > 0 {
 			if err := s.recordOperationTx(ctx, tx, sessionID, "edit", map[string]any{"id": sampleID}, undoEntries, redoEntries); err != nil {
 				return err
 			}
 		}
-		out.Sample = Sample{ID: sampleID, SessionID: sessionID, State: newState, StartMs: newStart, EndMs: newEnd, Version: newVersion}
 		return nil
 	})
 	if err != nil {
@@ -327,12 +429,15 @@ func (s *Store) ShiftAnnotation(ctx context.Context, sampleID string, deltaMs in
 // boundaries only. It never runs session-wide reconciliation.
 func (s *Store) ResetAnnotation(ctx context.Context, sampleID string, expectedVersion int) (SampleDetail, error) {
 	var autoStart, autoEnd sql.NullInt64
-	var version int
-	var state, editSource string
-	var sessionID string
+	var attemptStart, attemptEnd sql.NullInt64
+	var version, labelOrdinal int
+	var state, sessionID, anchorEventID string
 	if err := s.db.QueryRowContext(ctx,
-		`SELECT auto_start_ms, auto_end_ms, version, state, edit_source, session_id FROM samples WHERE id=?`,
-		sampleID).Scan(&autoStart, &autoEnd, &version, &state, &editSource, &sessionID); err != nil {
+		`SELECT auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms, version, state, session_id,
+		        label_ordinal, COALESCE(anchor_event_id,'')
+		 FROM samples WHERE id=?`,
+		sampleID).Scan(&autoStart, &autoEnd, &attemptStart, &attemptEnd, &version, &state, &sessionID,
+		&labelOrdinal, &anchorEventID); err != nil {
 		return SampleDetail{}, err
 	}
 	if !autoStart.Valid || !autoEnd.Valid {
@@ -342,7 +447,29 @@ func (s *Store) ResetAnnotation(ctx context.Context, sampleID string, expectedVe
 		return SampleDetail{}, ErrVersionConflict
 	}
 	if state == "invalid" || state == "skipped" {
-		return SampleDetail{}, fmt.Errorf("%w: legacy record", ErrInvalidBoundary)
+		return SampleDetail{}, fmt.Errorf("%w: %s annotations are terminal", ErrInvalidTransition, state)
+	}
+	if labelOrdinal > 0 {
+		sourceMs, err := sourceDurationMs(ctx, s.db, sessionID)
+		if err != nil {
+			return SampleDetail{}, err
+		}
+		tl, err := loadSessionTimeline(ctx, s.db, sessionID)
+		if err != nil {
+			return SampleDetail{}, err
+		}
+		w := deriveTrustedWindow(windowInput{
+			LabelOrdinal: labelOrdinal, AnchorEventID: anchorEventID,
+			AttemptStart: attemptStart, AttemptEnd: attemptEnd,
+			AutoStart: autoStart, AutoEnd: autoEnd,
+		}, sourceMs, tl)
+		if !w.OK {
+			return SampleDetail{}, fmt.Errorf("%w: stored automatic proposal is outside the trusted edit window", ErrWindowUnavailable)
+		}
+		if autoStart.Int64 < w.Start || autoEnd.Int64 > w.End {
+			return SampleDetail{}, fmt.Errorf("%w: stored automatic proposal %d-%d is outside the trusted edit window %d-%d (%s)",
+				ErrOutsideWindow, autoStart.Int64, autoEnd.Int64, w.Start, w.End, w.Source)
+		}
 	}
 	cur, err := s.GetSample(ctx, sampleID)
 	if err != nil {
@@ -431,182 +558,6 @@ func (s *Store) CorrectLabel(ctx context.Context, sampleID, signID string, expec
 		return out, err
 	}
 	return s.GetSample(ctx, sampleID)
-}
-
-// BulkTrim applies absolute trim offsets to the automatic proposal boundaries.
-// preview=true returns the affected/protected counts without writing.
-func (s *Store) BulkTrim(ctx context.Context, sessionID string, startOffsetMs, endOffsetMs int64, selectedIDs []string, includeApproved, includeEdited, preview bool) (map[string]any, error) {
-	if startOffsetMs < 0 || endOffsetMs < 0 {
-		return nil, fmt.Errorf("%w: negative removal offsets", ErrInvalidBoundary)
-	}
-	var result map[string]any
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx,
-			`SELECT id, state, auto_start_ms, auto_end_ms, start_ms, end_ms, edit_source, attempt_start_ms, attempt_end_ms, version
-			 FROM samples
-			 WHERE session_id=? AND label_ordinal>0 AND state NOT IN ('invalid','skipped')`, sessionID)
-		if err != nil {
-			return err
-		}
-		type row struct {
-			id, state, editSource      string
-			aStart, aEnd, cStart, cEnd sql.NullInt64
-			atStart, atEnd             sql.NullInt64
-			version                    int
-		}
-		var candidates []row
-		for rows.Next() {
-			var r row
-			if err := rows.Scan(&r.id, &r.state, &r.aStart, &r.aEnd, &r.cStart, &r.cEnd, &r.editSource, &r.atStart, &r.atEnd, &r.version); err != nil {
-				rows.Close()
-				return err
-			}
-			if len(selectedIDs) > 0 {
-				match := false
-				for _, id := range selectedIDs {
-					if id == r.id {
-						match = true
-					}
-				}
-				if !match {
-					continue
-				}
-			}
-			candidates = append(candidates, r)
-		}
-		rows.Close()
-		var sourceMs int64
-		_ = tx.QueryRowContext(ctx,
-			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-			sessionID).Scan(&sourceMs)
-
-		affected := []map[string]any{}
-		protected := []map[string]any{}
-		skipped := []map[string]any{}
-		var undoEntries, redoEntries []any
-		for _, r := range candidates {
-			if !r.aStart.Valid || !r.aEnd.Valid {
-				skipped = append(skipped, map[string]any{"id": r.id, "reason": "no automatic proposal boundaries"})
-				continue
-			}
-			manuallyEdited := r.editSource == "manual"
-			if (r.state == "reviewed" || r.state == "exported") && !includeApproved {
-				protected = append(protected, map[string]any{"id": r.id, "reason": "approved"})
-				continue
-			}
-			if manuallyEdited && !includeEdited {
-				protected = append(protected, map[string]any{"id": r.id, "reason": "individually edited"})
-				continue
-			}
-			newStart := r.aStart.Int64 + startOffsetMs
-			newEnd := r.aEnd.Int64 - endOffsetMs
-			if newEnd <= newStart || newStart < 0 || (sourceMs > 0 && newEnd > sourceMs) {
-				skipped = append(skipped, map[string]any{"id": r.id, "reason": fmt.Sprintf("invalid resulting interval %d-%d", newStart, newEnd)})
-				continue
-			}
-			if r.atStart.Valid && newStart < r.atStart.Int64 {
-				skipped = append(skipped, map[string]any{"id": r.id, "reason": "start precedes attempt window"})
-				continue
-			}
-			if r.atEnd.Valid && newEnd > r.atEnd.Int64 {
-				skipped = append(skipped, map[string]any{"id": r.id, "reason": "end exceeds attempt window"})
-				continue
-			}
-			overlap, err := s.overlaps(ctx, tx, sessionID, r.id, newStart, newEnd)
-			if err != nil {
-				return err
-			}
-			if overlap {
-				skipped = append(skipped, map[string]any{"id": r.id, "reason": "would overlap an active sample"})
-				continue
-			}
-			rejected, err := overlapsRejectedAttempt(ctx, tx, sessionID, newStart, newEnd)
-			if err != nil {
-				return err
-			}
-			if rejected {
-				skipped = append(skipped, map[string]any{"id": r.id, "reason": "would overlap a protected rejected attempt"})
-				continue
-			}
-			// Before snapshot (actual current values).
-			var us, ue any
-			if r.cStart.Valid {
-				us = r.cStart.Int64
-			}
-			if r.cEnd.Valid {
-				ue = r.cEnd.Int64
-			}
-			var neg, note, label string
-			_ = tx.QueryRowContext(ctx, `SELECT negative_class, note, corrected_label FROM samples WHERE id=?`, r.id).Scan(&neg, &note, &label)
-			undoEntries = append(undoEntries, map[string]any{"id": r.id, "start": us, "end": ue,
-				"state": r.state, "negativeClass": neg, "note": note, "correctedLabel": label, "editSource": r.editSource})
-			affected = append(affected, map[string]any{"id": r.id, "start": newStart, "end": newEnd})
-			redoState := r.state
-			if redoState == "reviewed" || redoState == "exported" {
-				redoState = "proposed"
-			}
-			redoEntries = append(redoEntries, map[string]any{"id": r.id, "start": newStart, "end": newEnd,
-				"state": redoState, "negativeClass": neg, "note": note, "correctedLabel": label, "editSource": "bulk"})
-		}
-		if preview {
-			result = map[string]any{"preview": true, "startOffsetMs": startOffsetMs, "endOffsetMs": endOffsetMs,
-				"affected": affected, "protected": protected, "skipped": skipped}
-			return nil
-		}
-		for _, a := range affected {
-			id, _ := a["id"].(string)
-			ns, _ := a["start"].(int64)
-			ne, _ := a["end"].(int64)
-			var oldState string
-			newState := ""
-			_ = tx.QueryRowContext(ctx, `SELECT state FROM samples WHERE id=?`, id).Scan(&oldState)
-			newState = oldState
-			if oldState == "reviewed" || oldState == "exported" {
-				newState = "proposed" // approval invalidated by changed boundaries
-			}
-			nv, verr := nextAnnotationVersion(tx, id)
-			if verr != nil {
-				return verr
-			}
-			if _, err := tx.ExecContext(ctx,
-				`UPDATE samples SET start_ms=?, end_ms=?, state=?, edit_source='bulk', version=?, updated_at_ms=?,
-				 processing_state=CASE WHEN processing_state IN ('ready','queued','processing') THEN 'outdated' ELSE processing_state END WHERE id=?`,
-				ns, ne, newState, nv, NowMs(), id); err != nil {
-				return err
-			}
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, created_at_ms)
-				 VALUES(?,?,?,?,?,?,?,?,?,?)`,
-				ids.New("svs"), id, nv, ns, ne, newState, "", "bulk trim (absolute offsets from automatic proposal)", "bulk", NowMs()); err != nil {
-				return err
-			}
-		}
-		if len(affected) > 0 {
-			_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{})
-			if cerr != nil && !errors.Is(cerr, ErrNotFound) {
-				return cerr
-			}
-			undoEntries = append(undoEntries, covUndo...)
-			redoEntries = append(redoEntries, covRedo...)
-			pj, _ := json.Marshal(affected)
-			uj, _ := json.Marshal(undoEntries)
-			rj, _ := json.Marshal(redoEntries)
-			if _, err := tx.ExecContext(ctx, `INSERT INTO session_ops_cursor(session_id, position) VALUES(?,0) ON CONFLICT(session_id) DO UPDATE SET position=position+1`, sessionID); err != nil {
-				return err
-			}
-			var position int
-			_ = tx.QueryRowContext(ctx, `SELECT position FROM session_ops_cursor WHERE session_id=?`, sessionID).Scan(&position)
-			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO session_operations(id, session_id, seq, kind, payload_json, undo_json, redo_json, created_at_ms) VALUES(?,?,?,'bulk_trim',?,?,?,?)`,
-				ids.New("op"), sessionID, position, string(pj), string(uj), string(rj), NowMs()); err != nil {
-				return err
-			}
-		}
-		result = map[string]any{"startOffsetMs": startOffsetMs, "endOffsetMs": endOffsetMs,
-			"affected": affected, "protected": protected, "skipped": skipped}
-		return nil
-	})
-	return result, err
 }
 
 // Undo reverts the most recent applied operation using its stored prior values.

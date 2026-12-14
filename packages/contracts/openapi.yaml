@@ -462,7 +462,7 @@ paths:
       responses:
         "200": { $ref: "#/components/responses/SampleDetail" }
         "400": { $ref: "#/components/responses/Error" }
-        "409": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/BulkTrimConflict" }
   /api/v1/samples/{sampleId}/reset:
     post:
       tags: [samples]
@@ -503,8 +503,11 @@ paths:
       operationId: bulkTrim
       description: |
         Apply absolute trim offsets to the automatic proposal boundaries of
-        eligible samples (never cumulative). preview=true returns affected,
-        protected and skipped samples without writing.
+        eligible samples (never cumulative). preview=true returns a read-only
+         versioned scope, exact affected targets and eligibility policy. An
+         apply must echo the authenticated preview token, scope, affected
+         entries and policy; stale, changed-policy or ineligible snapshots
+         conflict atomically and never partially write.
       parameters: [{ $ref: "#/components/parameters/SessionId" }]
       requestBody:
         required: true
@@ -517,9 +520,25 @@ paths:
                 endOffsetMs: { type: integer, format: int64, default: 0 }
                 selectedIds: { type: array, items: { type: string } }
                 includeApproved: { type: boolean, default: false }
+                includeEdited: { type: boolean, default: false }
                 preview: { type: boolean, default: false }
+                scope:
+                  type: array
+                  description: Exact versioned scope returned by a prior preview; required for apply.
+                  items: { $ref: "#/components/schemas/BulkTrimScopeEntry" }
+                entries:
+                  type: array
+                  description: Exact affected entries and target bounds returned by a prior preview; required for apply.
+                  items: { $ref: "#/components/schemas/BulkTrimEntry" }
+                policy:
+                  $ref: "#/components/schemas/BulkTrimPolicy"
+                  description: Exact includeApproved/includeEdited policy returned by the preview; required for apply.
+                token:
+                  type: string
+                  description: Authenticated token returned by preview; required for apply and binds session, offsets, policy, scope and targets.
       responses:
         "200": { $ref: "#/components/responses/BulkTrimResult" }
+        "409": { $ref: "#/components/responses/Error" }
   /api/v1/sessions/{sessionId}/undo:
     post:
       tags: [sessions]
@@ -1504,17 +1523,47 @@ components:
       $ref: "#/components/schemas/SampleDetail"
     BulkTrimResult:
       type: object
+      required: [sessionId, startOffsetMs, endOffsetMs, scope, affected, protected, skipped, unchanged]
       properties:
         preview: { type: boolean }
+        sessionId: { type: string }
+        startOffsetMs: { type: integer, format: int64 }
+        endOffsetMs: { type: integer, format: int64 }
+        sourceDurationMs: { type: integer, format: int64 }
+        policy: { $ref: "#/components/schemas/BulkTrimPolicy" }
+        token: { type: string }
+        scope:
+          type: array
+          items: { $ref: "#/components/schemas/BulkTrimScopeEntry" }
         affected:
           type: array
-          items: { type: object }
+          items: { $ref: "#/components/schemas/BulkTrimAffected" }
         protected:
           type: array
-          items: { type: object }
+          items: { $ref: "#/components/schemas/BulkTrimExclusion" }
         skipped:
           type: array
-          items: { type: object }
+          items: { $ref: "#/components/schemas/BulkTrimExclusion" }
+        unchanged:
+          type: array
+          items: { $ref: "#/components/schemas/BulkTrimExclusion" }
+    BulkTrimConflict:
+      description: The preview snapshot was stale, incomplete, or its policy changed; no rows were written.
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [error]
+            properties:
+              error:
+                type: object
+                required: [code, message, detail]
+                properties:
+                  code: { type: string, const: bulk_conflict }
+                  message: { type: string }
+                  detail:
+                    type: array
+                    items: { $ref: "#/components/schemas/BulkTrimConflictItem" }
     Error:
       description: structured error
       content:
@@ -1522,6 +1571,13 @@ components:
           schema: { $ref: "#/components/schemas/ErrorResponse" }
 
   schemas:
+    BulkTrimConflictItem:
+      type: object
+      required: [code, message]
+      properties:
+        id: { type: string }
+        code: { type: string }
+        message: { type: string }
     ErrorResponse:
       type: object
       required: [error]
@@ -1533,9 +1589,10 @@ components:
             code:
               type: string
               enum:
-                [bad_request, not_found, conflict, consent_required, chunk_conflict,
-                 chunk_gap, too_large, storage_unavailable, state_invalid,
-                 version_conflict, internal]
+                 [bad_request, not_found, conflict, consent_required, chunk_conflict,
+                  chunk_gap, too_large, storage_unavailable, state_invalid,
+                  version_conflict, invalid_boundary, boundary_window,
+                  bulk_conflict, internal]
             message: { type: string }
             detail: {}
 
@@ -1849,6 +1906,66 @@ components:
     NegativeClass:
       type: string
       enum: [idle, transition, button_reach, unrelated_movement, no_signer, other, unknown]
+    EditWindowSource:
+      type: string
+      enum: [attempt, capture, proposal]
+    BulkTrimScopeEntry:
+      type: object
+      required: [id, version, labelOrdinal, state]
+      properties:
+        id: { type: string }
+        version: { type: integer, minimum: 1 }
+        labelOrdinal: { type: integer }
+        state: { $ref: "#/components/schemas/SampleState" }
+        editSource: { type: string, enum: [automatic, bulk, manual] }
+        startMs: { type: integer, format: int64 }
+        endMs: { type: integer, format: int64 }
+        autoStartMs: { type: integer, format: int64 }
+        autoEndMs: { type: integer, format: int64 }
+        editWindowStartMs: { type: integer, format: int64 }
+        editWindowEndMs: { type: integer, format: int64 }
+        editWindowSource: { $ref: "#/components/schemas/EditWindowSource" }
+    BulkTrimEntry:
+      type: object
+      required: [id, version, startMs, endMs]
+      properties:
+        id: { type: string }
+        version: { type: integer, minimum: 1 }
+        startMs: { type: integer, format: int64 }
+        endMs: { type: integer, format: int64 }
+    BulkTrimPolicy:
+      type: object
+      required: [includeApproved, includeEdited]
+      properties:
+        includeApproved: { type: boolean }
+        includeEdited: { type: boolean }
+    BulkTrimAffected:
+      type: object
+      required: [id, version, state, startMs, endMs, autoStartMs, autoEndMs]
+      properties:
+        id: { type: string }
+        version: { type: integer, minimum: 1 }
+        state: { $ref: "#/components/schemas/SampleState" }
+        targetState: { $ref: "#/components/schemas/SampleState" }
+        editSource: { type: string, enum: [automatic, bulk, manual] }
+        startMs: { type: integer, format: int64 }
+        endMs: { type: integer, format: int64 }
+        currentStartMs: { type: integer, format: int64 }
+        currentEndMs: { type: integer, format: int64 }
+        autoStartMs: { type: integer, format: int64 }
+        autoEndMs: { type: integer, format: int64 }
+        editWindowStartMs: { type: integer, format: int64 }
+        editWindowEndMs: { type: integer, format: int64 }
+        editWindowSource: { $ref: "#/components/schemas/EditWindowSource" }
+    BulkTrimExclusion:
+      type: object
+      required: [id, version, state, code, reason]
+      properties:
+        id: { type: string }
+        version: { type: integer, minimum: 1 }
+        state: { $ref: "#/components/schemas/SampleState" }
+        code: { type: string }
+        reason: { type: string }
     Sample:
       type: object
       required: [id, sessionId, labelOrdinal, repetitionIndex, state, version]
@@ -1862,6 +1979,9 @@ components:
         state: { $ref: "#/components/schemas/SampleState" }
         startMs: { type: integer, format: int64 }
         endMs: { type: integer, format: int64 }
+        editWindowStartMs: { type: integer, format: int64 }
+        editWindowEndMs: { type: integer, format: int64 }
+        editWindowSource: { $ref: "#/components/schemas/EditWindowSource" }
         startSource: { type: string, enum: [proposal, manual, event_anchor] }
         endSource: { type: string, enum: [proposal, manual, event_anchor] }
         confidence: { type: number, minimum: 0, maximum: 1 }

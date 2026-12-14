@@ -82,6 +82,35 @@ processing worker by default; no fixed trimming.
   and are not re-checked at publish; document this as a known limitation rather
   than an invariant. No source or annotation migration is needed.
 
+## Essential review workflow enhancements
+
+- Preserve the one-player, one-interval Review Editor as the foundation. Add
+  status actions using the existing sample states, concise playback controls,
+  a read/navigate-only source overview, and a collapsed entry point for the
+  existing bulk-trim operation. Do not restore annotation tracks or generate
+  clips during editing.
+- A positive's editable window resolves conservatively from valid persisted
+  attempt bounds intersected with verified capture bounds, then verified
+  capture bounds, then a verified automatic proposal for legacy rows. Never
+  union or broaden; no trustworthy window means no boundary edit or approval.
+  Manual negatives remain source-, overlap- and rejected-attempt constrained,
+  not label-window constrained. Reset must not silently clamp the proposal.
+- Keep active label intervals half-open, non-overlapping and bounded; reconcile
+  only eligible automatic UNKNOWN coverage within the same transaction and
+  preserve manually edited, approved and rejected history.
+- Keep playback coordination on the single native video element. A timeline
+  overview is display/navigation only; the existing range slider remains the
+  sole boundary gesture. Bulk trim remains absolute to automatic proposal
+  bounds, hidden until opened, preview-scoped and version-checked before one
+  atomic apply. The preview binds exact scope versions, targets and eligibility
+  policy with an authenticated server token; stale or newly invalid candidates
+  abort without partial writes. No unbound apply mode.
+- The status menu exposes only existing `reviewed`, `proposed` and `skipped`
+  actions. It does not mutate unsaved bounds; invalid/skipped rows remain
+  terminal. State-only approval uses the same trusted-window and overlap guard
+  as boundary edits. Ordinary exports exclude reviewed intervals that fail
+  boundary integrity checks.
+
 ## Historical review playback time and scope
 
 - Native seeking, timeline position and annotation endpoints use absolute

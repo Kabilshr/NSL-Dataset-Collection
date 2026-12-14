@@ -24,6 +24,10 @@ const (
 type NegativeCoverageOptions struct {
 	Class         string `json:"class,omitempty"`
 	MinDurationMs int64  `json:"minDurationMs,omitempty"`
+
+	// releases are intervals freed by trimming a positive annotation. They are
+	// internal hints for forward-only UNKNOWN merging; never serialized.
+	releases []interval
 }
 
 // NegativeCoverageResult reports what the idempotent reconciliation changed.
@@ -195,6 +199,18 @@ func (s *Store) reconcileCoverageTx(ctx context.Context, tx *sql.Tx, sessionID s
 	}
 	rows.Close()
 
+	assigned := map[string]bool{}
+	var undoEntries, redoEntries []any
+	reconcilable := func() []*coverageRow {
+		out := []*coverageRow{}
+		for i := range all {
+			if all[i].reconcilable() && !assigned[all[i].id] {
+				out = append(out, &all[i])
+			}
+		}
+		return out
+	}
+
 	// Existing automatic coverage samples are claims only when they are
 	// protected (approved/manual). Reconcilable rows are re-derived below.
 	claims := make([]interval, 0, len(all))
@@ -244,6 +260,88 @@ func (s *Store) reconcileCoverageTx(ctx context.Context, tx *sql.Tx, sessionID s
 		return res, nil, nil, err
 	}
 	rejectedRows.Close()
+	// Snapshot of protected claims before release merging. An automatic
+	// UNKNOWN must never be expanded across an active claim, even if legacy or
+	// corrupt rows overlap the release range.
+	protectedClaims := append([]interval{}, claims...)
+
+	// Forward-only merge for footage released by trimming. A release is
+	// absorbed only by the immediately subsequent eligible automatic UNKNOWN
+	// that starts exactly at the release end. Preceding or overlapping rows are
+	// never expanded. Otherwise the release becomes its own proposed UNKNOWN.
+	var releaseClaims []interval
+	for _, rel := range opts.releases {
+		if rel.s < 0 {
+			rel.s = 0
+		}
+		if rel.e > sourceMs {
+			rel.e = sourceMs
+		}
+		if rel.e <= rel.s {
+			continue
+		}
+		if overlapsIntervals(rel.s, rel.e, protectedClaims) {
+			// The released range is not actually free; let the gap reconciler
+			// cover only the truly uncovered portions.
+			continue
+		}
+		var best *coverageRow
+		for _, r := range reconcilable() {
+			if !r.start.Valid || !r.end.Valid {
+				continue
+			}
+			if r.start.Int64 != rel.e || r.end.Int64 < rel.e {
+				continue
+			}
+			if overlapsIntervals(r.start.Int64, r.end.Int64, protectedClaims) {
+				continue
+			}
+			if best == nil || r.id < best.id {
+				best = r
+			}
+		}
+		if best != nil {
+			newStart, newEnd := rel.s, best.end.Int64
+			if newEnd < rel.e {
+				newEnd = rel.e
+			}
+			if !overlapsIntervals(newStart, newEnd, protectedClaims) {
+				assigned[best.id] = true
+				releaseClaims = append(releaseClaims, interval{newStart, newEnd})
+				res.CoveredMs += rel.e - rel.s
+				if best.start.Int64 == newStart && best.end.Int64 == newEnd {
+					continue
+				}
+				undoEntries = append(undoEntries, map[string]any{"id": best.id, "start": best.start.Int64, "end": best.end.Int64,
+					"state": best.state, "negativeClass": best.negClass, "note": best.note, "correctedLabel": "", "editSource": best.editSource})
+				if err := adjustCoverageSampleTx(ctx, tx, best, interval{newStart, newEnd}); err != nil {
+					return res, nil, nil, err
+				}
+				redoEntries = append(redoEntries, map[string]any{"id": best.id, "start": newStart, "end": newEnd,
+					"state": best.state, "negativeClass": best.negClass, "note": best.note, "correctedLabel": "", "editSource": best.editSource})
+				best.start = sql.NullInt64{Int64: newStart, Valid: true}
+				best.end = sql.NullInt64{Int64: newEnd, Valid: true}
+				res.adjustedIDs = append(res.adjustedIDs, best.id)
+				res.Adjusted++
+				continue
+			}
+		}
+		id, err := createCoverageSampleTx(ctx, tx, sessionID, rel, opts.Class)
+		if err != nil {
+			return res, nil, nil, err
+		}
+		res.createdIDs = append(res.createdIDs, id)
+		assigned[id] = true
+		undoEntries = append(undoEntries, map[string]any{"id": id, "start": rel.s, "end": rel.e, "state": "invalid",
+			"negativeClass": opts.Class, "note": negativeCoverageNote, "correctedLabel": "", "editSource": "automatic"})
+		redoEntries = append(redoEntries, map[string]any{"id": id, "start": rel.s, "end": rel.e, "state": "proposed",
+			"negativeClass": opts.Class, "note": negativeCoverageNote, "correctedLabel": "", "editSource": "automatic"})
+		releaseClaims = append(releaseClaims, rel)
+		res.Created++
+		res.CoveredMs += rel.e - rel.s
+	}
+
+	claims = append(claims, releaseClaims...)
 	sort.Slice(claims, func(i, j int) bool {
 		if claims[i].s == claims[j].s {
 			return claims[i].e < claims[j].e
@@ -272,18 +370,6 @@ func (s *Store) reconcileCoverageTx(ctx context.Context, tx *sql.Tx, sessionID s
 	}
 	gaps = kept
 	res.Gaps = len(gaps)
-
-	var undoEntries, redoEntries []any
-	assigned := map[string]bool{}
-	reconcilable := func() []*coverageRow {
-		out := []*coverageRow{}
-		for i := range all {
-			if all[i].reconcilable() {
-				out = append(out, &all[i])
-			}
-		}
-		return out
-	}
 
 	for _, g := range gaps {
 		var best *coverageRow

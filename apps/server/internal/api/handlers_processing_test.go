@@ -21,9 +21,9 @@ func insertSample(t *testing.T, h *harness, sessionID string, ordinal, rep int, 
 	now := store.NowMs()
 	_, err := h.st.DB().ExecContext(context.Background(),
 		`INSERT INTO samples(id, session_id, label_ordinal, repetition_index, state, start_ms, end_ms,
-		   start_source, end_source, negative_class, version, created_at_ms, updated_at_ms)
-		 VALUES(?,?,?,?,?,?,?,'manual','manual',?,1,?,?)`,
-		id, sessionID, ordinal, rep, state, startMs, endMs, negClass, now, now)
+		   start_source, end_source, negative_class, attempt_start_ms, attempt_end_ms, version, created_at_ms, updated_at_ms)
+		 VALUES(?,?,?,?,?,?,?,'manual','manual',?,?,?,1,?,?)`,
+		id, sessionID, ordinal, rep, state, startMs, endMs, negClass, startMs, endMs, now, now)
 	if err != nil {
 		t.Fatalf("insert synthetic sample: %v", err)
 	}

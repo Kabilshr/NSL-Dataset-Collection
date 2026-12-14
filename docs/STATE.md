@@ -1,5 +1,110 @@
 # Project state
 
+## Essential review workflow enhancements (2026-12-14)
+
+- Started from `0590738` with the simplified native-source-player editor and
+  existing video-only approval/export flow intact. Read the original
+  requirements, current review contract, schema, recent simplification commit
+  `f9ee585`, and later clip-boundary changes. The checkout also has an
+  unrelated, unstaged `opencode.jsonc` change; it is not part of this work.
+- Current review remains one source player, one interval form, and
+  **Approve & Next**. The store already has versioned status updates,
+  transaction-scoped overlap validation, proposal-relative bulk trim, and
+  automatic UNKNOWN reconciliation. The implementation adds product/API/UI
+  changes but no media rewrite or destructive schema migration.
+- Read-only exploration verified attempt-window provenance, mutation
+  semantics and existing playback helpers before agreeing the UI/API contract.
+- Explorer's read-only findings confirm that proposal/attempt windows are
+  persisted by `ApplyProposal`; existing enforcement is conditional on an
+  attempt window being present. Automatic UNKNOWN reconciliation and undo/redo
+  already run in the edit/bulk transactions. Frontend's contract review found
+  that bulk preview currently carries no versions, terminal samples cannot be
+  reactivated, and the shipped timeline still exposes editing controls; those
+  concerns included missing bulk versions and editing affordances in the legacy
+  timeline. Frontend reported 10 focused tests and web typecheck passing at
+  baseline (not independently rerun by the coordinator); backend reported store
+  and API tests, vet, and store race tests passing.
+- Frontend/backend contracts are locked. Positive edits resolve a conservative
+  trusted window from attempt/capture/proposal provenance; manual negatives
+  retain source/overlap/rejected-attempt checks. Existing states only;
+  `invalid`/`skipped` remain terminal. Bulk preview/apply binds exact scope
+  versions and target bounds; stale applies abort atomically. Export eligibility
+  rechecks boundary integrity. The editor retains one native source player and
+  range slider, adds a separate passive segmented overview, and does not mount
+  the legacy interactive `Timeline`.
+- Implementation was split with disjoint ownership: frontend owned
+  `apps/web` components/tests; backend owned `apps/server` and Go tests; the
+  coordinator owned OpenAPI/types/client, browser/recovery QA and integration.
+  The coordinator updated the editor/operator contracts and made the browser
+  list helper target only sample-navigation buttons, keeping row action-menu
+  triggers out of existing row selection/count assertions. Backend's exact
+  bulk API shape has now been incorporated into OpenAPI, wire types and the web
+  client, including typed edit-window provenance and error codes. The recovery
+  bulk-trim case now previews and echoes the exact versioned scope/targets.
+  `bun run contracts:check`, `bun run typecheck`, and `git diff --check` passed
+  after these coordinator changes.
+- In the initial integration pass, `bun run test` passed with 344 web tests,
+  `bun run qa:recovery` passed 13/13, and `bun run build` passed (with the
+  existing mixed dynamic/static `recording/browser.ts` warning). Final
+  coordinator results after review are recorded below.
+- New Chromium review cases passed in direct and served runs: persisted row
+  status transitions without navigation; overview selection and UNKNOWN
+  inspection with one player; preview-bound bulk trim and approved inclusion
+  confirmation; and bounded selection looping. Screenshot evidence:
+  `dev-artifacts/qa/screenshots/review-1440x900.png` and
+  `review-editor-480x844.png` (synthetic data only). A focused responsive test
+  also passed at 900×900 and 480×844 with no horizontal overflow and controls
+  within the viewport.
+- Final coordinator `bun run test` passed: contracts, TypeScript, Go tests,
+  `go vet`, and 349 web tests (0 failures). `bun run qa:recovery` passed 13/13.
+  `bun run build` passed; Vite emitted the existing mixed dynamic/static
+  `recording/browser.ts` warning. The build-ID mismatch seen in the first
+  direct browser run was cleared by rebuilding after UI changes.
+- After that rebuild, `bun run qa:browser` completed 20/23. Three failures:
+  four-viewport screenshot timed out while taking a screenshot, camera-check
+  collection-start timed out, and Review-navigation click stability timed out.
+  `bun run qa:browser:served` completed 20/23; three camera readiness/collection
+  start failures. All editor-specific playback, status, overview, bulk-trim,
+  export and viewport cases passed in both. No assertions were weakened.
+  Targeted Firefox acceptance could not launch because the configured
+  Playwright Firefox executable is missing; no browser was installed.
+- A read-only reviewer inspected screenshots/code (without executing
+  commands/browser) and confirmed the captured 1440×900 and 1024×768 views show
+  no clipping or privacy issue. The screenshot evidence is synthetic only.
+- The contract/UI implementer reran focused helper/browser tests; coordinator
+  final tests above independently cover the integrated tree. Next: finish the
+  staged-diff/privacy review and commit without pushing.
+- The originally reported physical/researcher playback freeze has not been
+  reproduced or verified as fixed. Synthetic Chromium loop/seek checks are not
+  a substitute for that field acceptance.
+- Read-only reviewer verified layout geometry in the 1440×900 and 1024×768
+  synthetic screenshots and found no clipping/privacy issue. It identified a
+  concrete bulk-integrity gap: the backend initially compared submitted policy
+  to top-level flags but did not authenticate the preview response; a client
+  could alter both. Backend added a process-random HMAC-SHA256 preview token
+  binding session, offsets, eligibility policy, exact versioned scope and target
+  bounds. Apply verifies it before writes; restart invalidates outstanding
+  previews. API/store regressions forge both flags and add a formerly protected
+  approved row, asserting 409 and zero writes. No schema migration.
+  The reviewer also raised a beginning-trim UNKNOWN-overlap hypothesis; backend
+  confirmed reachability from corrupt legacy state and added a post-reconcile
+  active-overlap gate and tests for invalidating corrupt automatic UNKNOWN while
+  preserving protected UNKNOWN.
+- Reviewer noted the simplified editor exposes UNKNOWN for inspection, not
+  annotation review. This is consistent with the current task's "no negative
+  editor" boundary; the queue's broader negative-review progress remains a
+  separate workflow limitation. Other legacy review findings (`includeStates`
+  manifest mismatch and unvalidated corrected-label PATCH) are outside this
+  milestone and were not changed.
+- UI follow-up after review: label segments show shape-distinct approval state
+  while active/inactive; the form no longer repeats the selection duration
+  shown in the playback toolbar; the review draft range uses the neutral accent.
+  Raw attempt fields alone no longer authorize editing—the UI consumes only
+  backend-derived verified edit-window fields. Chunk markers use absolute
+  `mediaMs` timestamps. The contract and client bind apply to the
+  HMAC-authenticated `token`; final integrated unit/recovery/browser gates are
+  recorded above.
+
 ## Minimum review and clip export (2026-12-14)
 
 - Started from `c5b59de`. The researcher narrowed review to source playback,

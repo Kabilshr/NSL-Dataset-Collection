@@ -19,10 +19,14 @@ approves a sample.
    Automatic boundaries populate the start and end when available.
 2. Adjust either handle or enter precise **Start (ms)** and **End (ms)**.
    These values are absolute source timestamps. End must be greater than start
-   and within the recording. The selected duration is end minus start.
-3. Use the browser video controls to inspect the source or **Play Selection**
-   to seek to the start and play the chosen interval once. Check the hands,
-   face and shoulders; the end of hand motion does not always end the sign.
+   and remain inside the sample's verified edit window and recording. The
+   selected duration is end minus start. If the provenance window is missing or
+   invalid, boundary expansion and approval are unavailable.
+3. Use the source controls to inspect the recording or **Play Selection** to
+   seek to the start and play the chosen interval. **Loop** repeats only that
+   interval. Check the hands, face and shoulders; the end of hand motion does
+   not always end the sign. The segmented overview is for navigation and
+   inspection only; the range control is the only boundary gesture.
 4. Click **Approve & Next**. The editor saves changed boundaries, approves
    the resulting version, and opens the next unapproved repetition. Approved
    signs remain selectable for correction. A failed save or approval leaves
@@ -30,11 +34,17 @@ approves a sample.
 
 Writes are optimistic: the client sends `expectedVersion`. A stale review receives
 `409 version_conflict` and must reload; nothing is silently overwritten.
-A saved change invalidates the previous approval and clip version. Attempts and
-protected boundaries still constrain edits; neighboring annotations never move.
-Historical tracks, negative editing, snapping, loops, zoom and contextual
-editing controls are outside the primary workflow. Existing records and
-their version history remain intact.
+A saved change invalidates the previous approval and clip version. Active
+positive intervals cannot overlap; neighbors never move. The row action menu
+can mark a saved valid interval reviewed, return it to proposed, or exclude it.
+It never silently saves or discards a local draft. `invalid` and `skipped`
+records remain terminal in this editor.
+
+Bulk trim is collapsed by default. Preview is explicit and binds the candidate
+versions and target bounds; stale applies are rejected atomically and require a
+new preview. Offsets are absolute from original automatic proposal boundaries,
+not cumulative. Including approved samples requires confirmation. Bulk trim
+never approves or processes media.
 
 ## Progress
 
@@ -81,7 +91,10 @@ recording a user-facing operation.
 
 Individual edits, shifts, resets, manual negative creation, bulk trim and undo/redo
 reconcile coverage inside the same transaction and fold the coverage changes into that
-operation's undo/redo entries. Automatic coverage never appears as a separate
+operation's undo/redo entries. Trimming released footage may merge forward into
+only an immediately touching eligible automatic UNKNOWN; it does not merge into
+preceding UNKNOWN or across intervening labels/protected intervals. Automatic
+coverage never appears as a separate
 user-facing operation for those actions. Boundary repair runs as one transaction,
 preserves human/approved/manual/bulk annotations and skipped/invalid records, treats
 `repeat`/`skip` events as predecessors, records a revision for every exclusion, records
@@ -111,7 +124,9 @@ Explorer screens still support manifests, validation, and landmark exports.
 
 This workflow requests `reviewed` samples for the current recording and excludes
 negatives. Export candidates require active training and retention consent and a
-boundary by default. Excluded samples are written into the manifest with a reason
+trusted, valid boundary by default. Reviewed rows failing current boundary,
+window, overlap or rejected-attempt integrity checks are excluded. Excluded
+samples are written into the manifest with a reason
 (`no active training consent`, `no active retention consent`, `missing boundary`).
 These consent checks are caller-overridable on the general export API, and consent
 is not re-checked at publish; do not treat them as an invariant. Revoking consent

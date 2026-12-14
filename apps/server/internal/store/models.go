@@ -226,13 +226,25 @@ type Sample struct {
 	AutoEndMs        *int64   `json:"autoEndMs,omitempty"`
 	AttemptStartMs   *int64   `json:"attemptStartMs,omitempty"`
 	AttemptEndMs     *int64   `json:"attemptEndMs,omitempty"`
-	ProcessingState  string   `json:"processingState,omitempty"`
-	EffectiveSignID  string   `json:"effectiveSignId,omitempty"`
-	EffectiveLabelNe string   `json:"effectiveLabelNe,omitempty"`
-	EffectiveLabelEn string   `json:"effectiveLabelEn,omitempty"`
-	Version          int      `json:"version"`
-	CreatedAtMs      int64    `json:"createdAtMs"`
-	UpdatedAtMs      int64    `json:"updatedAtMs"`
+
+	// Derived, read-only constraints for the review editor. Empty means no
+	// trustworthy window exists and positive boundary changes/approval must be
+	// refused.
+	EditWindowStartMs *int64 `json:"editWindowStartMs,omitempty"`
+	EditWindowEndMs   *int64 `json:"editWindowEndMs,omitempty"`
+	EditWindowSource  string `json:"editWindowSource,omitempty"`
+
+	// AnchorEventID is internal provenance used for window derivation; it is
+	// not part of the public sample payload (GetSample exposes it via Provenance).
+	AnchorEventID string `json:"-"`
+
+	ProcessingState  string `json:"processingState,omitempty"`
+	EffectiveSignID  string `json:"effectiveSignId,omitempty"`
+	EffectiveLabelNe string `json:"effectiveLabelNe,omitempty"`
+	EffectiveLabelEn string `json:"effectiveLabelEn,omitempty"`
+	Version          int    `json:"version"`
+	CreatedAtMs      int64  `json:"createdAtMs"`
+	UpdatedAtMs      int64  `json:"updatedAtMs"`
 }
 
 type SampleVersion struct {

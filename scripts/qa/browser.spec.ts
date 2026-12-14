@@ -26,7 +26,9 @@ test.afterEach(async ({ context }) => {
 
 const viewports = [[1280, 800], [1440, 900], [1512, 982], [1024, 768]] as const;
 const button = (page: Page, name: string | RegExp) => page.getByRole("button", { name, exact: typeof name === "string" });
-const list = (page: Page) => page.getByRole("list", { name: "Samples" }).getByRole("button");
+// Select only sample-navigation buttons; each row also has an adjacent action
+// menu trigger and must not change the meaning of list indexing/counts.
+const list = (page: Page) => page.getByRole("list", { name: "Samples" }).locator(".review-sample-select");
 
 async function visit(page: Page, route: string) {
   await page.goto(`${server.address}/#/${route}`);
@@ -106,7 +108,7 @@ test("MVP review: MediaRecorder source, approve two intervals and independently 
   await page.reload();
   await expect(start).toHaveValue(String(samples[2].startMs));
   await expect(page.getByLabel("Review progress")).toHaveText("2 of 4 approved");
-  await expect(page.getByRole("list", { name: "Samples", exact: true }).getByRole("button", { name: /, Approved$/ })).toHaveCount(2);
+  await expect(page.getByRole("list", { name: "Samples", exact: true }).locator(".review-sample-select", { hasText: /Approved$/ })).toHaveCount(2);
 
   const reviewed = await Promise.all(samples.slice(0, 2).map((sample: any) => server.api(`/samples/${sample.id}`)));
   expect(reviewed.map(({ state, startMs, endMs }) => ({ state, startMs, endMs }))).toEqual([
@@ -516,10 +518,11 @@ test("MVP review: failed reapproval keeps the saved correction selected and retr
   const approve = button(page, "Approve & Next");
   await start.fill("700");
   await end.fill(String(second.startMs + 100));
-  await approve.click();
-  await expect(page.getByRole("alert").filter({ hasText: /attempt|overlap/i })).toBeVisible();
+  await expect(approve).toBeDisabled();
+  await expect(page.getByRole("status").filter({ hasText: "inside the verified window" })).toBeVisible();
   expect(await server.api(route)).toMatchObject({ version: approved.version, state: "reviewed", endMs: first.endMs });
   await end.fill("3500");
+  await expect(approve).toBeEnabled();
 
   await page.route(`**/api/v1${route}`, async (request) => {
     if (request.request().method() === "PATCH" && request.request().postDataJSON().state === "reviewed") {
@@ -581,6 +584,193 @@ test("MVP review: a version conflict offers reload without replaying the review 
   await expect(end).toHaveValue("3550");
   expect(reviewWrites).toBe(1);
   expect(await server.api(samplePath)).toMatchObject({ state: "proposed", version: saved.version });
+});
+
+test("review row actions change persisted status without changing the active sample", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const target = samples[1];
+  await visit(page, `review/${id}`);
+  await expect(list(page).first()).toHaveAttribute("aria-current", "true");
+  const activeBefore = await list(page).evaluateAll((buttons) =>
+    buttons.findIndex((button) => button.getAttribute("aria-current") === "true"));
+
+  await page.locator(".review-sample-actions").nth(1).click();
+  await expect(page.getByRole("dialog", { name: /Annotation actions/ })).toBeVisible();
+  await expect(list(page).nth(1)).not.toHaveAttribute("aria-current", "true");
+  await page.getByRole("menuitem", { name: "Mark reviewed" }).click();
+  await expect(page.getByRole("dialog", { name: /Annotation actions/ })).toHaveCount(0);
+  await expect.poll(async () => (await server.api(`/samples/${target.id}`)).state).toBe("reviewed");
+  expect(await list(page).evaluateAll((buttons) =>
+    buttons.findIndex((button) => button.getAttribute("aria-current") === "true"))).toBe(activeBefore);
+
+  await page.locator(".review-sample-actions").nth(1).click();
+  await page.getByRole("menuitem", { name: "Remove approval" }).click();
+  await expect.poll(async () => (await server.api(`/samples/${target.id}`)).state).toBe("proposed");
+
+  const excluded = samples[2];
+  await page.locator(".review-sample-actions").nth(2).click();
+  await page.getByRole("menuitem", { name: /^Exclude/ }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Exclude this sample?" });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Exclude", exact: true }).click();
+  await expect.poll(async () => (await server.api(`/samples/${excluded.id}`)).state).toBe("skipped");
+  await page.locator(".review-sample-actions").nth(2).click();
+  await expect(page.getByRole("menuitem", { name: /terminal/ })).toBeVisible();
+  await expect(page.getByRole("menuitem", { name: "Mark reviewed" })).toHaveCount(0);
+});
+
+test("review overview selects a labeled interval without adding a player or edit gesture", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const versions = new Map(samples.map((sample: any) => [sample.id, sample.version]));
+  await visit(page, `review/${id}`);
+  await expect(page.getByRole("region", { name: "Source overview" })).toBeVisible();
+  await expect(page.locator("video")).toHaveCount(1);
+  const target = samples[1];
+  const segment = page.locator(".review-overview-segment[data-kind='label']").nth(1);
+  await expect(segment).toHaveAttribute("aria-label", new RegExp(`Rep ${target.repetitionIndex}`));
+  await segment.click();
+  await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(target.startMs));
+  await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue(String(target.endMs));
+  await expect(page.locator("video")).toHaveCount(1);
+  const unknown = page.locator(".review-overview-segment[data-kind='unknown']").first();
+  await expect(unknown).toBeVisible();
+  const activeBefore = await list(page).evaluateAll((buttons) =>
+    buttons.findIndex((button) => button.getAttribute("aria-current") === "true"));
+  await unknown.click();
+  expect(await list(page).evaluateAll((buttons) =>
+    buttons.findIndex((button) => button.getAttribute("aria-current") === "true"))).toBe(activeBefore);
+  await expect(page.locator("video")).toHaveCount(1);
+  const after = (await server.api(`/samples?sessionId=${id}`)).samples;
+  expect(after.map((sample: any) => [sample.id, sample.version])).toEqual(
+    samples.map((sample: any) => [sample.id, versions.get(sample.id)]),
+  );
+  for (const [width, height] of [[900, 900], [480, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    const layout = await page.evaluate(() => {
+      const root = document.scrollingElement!;
+      const bounds = (selector: string) => {
+        const element = document.querySelector(selector);
+        if (!element) return null;
+        const rect = element.getBoundingClientRect();
+        return { left: rect.left, right: rect.right, bottom: rect.bottom };
+      };
+      return {
+        width: window.innerWidth,
+        height: window.innerHeight,
+        scrollWidth: root.scrollWidth,
+        toolbar: bounds(".review-source-controls"),
+        actions: bounds(".editor-actions"),
+      };
+    });
+    expect(layout.scrollWidth).toBeLessThanOrEqual(layout.width);
+    for (const bounds of [layout.toolbar, layout.actions]) {
+      expect(bounds).not.toBeNull();
+      expect(bounds!.left).toBeGreaterThanOrEqual(0);
+      expect(bounds!.right).toBeLessThanOrEqual(width);
+      expect(bounds!.bottom).toBeLessThanOrEqual(height);
+    }
+    if (width === 480) {
+      await page.screenshot({ path: join(artifacts, "screenshots", "review-editor-480x844.png") });
+    }
+  }
+});
+
+test("bulk trim is collapsed, previews exact targets, and confirms approved inclusion", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const approved = await server.api(`/samples/${samples[0].id}`, json("PATCH", {
+    expectedVersion: samples[0].version,
+    state: "reviewed",
+  }));
+  await visit(page, `review/${id}`);
+  await expect(page.getByRole("region", { name: "Bulk trim" })).toHaveCount(0);
+  await button(page, "Bulk trim…").click();
+  const panel = page.getByRole("region", { name: "Bulk trim" });
+  await expect(panel).toBeVisible();
+  await page.getByLabel("Bulk scope").selectOption("eligible");
+  await page.getByLabel("Beginning removal (ms)").fill("120");
+  await page.getByLabel("Ending removal (ms)").fill("150");
+  await panel.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(panel.getByText(/affected [1-9]/)).toBeVisible();
+  await expect(panel.getByText(new RegExp(approved.id.slice(0, 8)))).toBeVisible();
+  await panel.getByRole("button", { name: /Apply to/ }).click();
+  const confirm = page.getByRole("alertdialog", { name: "Include approved samples?" });
+  await expect(confirm).toBeVisible();
+  await confirm.getByRole("button", { name: "Trim and reopen" }).click();
+  await expect.poll(async () => (await server.api(`/samples/${approved.id}`)).state).toBe("proposed");
+  expect(await server.api(`/samples/${approved.id}`)).toMatchObject({
+    startMs: approved.autoStartMs + 120,
+    endMs: approved.autoEndMs - 150,
+  });
+});
+
+test("bulk trim rejects a stale preview without editing the remaining rows", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const positives = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0);
+  await visit(page, `review/${id}`);
+  await button(page, "Bulk trim…").click();
+  const panel = page.getByRole("region", { name: "Bulk trim" });
+  await page.getByLabel("Beginning removal (ms)").fill("100");
+  await page.getByLabel("Ending removal (ms)").fill("100");
+  await panel.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(panel.getByText(/affected [1-9]/)).toBeVisible();
+  await server.api(`/samples/${positives[0].id}`, json("PATCH", {
+    expectedVersion: positives[0].version,
+    state: "reviewed",
+  }));
+  await panel.getByRole("button", { name: /Apply to/ }).click();
+  await expect(page.getByRole("alert").filter({ hasText: /stale.*preview again/i })).toBeVisible();
+  await expect(page.getByLabel("Beginning removal (ms)")).toHaveValue("100");
+  await expect(page.getByLabel("Ending removal (ms)")).toHaveValue("100");
+  expect(await server.api(`/samples/${positives[1].id}`)).toMatchObject({
+    version: positives[1].version,
+    startMs: positives[1].startMs,
+    endMs: positives[1].endMs,
+  });
+  expect((await server.api(`/samples/${positives[0].id}`)).state).toBe("reviewed");
+});
+
+test("selection loop repeats the chosen interval on the single source player", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const positives = (await server.api(`/samples?sessionId=${id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0);
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await start.fill("500");
+  await end.fill("1100");
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  await video.evaluate((element: HTMLVideoElement) => {
+    const state = window as Window & { __selectionLoopWraps?: number; __selectionLoopLast?: number };
+    state.__selectionLoopWraps = 0;
+    state.__selectionLoopLast = element.currentTime;
+    element.addEventListener("timeupdate", () => {
+      const current = element.currentTime;
+      if (state.__selectionLoopLast != null && current + 0.08 < state.__selectionLoopLast) {
+        state.__selectionLoopWraps = (state.__selectionLoopWraps ?? 0) + 1;
+      }
+      state.__selectionLoopLast = current;
+    });
+  });
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await button(page, "Play Selection").click();
+  await expect.poll(() => video.evaluate(() => (window as Window & { __selectionLoopWraps?: number }).__selectionLoopWraps ?? 0), {
+    timeout: 8000,
+  }).toBeGreaterThanOrEqual(1);
+  await expect(video).toHaveCount(1);
+  await button(page, "Pause").click();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+  await expect(button(page, "Play")).toBeVisible();
+  await button(page, "Next sample").click();
+  await expect(start).toHaveValue(String(positives[1].startMs));
+  expect(await Promise.all(positives.slice(0, 2).map(async (sample: any) =>
+    (await server.api(`/samples/${sample.id}`)).state))).toEqual(["proposed", "proposed"]);
 });
 
 test("MVP review: the range seeks on release without saving and its controls remain reachable", async ({ page }) => {

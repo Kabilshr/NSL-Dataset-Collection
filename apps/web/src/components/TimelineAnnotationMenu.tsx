@@ -5,6 +5,8 @@ export interface AnnotationMenuAction {
   label: string;
   shortcut?: string;
   unavailable?: string;
+  /** Visible explanation, including for disabled actions. */
+  hint?: string;
   run(): void;
 }
 
@@ -40,25 +42,31 @@ export function TimelineAnnotationMenu({ x, y, label, actions, onDismiss }: {
       onKeyDown={(event) => {
         // A menu key must not also invoke the workspace keyboard shortcut.
         event.stopPropagation();
-        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+        if (!["ArrowDown", "ArrowUp", "ArrowRight", "ArrowLeft", "Home", "End"].includes(event.key)) return;
         event.preventDefault();
         const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[role=menuitem]"));
         const current = items.indexOf(document.activeElement as HTMLButtonElement);
+        const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
         const next = event.key === "Home" || current === -1 ? 0
           : event.key === "End" ? items.length - 1
-          : (current + (event.key === "ArrowDown" ? 1 : items.length - 1)) % items.length;
+          : (current + (forward ? 1 : items.length - 1)) % items.length;
         items[next]?.focus();
       }}>
       <div role="menu" className="timeline-annotation-menu-items" aria-label="Annotation actions">
         {actions.map((action) => (
           <Button key={action.label} role="menuitem" variant="ghost" size="sm"
-            aria-disabled={!!action.unavailable} title={action.unavailable}
+            aria-disabled={!!action.unavailable}
+            data-unavailable={action.unavailable ? "true" : undefined}
+            title={action.unavailable ?? action.hint}
             onClick={() => {
               if (action.unavailable) return;
               onDismiss();
               action.run();
             }}>
-            <span>{action.label}</span>
+            <span className="timeline-annotation-label">
+              <span>{action.label}</span>
+              {action.hint ? <span className="timeline-annotation-hint">{action.unavailable ?? action.hint}</span> : null}
+            </span>
             {action.shortcut ? <kbd>{action.shortcut}</kbd> : null}
           </Button>
         ))}

@@ -317,6 +317,15 @@ func TestNegativeCoverageProtectsLegacyExportedAnnotation(t *testing.T) {
 	}
 }
 
+func coverageAbsent(t *testing.T, st *store.Store, sessionID string, start, end int64) {
+	t.Helper()
+	for _, n := range activeNegatives(t, st, sessionID) {
+		if n.EditSource == "automatic" && n.StartMs != nil && n.EndMs != nil && *n.StartMs == start && *n.EndMs == end {
+			t.Fatalf("coverage [%d,%d) unexpectedly present", start, end)
+		}
+	}
+}
+
 func coverageAt(t *testing.T, st *store.Store, sessionID string, start, end int64) store.Sample {
 	t.Helper()
 	for _, n := range activeNegatives(t, st, sessionID) {
@@ -347,6 +356,19 @@ func opKinds(t *testing.T, st *store.Store, sessionID string) map[string]int {
 	return out
 }
 
+// appendLeadingBoundary widens the synthetic capture window so an edit may
+// legitimately reach back to source time zero.
+func appendLeadingBoundary(t *testing.T, st *store.Store, sessionID string) {
+	t.Helper()
+	if _, err := st.DB().ExecContext(context.Background(),
+		`UPDATE events SET client_media_ms=0
+		 WHERE session_id=? AND type='label_dismissed'
+		   AND client_media_ms=(SELECT MIN(client_media_ms) FROM events WHERE session_id=? AND type='label_dismissed')`,
+		sessionID, sessionID); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCoverageSyncIsAtomicWithPositiveExpansionUndoRedo(t *testing.T) {
 	st, sample := editorFixture(t)
 	ctx := context.Background()
@@ -361,6 +383,7 @@ func TestCoverageSyncIsAtomicWithPositiveExpansionUndoRedo(t *testing.T) {
 	if _, err := st.DB().ExecContext(ctx, `UPDATE samples SET attempt_start_ms=0, attempt_end_ms=4000 WHERE id=?`, sample.ID); err != nil {
 		t.Fatal(err)
 	}
+	appendLeadingBoundary(t, st, sample.SessionID)
 	cur, _ := st.GetSample(ctx, sample.ID)
 	if cur.StartMs == nil || *cur.StartMs != 1000 {
 		t.Fatalf("unexpected fixture positive: %+v", cur.Sample)
@@ -402,7 +425,8 @@ func TestTrimCreatesCoverageAtomicallyUndoRedo(t *testing.T) {
 	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, StartMs: ptrInt64(1500), EndMs: ptrInt64(4000)}); err != nil {
 		t.Fatal(err)
 	}
-	coverageAt(t, st, sample.SessionID, 0, 1500)
+	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAt(t, st, sample.SessionID, 1000, 1500)
 	coverageAt(t, st, sample.SessionID, 7000, 9000)
 	if got := opKinds(t, st, sample.SessionID)["negative_coverage"]; got != 0 {
 		t.Fatalf("trim recorded %d separate coverage operations", got)
@@ -416,7 +440,8 @@ func TestTrimCreatesCoverageAtomicallyUndoRedo(t *testing.T) {
 	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
 		t.Fatalf("redo trim: %v %v", r, err)
 	}
-	coverageAt(t, st, sample.SessionID, 0, 1500)
+	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAt(t, st, sample.SessionID, 1000, 1500)
 	coverageAt(t, st, sample.SessionID, 7000, 9000)
 	assertVersionInvariant(t, st)
 }
@@ -430,10 +455,12 @@ func TestCoverageSyncIsAtomicWithBulkTrimUndoRedo(t *testing.T) {
 	if _, err := st.EnsureNegativeCoverage(ctx, sample.SessionID, store.NegativeCoverageOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.BulkTrim(ctx, sample.SessionID, 200, 0, nil, false, false, false); err != nil {
+	if _, err := bulkApply(t, st, sample.SessionID, 200, 0, nil, false, false); err != nil {
 		t.Fatal(err)
 	}
-	coverageAt(t, st, sample.SessionID, 0, 1200)
+	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAt(t, st, sample.SessionID, 1000, 1200)
+	coverageAbsent(t, st, sample.SessionID, 0, 1200)
 	kinds := opKinds(t, st, sample.SessionID)
 	if kinds["negative_coverage"] != 1 || kinds["bulk_trim"] != 1 {
 		t.Fatalf("bulk trim created a separate coverage operation: %+v", kinds)
@@ -442,10 +469,12 @@ func TestCoverageSyncIsAtomicWithBulkTrimUndoRedo(t *testing.T) {
 		t.Fatalf("undo: %v %v", r, err)
 	}
 	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAbsent(t, st, sample.SessionID, 1000, 1200)
 	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
 		t.Fatalf("redo: %v %v", r, err)
 	}
-	coverageAt(t, st, sample.SessionID, 0, 1200)
+	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAt(t, st, sample.SessionID, 1000, 1200)
 	assertVersionInvariant(t, st)
 }
 
@@ -462,20 +491,25 @@ func TestCoverageSyncIsAtomicWithResetUndoRedo(t *testing.T) {
 	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, StartMs: ptrInt64(1500), EndMs: ptrInt64(4000)}); err != nil {
 		t.Fatal(err)
 	}
-	coverageAt(t, st, sample.SessionID, 0, 1500)
+	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAt(t, st, sample.SessionID, 1000, 1500)
+	coverageAbsent(t, st, sample.SessionID, 0, 1500)
 	trimmed, _ := st.GetSample(ctx, sample.ID)
 	if _, err := st.ResetAnnotation(ctx, sample.ID, trimmed.Version); err != nil {
 		t.Fatal(err)
 	}
 	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAbsent(t, st, sample.SessionID, 1000, 1500)
 	if r, err := st.Undo(ctx, sample.SessionID); err != nil || r["undone"] != true {
 		t.Fatalf("undo reset: %v %v", r, err)
 	}
-	coverageAt(t, st, sample.SessionID, 0, 1500)
+	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAt(t, st, sample.SessionID, 1000, 1500)
 	if r, err := st.Redo(ctx, sample.SessionID); err != nil || r["redone"] != true {
 		t.Fatalf("redo reset: %v %v", r, err)
 	}
 	coverageAt(t, st, sample.SessionID, 0, 1000)
+	coverageAbsent(t, st, sample.SessionID, 1000, 1500)
 	assertVersionInvariant(t, st)
 }
 
@@ -518,6 +552,7 @@ func TestCoverageSyncIsAtomicWithShiftUndoRedo(t *testing.T) {
 	if _, err := st.DB().ExecContext(ctx, `UPDATE samples SET attempt_start_ms=0, attempt_end_ms=4000 WHERE id=?`, sample.ID); err != nil {
 		t.Fatal(err)
 	}
+	appendLeadingBoundary(t, st, sample.SessionID)
 	cur, _ := st.GetSample(ctx, sample.ID)
 	if _, err := st.ShiftAnnotation(ctx, sample.ID, -200, cur.Version); err != nil {
 		t.Fatalf("shift over automatic coverage: %v", err)
@@ -546,6 +581,7 @@ func TestCoverageUndoRepairsMissingHistoryEntries(t *testing.T) {
 	if _, err := st.DB().ExecContext(ctx, `UPDATE samples SET attempt_start_ms=0, attempt_end_ms=4000 WHERE id=?`, sample.ID); err != nil {
 		t.Fatal(err)
 	}
+	appendLeadingBoundary(t, st, sample.SessionID)
 	cur, _ := st.GetSample(ctx, sample.ID)
 	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{ExpectedVersion: cur.Version, StartMs: ptrInt64(500), EndMs: ptrInt64(4000)}); err != nil {
 		t.Fatal(err)

@@ -69,6 +69,9 @@ export type ApiErrorCode =
   | "storage_unavailable"
   | "state_invalid"
   | "version_conflict"
+  | "invalid_boundary"
+  | "boundary_window"
+  | "bulk_conflict"
   | "internal";
 
 export interface Health {
@@ -298,6 +301,9 @@ export interface Sample {
   autoEndMs?: number;
   attemptStartMs?: number;
   attemptEndMs?: number;
+  editWindowStartMs?: number;
+  editWindowEndMs?: number;
+  editWindowSource?: "attempt" | "capture" | "proposal";
   processingState?: string;
   id: string;
   sessionId: string;

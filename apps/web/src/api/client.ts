@@ -45,6 +45,9 @@ const KNOWN_ERROR_CODES = new Set<ApiErrorCode>([
   "storage_unavailable",
   "state_invalid",
   "version_conflict",
+  "invalid_boundary",
+  "boundary_window",
+  "bulk_conflict",
   "internal",
 ]);
 
@@ -157,6 +160,101 @@ async function readBody(response: Response): Promise<unknown> {
   } catch {
     return text;
   }
+}
+
+export type BulkTrimScope = "selected" | "unapproved" | "eligible";
+
+export interface BulkTrimScopeEntry {
+  id: string;
+  version: number;
+  labelOrdinal: number;
+  state: SampleState;
+  editSource?: "automatic" | "bulk" | "manual";
+  startMs?: number;
+  endMs?: number;
+  autoStartMs?: number;
+  autoEndMs?: number;
+  editWindowStartMs?: number;
+  editWindowEndMs?: number;
+  editWindowSource?: "attempt" | "capture" | "proposal";
+}
+
+export interface BulkTrimPreviewEntry {
+  id: string;
+  /** Resulting bounds after the absolute proposal-relative offsets. */
+  startMs: number;
+  endMs: number;
+  version: number;
+  state: SampleState;
+  editSource?: "automatic" | "bulk" | "manual";
+  currentStartMs?: number;
+  currentEndMs?: number;
+  autoStartMs?: number;
+  autoEndMs?: number;
+  editWindowStartMs?: number;
+  editWindowEndMs?: number;
+  editWindowSource?: "attempt" | "capture" | "proposal";
+  targetState?: SampleState;
+}
+
+export interface BulkTrimExclusion {
+  id: string;
+  version: number;
+  state: SampleState;
+  code: string;
+  reason: string;
+}
+
+export interface BulkTrimEntry {
+  id: string;
+  version: number;
+  startMs: number;
+  endMs: number;
+}
+
+export interface BulkTrimPolicy {
+  includeApproved: boolean;
+  includeEdited: boolean;
+}
+
+interface BulkTrimInputOptions {
+  startOffsetMs: number;
+  endOffsetMs: number;
+  selectedIds?: string[];
+  includeApproved?: boolean;
+  includeEdited?: boolean;
+}
+
+export type BulkTrimInput = BulkTrimInputOptions & (
+  | { preview: true; scope?: never; entries?: never }
+  | {
+      preview?: false;
+      /** Exact preview scope for an atomic apply. */
+      scope: BulkTrimScopeEntry[];
+      /** Exact affected entries for an atomic apply. */
+      entries: BulkTrimEntry[];
+      /** Eligibility policy returned by the exact preview being applied. */
+      policy: BulkTrimPolicy;
+      /** Authenticated server token binding the preview's policy, scope and targets. */
+      token: string;
+    }
+);
+
+export interface BulkTrimResult {
+  preview?: boolean;
+  sessionId: string;
+  startOffsetMs: number;
+  endOffsetMs: number;
+  sourceDurationMs?: number;
+  /** Present on preview responses and echoed unchanged on apply. */
+  policy?: BulkTrimPolicy;
+  /** Authenticated token required to apply this exact preview. */
+  token?: string;
+  scope: BulkTrimScopeEntry[];
+  affected: BulkTrimPreviewEntry[];
+  protected: BulkTrimExclusion[];
+  skipped: BulkTrimExclusion[];
+  unchanged: BulkTrimExclusion[];
 }
 
 export type ApiClient = ReturnType<typeof createApiClient>;
@@ -317,13 +415,8 @@ export function createApiClient(options: ApiClientOptions = {}) {
       request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}/reset`, jsonInit("POST", { expectedVersion })),
     correctLabel: (sampleId: string, signId: string, expectedVersion: number) =>
       request<SampleDetail>(`/samples/${encodeURIComponent(sampleId)}/label`, jsonInit("POST", { signId, expectedVersion })),
-    bulkTrim: (sessionId: string, input: {
-      startOffsetMs: number; endOffsetMs: number; selectedIds?: string[];
-      includeApproved?: boolean; includeEdited?: boolean; preview?: boolean;
-    }) => request<{
-      preview?: boolean; affected: Array<{ id: string; start: number; end: number }>;
-      protected: Array<{ id: string; reason: string }>; skipped: Array<{ id: string; reason: string }>;
-    }>(`/sessions/${encodeURIComponent(sessionId)}/bulk-trim`, jsonInit("POST", input)),
+    bulkTrim: (sessionId: string, input: BulkTrimInput) =>
+      request<BulkTrimResult>(`/sessions/${encodeURIComponent(sessionId)}/bulk-trim`, jsonInit("POST", input)),
     undo: (sessionId: string) =>
       request<{ undone: boolean }>(`/sessions/${encodeURIComponent(sessionId)}/undo`, { method: "POST" }),
     redo: (sessionId: string) =>

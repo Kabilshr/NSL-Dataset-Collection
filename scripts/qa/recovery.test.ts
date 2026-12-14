@@ -168,8 +168,21 @@ test("bulk redo restores edited boundaries without restoring approval", async ()
     const sample = samples[0];
     const path = `/samples/${sample.id}`;
     await server.api(path, json("PATCH", { state: "reviewed", expectedVersion: sample.version }));
+    const trim = { selectedIds: [sample.id], startOffsetMs: 120, endOffsetMs: 150, includeApproved: true };
+    const preview = await server.post(`/sessions/${id}/bulk-trim`, { ...trim, preview: true });
+    expect(preview.affected).toHaveLength(1);
     await server.post(`/sessions/${id}/bulk-trim`, {
-      selectedIds: [sample.id], startOffsetMs: 120, endOffsetMs: 150, includeApproved: true,
+      startOffsetMs: trim.startOffsetMs,
+      endOffsetMs: trim.endOffsetMs,
+      includeApproved: trim.includeApproved,
+      includeEdited: false,
+      policy: preview.policy,
+      token: preview.token,
+      preview: false,
+      scope: preview.scope,
+      entries: preview.affected.map(({ id, version, startMs, endMs }: {
+        id: string; version: number; startMs: number; endMs: number;
+      }) => ({ id, version, startMs, endMs })),
     });
     expect(await server.api(path)).toMatchObject({ state: "proposed", startMs: sample.autoStartMs + 120 });
     await server.post(`/sessions/${id}/undo`);

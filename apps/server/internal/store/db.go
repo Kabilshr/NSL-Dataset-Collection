@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	_ "embed"
 	"encoding/json"
@@ -21,6 +22,10 @@ type Store struct {
 	db          *sql.DB
 	mediaMu     sync.Mutex
 	cancelMedia context.CancelFunc
+
+	// previewKey authenticates stateless bulk-trim preview snapshots for this
+	// process. A restart invalidates outstanding previews by design.
+	previewKey []byte
 }
 
 func NowMs() int64 { return time.Now().UnixMilli() }
@@ -42,7 +47,12 @@ func Open(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db}
+	previewKey := make([]byte, 32)
+	if _, err := rand.Read(previewKey); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("generate preview key: %w", err)
+	}
+	s := &Store{db: db, previewKey: previewKey}
 	if err := s.migrate(); err != nil {
 		db.Close()
 		return nil, err

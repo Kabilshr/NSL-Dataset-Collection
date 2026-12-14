@@ -58,11 +58,6 @@ func (s *Server) handleUpdateSample(w http.ResponseWriter, r *http.Request) {
 	}
 	d, err := s.App.Store.UpdateSample(r.Context(), pathID(r, "sampleId"), in)
 	if err != nil {
-		msg := err.Error()
-		if strings.Contains(msg, "startMs") || strings.Contains(msg, "endMs") || strings.Contains(msg, "cannot be set manually") {
-			writeError(w, http.StatusBadRequest, "bad_request", msg, nil)
-			return
-		}
 		mapStoreError(w, err)
 		return
 	}
@@ -257,22 +252,37 @@ func (s *Server) handleRepairBoundaries(w http.ResponseWriter, r *http.Request) 
 
 func (s *Server) handleBulkTrim(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		StartOffsetMs   int64    `json:"startOffsetMs"`
-		EndOffsetMs     int64    `json:"endOffsetMs"`
-		SelectedIDs     []string `json:"selectedIds"`
-		IncludeApproved bool     `json:"includeApproved"`
-		IncludeEdited   bool     `json:"includeEdited"`
-		Preview         bool     `json:"preview"`
+		store.BulkTrimOptions
+		Preview bool                       `json:"preview"`
+		Token   string                     `json:"token"`
+		Policy  *store.BulkTrimPolicy      `json:"policy"`
+		Scope   []store.BulkTrimScopeEntry `json:"scope"`
+		Entries []store.BulkTrimEntry      `json:"entries"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	result, err := s.App.Store.BulkTrim(r.Context(), pathID(r, "sessionId"), in.StartOffsetMs, in.EndOffsetMs, in.SelectedIDs, in.IncludeApproved, in.IncludeEdited, in.Preview)
+	if in.Preview {
+		out, err := s.App.Store.BulkTrimPreview(r.Context(), pathID(r, "sessionId"), in.BulkTrimOptions)
+		if err != nil {
+			mapStoreError(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	out, err := s.App.Store.BulkTrimApply(r.Context(), pathID(r, "sessionId"), store.BulkTrimApplyInput{
+		BulkTrimOptions: in.BulkTrimOptions,
+		Token:           in.Token,
+		Policy:          in.Policy,
+		Scope:           in.Scope,
+		Entries:         in.Entries,
+	})
 	if err != nil {
 		mapStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) handleShift(w http.ResponseWriter, r *http.Request) {

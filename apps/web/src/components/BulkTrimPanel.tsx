@@ -1,114 +1,168 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Sample } from "@nsl/contracts";
-import type { ApiClient } from "../api/client";
-import { errorMessage } from "../api/client";
+import type { ApiClient, BulkTrimResult, BulkTrimScope } from "../api/client";
+import { formatTimestamp } from "../lib/format";
+import {
+  BULK_SCOPES,
+  applyBulkTrim,
+  bulkCandidates,
+  bulkOffsetsValid,
+  maxBulkOffsetMs,
+  previewBulkTrim,
+  previewCurrentDuration,
+  previewIncludesApproved,
+  previewResultDuration,
+} from "../lib/bulk-trim";
+import { AlertDialog, AlertDialogActions, AlertDialogCancel, AlertDialogConfirm, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "./ui/alert-dialog";
 import { Button } from "./ui/button";
+import { Input } from "./ui/input";
+import { Select } from "./ui/select";
 import { Slider } from "./ui/slider";
 
 export interface BulkTrimPanelProps {
   api: ApiClient;
   sessionId: string;
   samples: Sample[];
-  filtered: Sample[];
-  selectedIds: string[];
+  initialSelectedIds?: string[];
   onApplied(affectedIds: string[]): void;
   onClose(): void;
 }
 
-type Preview = Awaited<ReturnType<ApiClient["bulkTrim"]>>;
-type TrimRequest = Parameters<ApiClient["bulkTrim"]>[1];
+const clamp = (value: number, max: number) => Math.max(0, Math.min(max, Math.round(value)));
 
-const MAX_OFFSET = 5000;
-const SCOPE_LABELS = {
-  filtered: "Current filter (unreviewed)",
-  selected: "Selected samples",
-} as const;
-type Scope = keyof typeof SCOPE_LABELS;
-
-/** Double-ended slider over two ABSOLUTE removal offsets. */
-export function BulkTrimPanel({ api, sessionId, samples, filtered, selectedIds, onApplied, onClose }: BulkTrimPanelProps) {
-  const [scope, setScope] = useState<Scope>(selectedIds.length > 0 ? "selected" : "filtered");
+/**
+ * Explicit, preview-scoped bulk trim. Preview is a deliberate action; applying
+ * sends the exact candidate ids and versions from that preview so the server
+ * can reject a stale set instead of silently recomputing one.
+ */
+export function BulkTrimPanel({
+  api, sessionId, samples, initialSelectedIds = [], onApplied, onClose,
+}: BulkTrimPanelProps) {
+  const [scope, setScope] = useState<BulkTrimScope>(initialSelectedIds.length > 0 ? "selected" : "unapproved");
+  const [selectedIds, setSelectedIds] = useState<string[]>(initialSelectedIds);
   const [beginMs, setBeginMs] = useState(0);
   const [endMs, setEndMs] = useState(0);
-  const [includeApproved, setIncludeApproved] = useState(false);
-  const [includeEdited, setIncludeEdited] = useState(false);
-  const [calculated, setCalculated] = useState<{ request: TrimRequest; result: Preview } | null>(null);
+  const [preview, setPreview] = useState<BulkTrimResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [dismissed, setDismissed] = useState<Set<string>>(new Set());
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const lastKey = useRef("");
 
-  const candidates = useMemo(() => {
-    const base = scope === "selected" ? samples.filter((s) => selectedIds.includes(s.id)) : filtered;
-    return base.filter((s) => s.labelOrdinal > 0 && s.state !== "invalid" && s.state !== "skipped");
-  }, [samples, filtered, selectedIds, scope]);
-
-  const maxOffset = useMemo(() => {
-    const durations = candidates.map((s) => ((s.endMs ?? 0) - (s.startMs ?? 0))).filter((d) => d > 0);
-    const minDur = durations.length > 0 ? Math.min(...durations) : 3000;
-    return Math.max(500, Math.min(MAX_OFFSET, Math.floor(minDur * 0.4)));
-  }, [candidates]);
-
-  const setIdList = useMemo(() => candidates.filter((s) => !dismissed.has(s.id)).map((s) => s.id), [candidates, dismissed]);
-
-  const request = useMemo(() => ({
-    startOffsetMs: beginMs, endOffsetMs: endMs, selectedIds: setIdList, includeApproved, includeEdited,
-  }), [beginMs, endMs, setIdList, includeApproved, includeEdited]);
-  const preview = calculated?.request === request ? calculated.result : null;
-
-  async function apply() {
-    if (busy || !setIdList.length || !preview?.affected.length) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await api.bulkTrim(sessionId, {
-        ...request, selectedIds: preview.affected.map(({ id }) => id), preview: false,
-      });
-      setCalculated(null);
-      onApplied(result.affected.map(({ id }) => id));
-    } catch (err) {
-      setError(errorMessage(err));
-      setCalculated(null);
-    } finally {
-      setBusy(false);
-    }
-  }
+  const candidates = useMemo(
+    () => bulkCandidates(samples, scope, selectedIds),
+    [samples, scope, selectedIds],
+  );
+  const allCandidates = useMemo(() => bulkCandidates(samples, "eligible", []), [samples]);
+  const maxOffset = maxBulkOffsetMs(candidates);
+  const validation = bulkOffsetsValid(beginMs, endMs, candidates);
+  const key = `${scope}|${beginMs}|${endMs}|${scope === "selected" ? selectedIds.join(",") : ""}`;
+  const affected = preview?.affected ?? [];
+  const protectedEntries = preview?.protected ?? [];
+  const skippedEntries = preview?.skipped ?? [];
+  const unchangedEntries = preview?.unchanged ?? [];
+  const approved = previewIncludesApproved(preview?.affected, samples, preview?.scope);
 
   useEffect(() => {
-    setError(null);
-    // Empty IDs mean all positives to the API; an empty UI scope sends no request.
-    if (setIdList.length === 0) return;
-    let cancelled = false;
-    const timer = window.setTimeout(async () => {
-      try {
-        const result = await api.bulkTrim(sessionId, { ...request, preview: true });
-        if (!cancelled) setCalculated({ request, result });
-      } catch (err) {
-        if (!cancelled) setError(errorMessage(err));
-      }
-    }, 250);
-    return () => { cancelled = true; window.clearTimeout(timer); };
-  }, [api, request, sessionId, setIdList.length]);
+    setBeginMs((value) => clamp(value, maxOffset));
+    setEndMs((value) => clamp(value, maxOffset));
+  }, [maxOffset]);
 
-  const totalRemoved = beginMs + endMs;
+  useEffect(() => {
+    if (lastKey.current === key) return;
+    lastKey.current = key;
+    setPreview(null);
+    setError(null);
+  }, [key]);
+
+  function toggleSelected(id: string, checked: boolean) {
+    setSelectedIds((current) => checked ? [...new Set([...current, id])] : current.filter((value) => value !== id));
+  }
+
+  async function requestPreview() {
+    if (busy || validation) return;
+    setBusy(true);
+    setError(null);
+    const result = await previewBulkTrim(api, sessionId, scope, selectedIds, beginMs, endMs);
+    if (result.preview) {
+      setPreview(result.preview);
+      lastKey.current = key;
+    } else {
+      setPreview(null);
+      setError(result.error ?? "Preview failed.");
+    }
+    setBusy(false);
+  }
+
+  async function apply() {
+    if (!preview || busy) return;
+    const ids = affected.map((entry) => entry.id);
+    setBusy(true);
+    setError(null);
+    const result = await applyBulkTrim(api, sessionId, preview, scope, beginMs, endMs);
+    if (result.ids) {
+      onApplied(result.ids.length ? result.ids : ids);
+    } else {
+      if (result.stale) setPreview(null);
+      setError(result.error ?? "Bulk trim failed.");
+    }
+    setBusy(false);
+    setConfirmOpen(false);
+  }
+
+  const applyDisabled = busy || !preview || affected.length === 0 || !!validation;
 
   return (
-    <section className="bulk-panel" aria-label="Bulk trim">
+    <section className="bulk-panel" aria-label="Bulk trim" aria-busy={busy}>
       <div className="row space-between wrap">
         <strong>Bulk trim · absolute offsets from automatic proposals</strong>
-        <Button size="sm" onClick={onClose}>Close</Button>
+        <Button size="sm" onClick={onClose}>Cancel</Button>
       </div>
+
+      <div className="row wrap bulk-scope">
+        <Select value={scope} aria-label="Bulk scope"
+          onChange={(event) => setScope(event.target.value as BulkTrimScope)}>
+          {BULK_SCOPES.map((option) => <option key={option.value} value={option.value}>{option.label}</option>)}
+        </Select>
+        <span className="hint">{candidates.length} candidate{candidates.length === 1 ? "" : "s"}</span>
+        <span className="hint mono">max {maxOffset} ms</span>
+      </div>
+
+      <details className="bulk-selection">
+        <summary>Choose samples · {selectedIds.length} selected</summary>
+        <div className="row wrap bulk-selection-actions">
+          <Button size="sm" onClick={() => setSelectedIds(allCandidates.map((sample) => sample.id))}>Select all</Button>
+          <Button size="sm" onClick={() => setSelectedIds([])}>None</Button>
+        </div>
+        <div className="bulk-selection-list">
+          {allCandidates.length === 0 ? <span className="hint">No eligible samples with automatic proposals.</span> : null}
+          {allCandidates.map((sample) => (
+            <label key={sample.id} className="bulk-selection-row">
+              <input
+                type="checkbox"
+                checked={selectedIds.includes(sample.id)}
+                onChange={(event) => toggleSelected(sample.id, event.target.checked)}
+              />
+              <span lang="ne">{sample.effectiveLabelNe || sample.labelNe}</span>
+              <span>Rep {sample.repetitionIndex}</span>
+              <span className="mono">v{sample.version}</span>
+            </label>
+          ))}
+        </div>
+      </details>
 
       <Slider
         className="bulk-slider"
         min={0}
-        max={maxOffset}
-        step={50}
-        minStepsBetweenThumbs={1}
-        value={[beginMs, maxOffset - endMs]}
+        max={Math.max(1, maxOffset)}
+        step={10}
+        disabled={maxOffset <= 1 || busy}
+        value={[Math.min(beginMs, maxOffset), Math.min(maxOffset, Math.max(beginMs, maxOffset - endMs))]}
         onValueChange={(values) => {
           const [nextBegin = 0, nextKeptEnd = 0] = values;
-          setBeginMs(Math.max(0, Math.min(maxOffset, nextBegin)));
-          setEndMs(Math.max(0, Math.min(maxOffset, maxOffset - nextKeptEnd)));
+          const nextStart = clamp(nextBegin, maxOffset);
+          const nextEnd = clamp(maxOffset - Math.max(nextStart, nextKeptEnd), maxOffset);
+          setBeginMs(nextStart);
+          setEndMs(nextStart + nextEnd > maxOffset ? Math.max(0, maxOffset - nextStart) : nextEnd);
         }}
         thumbAriaText={(index, value) =>
           index === 0
@@ -117,68 +171,87 @@ export function BulkTrimPanel({ api, sessionId, samples, filtered, selectedIds, 
         aria-label="Double-ended trim range"
       />
 
-      <div className="row wrap" style={{ gap: 12 }}>
-        <label className="field" style={{ marginBottom: 0 }}>
+      <div className="row wrap bulk-offsets">
+        <label className="field">
           <span className="field-label">Beginning −{beginMs} ms</span>
-          <input type="number" aria-label="Beginning removal (ms)" min={0} max={maxOffset} step={50} value={beginMs} onChange={(e) => setBeginMs(Math.max(0, Math.min(maxOffset, Number(e.target.value) || 0)))} style={{ width: 110 }} />
+          <Input type="number" inputMode="numeric" min={0} max={maxOffset} step={10} value={beginMs}
+            aria-label="Beginning removal (ms)"
+            onChange={(event) => setBeginMs(clamp(Number(event.target.value) || 0, maxOffset))} />
         </label>
-        <label className="field" style={{ marginBottom: 0 }}>
+        <label className="field">
           <span className="field-label">Ending −{endMs} ms</span>
-          <input type="number" aria-label="Ending removal (ms)" min={0} max={maxOffset} step={50} value={endMs} onChange={(e) => setEndMs(Math.max(0, Math.min(maxOffset, Number(e.target.value) || 0)))} style={{ width: 110 }} />
+          <Input type="number" inputMode="numeric" min={0} max={maxOffset} step={10} value={endMs}
+            aria-label="Ending removal (ms)"
+            onChange={(event) => setEndMs(clamp(Number(event.target.value) || 0, maxOffset))} />
         </label>
-        <select value={scope} onChange={(e) => setScope(e.target.value as Scope)} aria-label="Bulk scope">
-          {Object.entries(SCOPE_LABELS).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
-        </select>
-        <span className="hint">Removed total {totalRemoved} ms · {setIdList.length} candidates</span>
+        <span className="hint">Removed total {beginMs + endMs} ms</span>
       </div>
 
-      <div className="row wrap" style={{ gap: 12 }}>
-        <label className="row" style={{ gap: 6 }}>
-          <input type="checkbox" checked={includeApproved} onChange={(e) => setIncludeApproved(e.target.checked)} /> include approved (re-approval required)
-        </label>
-        <label className="row" style={{ gap: 6 }}>
-          <input type="checkbox" checked={includeEdited} onChange={(e) => setIncludeEdited(e.target.checked)} /> include individually edited
-        </label>
-      </div>
+      {validation ? <p className="form-error" role="status">{validation}</p> : null}
+      {error ? <p className="form-error" role="alert">{error}</p> : null}
 
       {preview ? (
         <div className="bulk-preview">
-          <span>Affected {preview.affected.length} · protected {preview.protected.length} · skipped {preview.skipped.length} · remove {totalRemoved} ms each</span>
-          {preview.skipped.length > 0 ? (
-            <ul className="hint" style={{ margin: "4px 0 0", paddingLeft: 16 }}>
-              {preview.skipped.slice(0, 4).map((s) => <li key={s.id}>{s.id.slice(0, 8)}: {s.reason}</li>)}
-            </ul>
+          <div className="row wrap">
+            <span>scope {preview.scope?.length ?? 0}</span>
+            <span>affected {affected.length}</span>
+            <span>protected {protectedEntries.length}</span>
+            <span>skipped {skippedEntries.length}</span>
+            <span>unchanged {unchangedEntries.length}</span>
+          </div>
+          <ul className="bulk-preview-list">
+            {affected.map((entry) => {
+              const current = previewCurrentDuration(entry, samples);
+              const result = previewResultDuration(entry);
+              return (
+                <li key={entry.id}>
+                  <span className="mono">{entry.id.slice(0, 8)}</span>
+                  <span className="mono">v{entry.version}</span>
+                  <span>{current == null ? "—" : `${formatTimestamp(current)}`} → {result == null ? "—" : formatTimestamp(result)}</span>
+                </li>
+              );
+            })}
+          </ul>
+          {protectedEntries.length ? (
+            <details>
+              <summary>Protected · {protectedEntries.length}</summary>
+              <ul>{protectedEntries.map((entry) => <li key={entry.id}>{entry.id.slice(0, 8)}: {entry.reason}</li>)}</ul>
+            </details>
           ) : null}
-          <details>
-            <summary className="hint">Exclude individual samples</summary>
-            <div className="row wrap" style={{ gap: 6, maxHeight: 90, overflow: "auto" }}>
-              {preview.affected.map((a) => (
-                <label key={a.id} className="row" style={{ gap: 4, fontSize: 12 }}>
-                  <input type="checkbox" checked={!dismissed.has(a.id)} onChange={(e) => {
-                    setDismissed((prev) => {
-                      const next = new Set(prev);
-                      if (e.target.checked) next.delete(a.id); else next.add(a.id);
-                      return next;
-                    });
-                  }} />
-                  {a.id.slice(0, 8)}
-                </label>
-              ))}
-            </div>
-          </details>
+          {skippedEntries.length ? (
+            <details>
+              <summary>Skipped · {skippedEntries.length}</summary>
+              <ul>{skippedEntries.map((entry) => <li key={entry.id}>{entry.id.slice(0, 8)}: {entry.reason}</li>)}</ul>
+            </details>
+          ) : null}
         </div>
       ) : (
-        <p className="hint">{setIdList.length && !error ? "Calculating preview…" : "No affected samples"}</p>
+        <p className="hint">Preview is explicit: offsets or scope changes require a fresh preview.</p>
       )}
 
-      {error ? <p role="alert" style={{ color: "var(--bad)" }}>{error}</p> : null}
-
-      <div className="row">
-        <Button variant="primary" disabled={busy || !preview || preview.affected.length === 0} onClick={() => void apply()}>
-          Apply to {preview?.affected.length ?? 0} sample{(preview?.affected.length ?? 0) === 1 ? "" : "s"}
+      <div className="row wrap bulk-actions">
+        <Button size="sm" onClick={() => void requestPreview()} disabled={busy || !!validation}>
+          {busy ? "Working…" : "Preview"}
         </Button>
-        <Button size="sm" onClick={() => { setBeginMs(0); setEndMs(0); setDismissed(new Set()); }}>Reset offsets</Button>
+        <Button variant="primary" size="sm" onClick={() => approved.length ? setConfirmOpen(true) : void apply()}
+          disabled={applyDisabled}>
+          Apply to {affected.length} sample{affected.length === 1 ? "" : "s"}
+        </Button>
       </div>
+
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogTitle>Include approved samples?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {approved.length} approved sample{approved.length === 1 ? "" : "s"} will be trimmed and returned to
+            proposed. Re-approval is required. The exact preview versions are sent; a stale preview fails without writing.
+          </AlertDialogDescription>
+          <AlertDialogActions>
+            <AlertDialogCancel>Keep approval</AlertDialogCancel>
+            <AlertDialogConfirm onClick={() => void apply()}>Trim and reopen</AlertDialogConfirm>
+          </AlertDialogActions>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }

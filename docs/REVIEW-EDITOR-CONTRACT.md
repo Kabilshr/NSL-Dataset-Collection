@@ -21,19 +21,31 @@ Recording, annotation, and export integrity safeguards carry over. See
 ## Backend invariants (enforced server-side)
 1. Editing/approval **never** enqueues FFmpeg. **Export Approved Clips**
    requests the existing processing operation before building the export.
-2. Trim validation: `0 <= start < end <= sourceDuration`; positive samples must
-   stay within the permitted attempt window (previous timeline boundary to their
-   Next anchor); rejection (`error`) intervals may not be captured into active
-   samples; adjacent sharing of one endpoint is allowed; active samples may not
-   overlap; invalid legacy records cannot become valid via ordinary trims.
+2. Trim and approval validation: `0 <= start < end <= sourceDuration`; positive
+   samples require a trustworthy edit window. Resolve it conservatively from
+   valid persisted attempt bounds, intersected with verified capture bounds
+   when both are available; otherwise use verified capture bounds, then a
+   verified automatic proposal as a legacy fallback. Never union or broaden
+   bounds. Missing/untrusted windows forbid positive boundary edits and review.
+   Manual negatives remain source-, overlap- and rejected-attempt-constrained.
+   Rejection (`error`) intervals may not be captured into active samples;
+   adjacent sharing of one endpoint is allowed; active positive samples may not
+   overlap. State-only approval and export eligibility apply the same integrity
+   checks. Invalid legacy records cannot become valid via ordinary trims.
 3. Minimum-duration is a configurable warning (default 0 ms), not a hard cutoff.
 4. Label correction selects an existing vocabulary item and preserves the
    original expected label in the version record.
 5. Bulk trim applies **absolute offsets from the automatic proposal boundaries**
-   (never from the already-edited value, never cumulative), one atomic revision
-   per affected sample, protected by default: approved, manually edited
-   (versions with source='manual' since proposal), negative, rejected/invalid,
-   and proposals lacking boundaries are skipped with reasons.
+   (never from the already-edited value, never cumulative). Preview is read-only
+   and binds exact scope versions, proposed target bounds, eligibility policy,
+   and an authenticated server `token` for the complete preview. Apply must echo
+   the token and snapshot; a client-edited policy, stale, newly ineligible,
+   invalid or overlapping candidate aborts the whole operation without writes.
+   Successful apply creates one atomic revision per affected sample, preserves
+   annotation history fields, reconciles eligible automatic UNKNOWN coverage
+   transactionally, and is undoable. Approved, individually edited, negative,
+   rejected/invalid and proposals lacking boundaries are protected or skipped
+   with reasons.
 6. Undo/redo = session-scoped operation history stored as new audited revisions;
    refresh-safe; redo invalidated by new edits; optimistic concurrency via
    `expectedVersion` (already implemented).
@@ -49,12 +61,31 @@ Recording, annotation, and export integrity safeguards carry over. See
 - Approved repetitions stay selectable. Changing and saving an approved
   interval invalidates the prior decision and derived clip version before the
   new approval. A failed approval never advances the selection.
+- Status actions use only existing states: mark reviewed, return to proposed,
+  or exclude (`skipped`). They use persisted bounds/version and never save or
+  discard a dirty local draft implicitly. `invalid` and `skipped` remain
+  terminal in this editor. Menu actions do not change the active sample.
+- Playback controls coordinate through the single source player. Selection
+  playback waits for native seek settlement, is bounded by the latest selected
+  interval, and loops only that interval when enabled. A pause, scrub, trim,
+  sample switch, loop change or unmount invalidates pending playback work.
+- The segmented source overview is a proportional navigation/inspection aid,
+  not an editing track. The range slider remains the only boundary control;
+  chunk markers use each persisted absolute `mediaMs` timestamp (not a sum of
+  timestamps), and UNKNOWN segments are inspectable without opening a negative
+  editor.
+- Bulk trim is collapsed until requested. Preview and apply are explicit,
+  scoped to the exact preview snapshot, and stale conflicts require a fresh
+  preview; approved inclusion requires explicit confirmation.
 - **Export Approved Clips** processes current approvals for the open
   recording, then requests a video export using the existing jobs and
   manifest contract. Ordinary video export does not require landmarks.
 - Export: approved + valid + `ready` asset for the **current** version only;
   pending/invalid/rejected/unprocessed never included; landmarks aligned to the
   approved interval; no clip regeneration during export.
+- Automatic UNKNOWN remains proposed and is never auto-approved or included in
+  ordinary approved-sign exports. Only eligible automatic UNKNOWN coverage may
+  be reconciled; manual, approved and protected history is retained.
 
 ## Migration
 Existing data carries over unchanged: current boundaries become the proposal

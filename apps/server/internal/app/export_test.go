@@ -53,8 +53,8 @@ func TestBuildExportRejectsTamperedClip(t *testing.T) {
 	now := store.NowMs()
 	if _, err := st.DB().ExecContext(ctx,
 		`INSERT INTO samples(id, session_id, label_ordinal, repetition_index, state, start_ms, end_ms,
-		   start_source, end_source, version, created_at_ms, updated_at_ms)
-		 VALUES(?,?,1,1,'reviewed',0,1000,'manual','manual',1,?,?)`,
+		   start_source, end_source, attempt_start_ms, attempt_end_ms, version, created_at_ms, updated_at_ms)
+		 VALUES(?,?,1,1,'reviewed',0,1000,'manual','manual',0,1000,1,?,?)`,
 		sampleID, sess.ID, now, now); err != nil {
 		t.Fatal(err)
 	}

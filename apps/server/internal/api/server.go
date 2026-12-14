@@ -453,6 +453,11 @@ func parseLimit(r *http.Request, def, max int) int {
 }
 
 func mapStoreError(w http.ResponseWriter, err error) {
+	var bulkConflict *store.BulkTrimConflict
+	if errors.As(err, &bulkConflict) {
+		writeError(w, http.StatusConflict, "bulk_conflict", "bulk trim preview is stale or no longer applicable", bulkConflict.Conflicts)
+		return
+	}
 	switch {
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "not found", nil)
@@ -462,6 +467,16 @@ func mapStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "state_invalid", "operation not allowed in the current state", nil)
 	case errors.Is(err, store.ErrVersionConflict):
 		writeError(w, http.StatusConflict, "version_conflict", "sample was changed by another review", nil)
+	case errors.Is(err, store.ErrInvalidTransition):
+		writeError(w, http.StatusConflict, "state_invalid", "state transition is not allowed", nil)
+	case errors.Is(err, store.ErrWindowUnavailable):
+		writeError(w, http.StatusConflict, "boundary_window", "no trusted edit window is available for this annotation", nil)
+	case errors.Is(err, store.ErrOutsideWindow):
+		writeError(w, http.StatusConflict, "boundary_window", "the annotation is outside its trusted edit window", nil)
+	case errors.Is(err, store.ErrAnnotationConflict):
+		writeError(w, http.StatusConflict, "conflict", "annotation overlaps another active claim or a protected rejected attempt", nil)
+	case errors.Is(err, store.ErrInvalidBoundary):
+		writeError(w, http.StatusBadRequest, "invalid_boundary", err.Error(), nil)
 	case errors.Is(err, store.ErrRepairConflict):
 		writeError(w, http.StatusConflict, "conflict", err.Error(), nil)
 	case errors.Is(err, store.ErrChunkConflict):
