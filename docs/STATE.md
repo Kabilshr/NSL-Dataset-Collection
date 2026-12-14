@@ -15,6 +15,15 @@
 - Strengthened the pending-seek regression to require forward presented-frame
   progress within the shortened interval. The isolated served test passed
   once each in Chrome and Firefox; a rewind no longer satisfies the check.
+- The diagnostic development build briefly replaced the frontend assets
+  served by the existing listener. Restored the prior `index-ChLwAHuG.js`
+  build and verified its HTML and backend `b9c715a` over health/HTML only.
+  Synthetic verification uses a separate worktree and loopback storage.
+- Added the opt-in local playback trace described in
+  [PHYSICAL-ACCEPTANCE.md](PHYSICAL-ACCEPTANCE.md). In the isolated worktree,
+  `bun run test` passed (251 web tests, contracts, typecheck, Go tests and vet);
+  `bun run build` passed; the served diagnostic download test passed in
+  Chrome and Firefox. Synthetic results do not resolve the field freeze.
 
 ## Review playback synchronization investigation (2026-12-13)
 

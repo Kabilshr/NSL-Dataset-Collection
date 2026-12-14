@@ -3,6 +3,7 @@ import { Ellipsis, ListChecks } from "lucide-react";
 import type { Sample, SampleDetail, SampleState, SessionDetail } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { SourcePreview, type SourcePreviewHandle } from "../components/SourcePreview";
+import { playbackDiagnosticRuntime } from "../lib/playback-diagnostics";
 import { Timeline } from "../components/Timeline";
 import { TimelineAnnotationMenu, type AnnotationMenuAction } from "../components/TimelineAnnotationMenu";
 import { BulkTrimPanel } from "../components/BulkTrimPanel";
@@ -39,8 +40,9 @@ type InspectorAction = typeof INSPECTOR_ACTIONS[number];
 const ReviewSampleBrowser = memo(SampleBrowser);
 
 export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack: () => void }) {
-  const { api, notify, refreshStats } = useApp();
+  const { api, health, notify, refreshStats } = useApp();
   const previewRef = useRef<SourcePreviewHandle | null>(null);
+  const diagnosticRuntime = useMemo(() => playbackDiagnosticRuntime(health), [health]);
   const samplesToggle = useRef<HTMLButtonElement | null>(null);
   const inspectorToggle = useRef<HTMLButtonElement | null>(null);
   const inspectorTools = useRef<HTMLDivElement | null>(null);
@@ -859,6 +861,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               autoStartMs={active?.autoStartMs ?? null}
               autoEndMs={active?.autoEndMs ?? null}
               seekRequestMs={seekRequest}
+              diagnosticRuntime={diagnosticRuntime}
               onPlayheadChange={setPlayheadMs}
               onPlayingChange={setPlaying}
             />

@@ -16,7 +16,16 @@ type Props = SourcePreviewProps & {
 
 const ref = createRef<Handle>();
 const root = createRoot(document.getElementById("root")!);
-let props: Props = { src: "/synthetic.mp4", startMs: 1000, endMs: 3000, sampleId: "a" };
+let props: Props = {
+  src: "/synthetic.mp4",
+  startMs: 1000,
+  endMs: 3000,
+  sampleId: "a",
+  diagnosticRuntime: {
+    backend: { commit: "backend-test", builtAt: "2026-01-01T00:00:00.000Z" },
+    servedUi: { main: "index-test.js", builtAt: 1 },
+  },
+};
 let time = 0;
 let paused = true;
 let ended = false;
@@ -84,7 +93,9 @@ function render(next: Partial<Props> = {}) {
     onPlayingChange: (value: boolean) => { playingEvents.push(value); },
     onPlayheadChange: (value: number) => { positions.push(value); },
   };
-  flushSync(() => root.render(location.search ? <StrictMode><SourcePreview {...props} ref={ref} /></StrictMode> : <SourcePreview {...props} ref={ref} />));
+  flushSync(() => root.render(new URLSearchParams(location.search).has("strict")
+    ? <StrictMode><SourcePreview {...props} ref={ref} /></StrictMode>
+    : <SourcePreview {...props} ref={ref} />));
 }
 function event(name: string) {
   flushSync(() => document.querySelector("video")!.dispatchEvent(new Event(name)));
@@ -107,7 +118,13 @@ const harness = {
     frames.clear();
     flushSync(() => pending.forEach((callback) => callback(performance.now())));
   },
-  enforce() { flushSync(() => videoFrame?.(performance.now(), {} as VideoFrameCallbackMetadata)); },
+  enforce(mediaTime?: number) {
+    flushSync(() => videoFrame?.(
+      performance.now(),
+      { mediaTime: mediaTime ?? time } as VideoFrameCallbackMetadata,
+    ));
+  },
+  mediaEvent(name: string) { event(name); },
   settleSeek() { seeking = false; event("seeked"); },
   obsoleteSeek(ms: number) { time = ms / 1000; seeking = false; event("seeked"); },
   nativePosition(ms: number) { time = ms / 1000; seeking = false; },

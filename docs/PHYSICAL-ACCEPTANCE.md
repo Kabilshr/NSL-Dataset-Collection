@@ -52,6 +52,18 @@ export eligibility/validation, UI workspace (browser, desktop viewport), shortcu
       filters, current/selected indicators, bilingual sample overview and
       bottom Trim, Relabel and Details controls using the keyboard.
 
+## Capture a Review Editor playback freeze
+
+1. Use the affected browser and add `?diag=playback` before `#/review/…` in
+   the local Review URL. Reload to start a fresh trace.
+2. Repeat the actions that caused the freeze with the same recording and
+   interval. If a trim would save an annotation revision, use a disposable
+   review setup for that step.
+3. As soon as playback freezes, click **Export diagnostics** before switching
+   recordings or reloading. The local JSON contains recent playback events,
+   timing and build identity; it excludes participant identifiers, media URLs
+   and footage. Note the browser version, interval and action sequence separately.
+
 ## Known limitations
 - Safari/mp4 capture unverified and disabled.
 - Handedness assumes mirrored MediaPipe input (unmirrored cameras may swap L/R).

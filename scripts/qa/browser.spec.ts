@@ -93,6 +93,50 @@ async function presentedFrameProbe(page: Page) {
   });
 }
 
+test("marker playback: opt-in local diagnostics capture native playback without creating revisions", async ({ page }) => {
+  const { id, target, read } = await openMarkerInterval(page);
+  const exporter = button(page, "Export diagnostics");
+  await expect(exporter).toHaveCount(0);
+  await page.goto(`${server.address}/?diag=playback#/review/${id}`);
+  await page.getByLabel("Filter by sample type").selectOption("positive");
+  await list(page).nth(1).click();
+  await expect(exporter).toBeVisible();
+  await expect(button(page, "Play")).toBeEnabled();
+  await button(page, "⟵ Start").click();
+  await expect.poll(() => page.locator("video").evaluate((video: HTMLVideoElement) =>
+    !video.seeking && Math.abs(video.currentTime - 4.5) < 0.034)).toBe(true);
+  await button(page, "Play").click();
+  await expect.poll(() => page.locator("video").evaluate((video: HTMLVideoElement) =>
+    !video.paused && video.currentTime > 4.8)).toBe(true);
+  await button(page, "Pause").click();
+
+  const downloadPromise = page.waitForEvent("download");
+  await exporter.click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("nsl-playback-diagnostics.json");
+  const text = await Bun.file(await download.path()).text();
+  const trace = JSON.parse(text);
+  const health = await server.api("/health");
+  expect(trace).toMatchObject({
+    schema: "nsl.playback-diagnostic.v1",
+    build: {
+      frontend: { commit: await page.locator('meta[name="nsl-build"]').getAttribute("content") },
+      backend: { commit: health.commit },
+      servedUi: { main: health.web.main },
+    },
+  });
+  expect(trace.events).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "seek", event: "queued", targetMs: 4500 }),
+    expect.objectContaining({ kind: "media", event: "playing", paused: false }),
+  ]));
+  expect(trace.presentedMs).toBeGreaterThan(4500);
+  expect(trace.events.length).toBeLessThanOrEqual(trace.limit);
+  for (const privateValue of [id, target.id, server.address, "/api/v1/"]) {
+    expect(text).not.toContain(privateValue);
+  }
+  expect(await read()).toMatchObject({ version: target.version, startMs: 4500, endMs: 7800 });
+});
+
 test("marker playback: exact 3.3 to 2.2 second LEFT trim, outside scrub and Play present advancing frames", async ({ page }, testInfo) => {
   const { id, target, read } = await openMarkerInterval(page);
   const probe = await presentedFrameProbe(page);

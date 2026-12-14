@@ -1,5 +1,13 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { Button } from "./ui/button";
+import {
+  createPlaybackDiagnostics,
+  playbackDiagnosticsRequested,
+  type DiagnosticRuntime,
+  type DiagnosticStatus,
+  type PlaybackDiagnosticSnapshot,
+  type PlaybackDiagnostics,
+} from "../lib/playback-diagnostics";
 
 export type PreviewMode = "edited" | "proposal" | "full";
 export interface SourcePreviewProps {
@@ -13,6 +21,8 @@ export interface SourcePreviewProps {
   onPlayingChange?: (playing: boolean) => void;
   /** Compatibility request for sample selection; timeline gestures use seekTo. */
   seekRequestMs?: number | null;
+  /** Allowlisted backend/served-UI identity; only used with the URL opt-in. */
+  diagnosticRuntime?: DiagnosticRuntime | null;
 }
 export interface SourcePreviewHandle {
   togglePlay(): void;
@@ -24,7 +34,7 @@ export interface SourcePreviewHandle {
   endScrub(cancelled?: boolean, owner?: string | null): void;
   playEdited(): void;
 }
-type Status = "loading" | "ready" | "unavailable" | "decode-error" | "seek-timeout" | "unsupported";
+type Status = DiagnosticStatus;
 const SPEEDS = [0.25, 0.5, 1, 1.5, 2];
 // Native currentTime can be quantized (Firefox) and advances before seeked is
 // dispatched while playing. This is NOT a decoded-frame/PTS accuracy allowance.
@@ -39,7 +49,7 @@ function fmt(ms: number) {
 
 /** One range-streamed immutable source. No clip assets or whole-file buffering. */
 export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>(function SourcePreview(props, ref) {
-  const { src, sampleId, startMs, endMs, autoStartMs, autoEndMs, seekRequestMs } = props;
+  const { src, sampleId, startMs, endMs, autoStartMs, autoEndMs, seekRequestMs, diagnosticRuntime } = props;
   const videoRef = useRef<HTMLVideoElement>(null);
   const latest = useRef(props);
   latest.current = props;
@@ -56,6 +66,9 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   const loopRef = useRef(loop);
   loopRef.current = loop;
   const inspectionRef = useRef(false);
+  const playingRef = useRef(false);
+  const statusRef = useRef<Status>(status);
+  const speedRef = useRef(speed);
   const generation = useRef(0);
   const playAction = useRef(0);
   const wantsPlayback = useRef(false);
@@ -65,6 +78,8 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   const pending = useRef<number | null>(null);
   const pendingKind = useRef<"manual" | "scope">("scope");
   const inFlight = useRef<number | null>(null);
+  const seekOp = useRef(0);
+  const inFlightOp = useRef(0);
   const seekMonitor = useRef<number | null>(null);
   const seekStarted = useRef<number | null>(null);
   const seekWrites = useRef(0);
@@ -90,8 +105,62 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       ? { start: p.startMs, end: p.endMs } : { start: 0, end: duration };
   }
   const interval = scope(effectiveMode);
+  function diagnosticSnapshot(): PlaybackDiagnosticSnapshot {
+    const video = videoRef.current;
+    const p = latest.current;
+    const selectedMode = modeRef.current;
+    const proposalReady = p.autoStartMs != null && p.autoEndMs != null && p.autoEndMs > p.autoStartMs;
+    const { start, end } = scope(selectedMode);
+    return {
+      mode: selectedMode,
+      effectiveMode: selectedMode === "proposal" && !proposalReady ? "edited" : selectedMode,
+      bounds: [start, end],
+      proposal: [p.autoStartMs ?? null, p.autoEndMs ?? null],
+      loop: loopRef.current,
+      speed: speedRef.current,
+      nativeMs: video && Number.isFinite(video.currentTime) ? video.currentTime * 1000 : null,
+      durationMs: video && Number.isFinite(video.duration) ? video.duration * 1000 : null,
+      paused: video ? video.paused : null,
+      seeking: video ? video.seeking : null,
+      ended: video ? video.ended : null,
+      readyState: video ? video.readyState : null,
+      networkState: video ? video.networkState : null,
+      rate: video && Number.isFinite(video.playbackRate) ? video.playbackRate : null,
+      errorCode: typeof video?.error?.code === "number" ? video.error.code : null,
+      wantsPlay: wantsPlayback.current,
+      suppressed: playSuppressed.current,
+      resumePending: resumePending.current,
+      inspection: inspectionRef.current,
+      status: statusRef.current,
+      gesture: gesture.current?.kind ?? null,
+      pendingMs: pending.current,
+      pendingKind: pending.current == null ? null : pendingKind.current,
+      inFlightMs: inFlight.current,
+      seekWrites: seekWrites.current,
+      playAction: playAction.current,
+      generation: generation.current,
+    };
+  }
+  const diagnosticsRef = useRef<PlaybackDiagnostics | null>(null);
+  if (diagnosticsRef.current === null) {
+    diagnosticsRef.current = createPlaybackDiagnostics({
+      enabled: playbackDiagnosticsRequested(),
+      runtime: diagnosticRuntime ?? null,
+      describe: diagnosticSnapshot,
+    });
+  }
+  const diag = diagnosticsRef.current;
+  function updateStatus(next: Status) {
+    if (statusRef.current !== next) {
+      statusRef.current = next;
+      diag.event("transition", "status");
+    }
+    setStatus(next);
+  }
   function inspect(value: boolean) {
+    const changed = inspectionRef.current !== value;
     inspectionRef.current = value;
+    if (changed) diag.event("transition", "inspection");
     setInspection(value);
   }
   function outsideScope(ms: number) {
@@ -111,6 +180,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   function nativePlay() {
     const video = videoRef.current;
     if (!video) return;
+    diag.event("intent", "native-play", { op: diag.nextOperation() });
     const gen = generation.current;
     const action = playAction.current;
     wantsPlayback.current = true;
@@ -120,7 +190,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       wantsPlayback.current = false;
       loopRestart.current = false;
       playingChanged(false);
-      setStatus("unsupported");
+      updateStatus("unsupported");
     });
   }
   function resumeIfSettled() {
@@ -134,6 +204,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       wantsPlayback.current = false;
       return;
     }
+    diag.event("transition", "resume");
     nativePlay();
   }
   function clearSeekMonitor() {
@@ -143,8 +214,11 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     seekWrites.current = 0;
   }
   function queueSeek(ms: number, kind: "manual" | "scope" = "scope") {
+    const op = diag.nextOperation();
     pending.current = ms;
     pendingKind.current = kind;
+    seekOp.current = op;
+    diag.event("seek", "queued", { op, targetMs: ms });
     clearSeekMonitor();
     scheduleSeek();
   }
@@ -156,12 +230,14 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       seekMonitor.current = null;
       if (gen !== generation.current || pending.current == null) return;
       if (performance.now() - seekStarted.current! >= 5000) {
-        failedSeek.current = pending.current;
+        const target = pending.current;
+        failedSeek.current = target;
         pending.current = null;
         inFlight.current = null;
         clearSeekMonitor();
+        diag.event("seek", "timeout", { op: seekOp.current, targetMs: target });
         stopPlayback();
-        setStatus("seek-timeout");
+        updateStatus("seek-timeout");
         return;
       }
       operations.current.flushSeek();
@@ -178,8 +254,10 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     const tolerance = inFlight.current === target
       ? NATIVE_SEEK_CLOCK_TOLERANCE_MS * Math.max(1, video.playbackRate) : 1;
     if (Math.abs(video.currentTime * 1000 - target) > tolerance) return false;
+    const settledOp = inFlight.current === target ? inFlightOp.current : seekOp.current;
     pending.current = null;
     inFlight.current = null;
+    diag.event("seek", "settled", { op: settledOp, targetMs: target });
     clearSeekMonitor();
     failedSeek.current = null;
     publishPosition();
@@ -196,16 +274,18 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     if (inFlight.current === target || seekWrites.current >= 3) { monitorSeek(); return; }
     try {
       inFlight.current = target;
+      inFlightOp.current = seekOp.current;
       seekWrites.current++;
       video.currentTime = target / 1000;
       // Assignment is a request, not evidence of a decoded/settled target.
+      diag.event("seek", "issued", { op: inFlightOp.current, targetMs: target });
       monitorSeek();
     } catch {
       pending.current = null;
       inFlight.current = null;
       clearSeekMonitor();
       stopPlayback();
-      setStatus("decode-error");
+      updateStatus("decode-error");
     }
   }
   function scheduleSeek() {
@@ -218,6 +298,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     });
   }
   function stopPlayback() {
+    diag.event("intent", "stop", { op: diag.nextOperation() });
     playAction.current++;
     wantsPlayback.current = false;
     playSuppressed.current = true;
@@ -234,6 +315,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   function setLoopEnabled(enabled: boolean) {
     loopRef.current = enabled;
     setLoop(enabled);
+    diag.event("intent", "loop");
     if (!enabled && loopRestart.current) stopPlayback();
   }
   function seekTo(ms: number, kind: "manual" | "scope" = "manual") {
@@ -248,7 +330,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     const video = videoRef.current;
     if (!video || video.readyState < 1) return;
     setDurationMs(Number.isFinite(video.duration) ? video.duration * 1000 : 0);
-    setStatus("ready");
+    updateStatus("ready");
     scheduleSeek();
   }
   function playScope(selected = modeRef.current) {
@@ -257,6 +339,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     resumePending.current = false;
     modeRef.current = selected;
     setMode(selected);
+    diag.event("intent", "play-scope", { op: diag.nextOperation() });
     const video = videoRef.current;
     if (!video) return;
     // A seek watchdog exposes a truthful retry, not a generic reset to zero.
@@ -290,8 +373,13 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
   function togglePlay() {
     const video = videoRef.current;
     if (!video) return;
-    if (!video.paused || wantsPlayback.current) stopPlayback();
-    else playScope();
+    if (!video.paused || wantsPlayback.current) {
+      diag.event("intent", "toggle", { op: diag.nextOperation(), playing: false });
+      stopPlayback();
+    } else {
+      diag.event("intent", "toggle", { op: diag.nextOperation(), playing: true });
+      playScope();
+    }
   }
   function beginScrub(kind: "trim" | "playhead", owner: string | null = null) {
     const resume = wantsPlayback.current || videoRef.current?.paused === false;
@@ -299,6 +387,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     gesture.current = { kind, owner, resume, action: playAction.current,
       origin: pending.current ?? (videoRef.current?.currentTime ?? 0) * 1000,
       inspection: inspectionRef.current, superseded: false };
+    diag.event("gesture", "begin", { op: diag.nextOperation() });
   }
   function endScrub(cancelled = false, owner?: string | null) {
     const current = gesture.current;
@@ -306,6 +395,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     // An older save/gesture completion must not end or rewind a newer owner.
     if (owner != null && current.owner != null && current.owner !== owner) return;
     gesture.current = null;
+    diag.event("gesture", "end", { op: diag.nextOperation(), cancelled });
     const ownerChanged = current.kind === "trim" && current.owner != null &&
       latest.current.sampleId != null && current.owner !== latest.current.sampleId;
     if (cancelled && (current.superseded || ownerChanged)) {
@@ -337,10 +427,11 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
 
   // A source replacement owns a fresh generation. Draft changes never seek.
   useEffect(() => {
+    const changed = sourceIdentity.current !== src;
     generation.current++;
     playAction.current++;
     wantsPlayback.current = false;
-    playSuppressed.current = sourceIdentity.current !== src;
+    playSuppressed.current = changed;
     sourceIdentity.current = src;
     loopRestart.current = false;
     if (seekFrame.current != null) window.cancelAnimationFrame(seekFrame.current);
@@ -352,10 +443,15 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     clearSeekMonitor();
     gesture.current = null;
     resumePending.current = false;
+    diag.reset(changed ? "source-change" : "mount");
+    seekOp.current = diag.nextOperation();
+    diag.event("seek", "queued", { op: seekOp.current, targetMs: pending.current });
     inspect(false);
+    recordPlaying(false);
     videoRef.current?.pause();
     setPlaying(false);
-    setStatus("loading");
+    updateStatus("loading");
+    diag.event("lifecycle", "source");
     syncMetadata();
     return () => {
       generation.current++;
@@ -458,8 +554,11 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     let frame = 0;
     let stopped = false;
     const hasVideoFrames = typeof video.requestVideoFrameCallback === "function";
-    const tick = () => {
+    const tick = (_now?: number, metadata?: VideoFrameCallbackMetadata) => {
       if (stopped || gen !== generation.current) return;
+      if (diag.enabled && metadata) {
+        diag.setPresented(metadata.mediaTime * 1000);
+      }
       if (!video.paused && !video.seeking && pending.current == null && !gesture.current && !inspectionRef.current) {
         const { start, end } = scope();
         if (modeRef.current !== "full" && end > 0 && video.currentTime * 1000 >= end - 20) {
@@ -481,7 +580,35 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       if (hasVideoFrames) video.cancelVideoFrameCallback(frame);
       else window.cancelAnimationFrame(frame);
     };
-  }, [src, status, playing]);
+  }, [src, status, playing, diag]);
+
+  // The existing playback callback only runs while playing. A paused or seeking
+  // element presents at most one frame, so an enabled-only observer captures
+  // that frame's media time without a steady-state timer.
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!diag.enabled || !video || playing || typeof video.requestVideoFrameCallback !== "function") return;
+    let stopped = false;
+    let frame = 0;
+    const tick = (_now: number, metadata: VideoFrameCallbackMetadata) => {
+      if (stopped) return;
+      if (Number.isFinite(metadata.mediaTime) && metadata.mediaTime >= 0) {
+        diag.setPresented(metadata.mediaTime * 1000);
+      }
+      frame = video.requestVideoFrameCallback(tick);
+    };
+    frame = video.requestVideoFrameCallback(tick);
+    return () => {
+      stopped = true;
+      video.cancelVideoFrameCallback(frame);
+    };
+  }, [diag, playing, src]);
+
+  // Native listeners exist only for the opt-in path and are released on unmount.
+  useEffect(() => diag.attach(videoRef.current), [diag]);
+  useEffect(() => {
+    diag.setRuntime(diagnosticRuntime ?? null);
+  }, [diag, diagnosticRuntime]);
 
   useEffect(() => { if (videoRef.current) videoRef.current.playbackRate = speed; }, [speed]);
   useEffect(() => {
@@ -492,7 +619,13 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
       // removing its attribute here leaves the replayed setup without media.
     };
   }, []);
+  function recordPlaying(value: boolean) {
+    if (playingRef.current === value) return;
+    playingRef.current = value;
+    diag.event("transition", "playing", { playing: value });
+  }
   function playingChanged(value: boolean) {
+    recordPlaying(value);
     setPlaying(value);
     latest.current.onPlayingChange?.(value);
   }
@@ -509,19 +642,45 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
     }
     modeRef.current = value;
     setMode(value);
+    diag.event("intent", "mode");
     inspect(false);
     if (value !== "full") seekTo(scope(value).start, "scope");
   }
   function canRestartAtEnd(video: HTMLVideoElement) {
     return video.ended && wantsPlayback.current && loopRef.current && !inspectionRef.current && !gesture.current;
   }
+  function changeSpeed(value: number) {
+    speedRef.current = value;
+    setSpeed(value);
+    diag.event("intent", "speed");
+  }
+  function exportDiagnostics() {
+    diag.event("lifecycle", "export");
+    const json = diag.exportJson();
+    if (!json) return;
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    try {
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "nsl-playback-diagnostics.json";
+      link.rel = "noopener";
+      document.body.append(link);
+      link.click();
+      link.remove();
+    } finally {
+      window.setTimeout(() => URL.revokeObjectURL(url), 0);
+    }
+  }
   const usable = status === "ready" || status === "unsupported" || status === "seek-timeout";
   return (
     <div className="stack source-preview">
       <video ref={videoRef} className="video" preload="metadata" playsInline src={src}
         aria-label="Source recording preview"
-        onLoadedMetadata={syncMetadata} onLoadedData={syncMetadata}
+        onLoadedMetadata={() => { diag.event("media", "loadedmetadata"); syncMetadata(); }}
+        onLoadedData={() => { diag.event("media", "loadeddata"); syncMetadata(); }}
         onError={() => {
+          diag.event("media", "error");
           playAction.current++;
           resumePending.current = false;
           wantsPlayback.current = false;
@@ -531,11 +690,12 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
           clearSeekMonitor();
           failedSeek.current = null;
           playingChanged(false);
-          setStatus("unavailable");
+          updateStatus("unavailable");
         }}
         onSeeked={(event) => {
           if (event.currentTarget.seeking) return;
-          setStatus("ready");
+          diag.event("media", "seeked");
+          updateStatus("ready");
           if (pending.current != null) {
             if (!settleSeek()) {
               inFlight.current = null;
@@ -545,22 +705,25 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         }}
         onPlay={(event) => {
           if (event.currentTarget.paused) return;
+          diag.event("media", "play");
           if (playSuppressed.current) {
             event.currentTarget.pause();
             return;
           }
           wantsPlayback.current = true;
           loopRestart.current = false;
-          setStatus("ready");
+          updateStatus("ready");
           playingChanged(true);
         }}
         onPause={(event) => {
           if (!event.currentTarget.paused || canRestartAtEnd(event.currentTarget)) return;
+          diag.event("media", "pause");
           if (!resumePending.current) wantsPlayback.current = false;
           playingChanged(false);
         }}
         onEnded={(event) => {
           if (!event.currentTarget.ended || loopRestart.current) return;
+          diag.event("media", "ended");
           if (canRestartAtEnd(event.currentTarget)) {
             loopRestart.current = true;
             queueSeek(scope().start);
@@ -578,7 +741,12 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
             }
           }
         }}
-        onRateChange={(event) => setSpeed(event.currentTarget.playbackRate)}
+        onRateChange={(event) => {
+          const value = event.currentTarget.playbackRate;
+          speedRef.current = value;
+          setSpeed(value);
+          diag.event("media", "ratechange");
+        }}
       />
       <div className="row wrap source-preview-modes" role="group" aria-label="Preview mode">
         {(["edited", "proposal", "full"] as PreviewMode[]).map((value) => (
@@ -595,7 +763,7 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
         <Button size="sm" variant="ghost" onClick={() => seekTo(interval.start)} disabled={!usable}>⟵ Start</Button>
         <Button size="sm" variant="ghost" onClick={() => seekTo(Math.max(interval.start, interval.end - 40))} disabled={!usable}>End ⟶</Button>
         <label className="source-preview-loop"><input type="checkbox" checked={loop} onChange={(event) => setLoopEnabled(event.target.checked)} /> Loop</label>
-        <select value={speed} onChange={(event) => setSpeed(Number(event.target.value))} aria-label="Playback speed">
+        <select value={speed} onChange={(event) => changeSpeed(Number(event.target.value))} aria-label="Playback speed">
           {SPEEDS.map((value) => <option key={value} value={value}>{value}x</option>)}
         </select>
         <span className="hint mono source-preview-time" role="timer" aria-label="Playback position">
@@ -605,6 +773,11 @@ export const SourcePreview = forwardRef<SourcePreviewHandle, SourcePreviewProps>
           elapsed {fmt(Math.min(Math.max(0, positionMs - interval.start), Math.max(0, interval.end - interval.start)))}
         </span>
       </div>
+      {diag.enabled ? (
+        <div className="row" role="group" aria-label="Playback diagnostics">
+          <Button size="sm" variant="ghost" onClick={exportDiagnostics}>Export diagnostics</Button>
+        </div>
+      ) : null}
       <p className="source-preview-inspection" role="status">
         {inspection ? `Inspecting source · Play resumes ${effectiveMode === "proposal" ? "original proposal" : "edited interval"}` : ""}
       </p>

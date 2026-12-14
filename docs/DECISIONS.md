@@ -86,6 +86,11 @@ processing worker by default; no fixed trimming.
   failure retries its exact target. Native clock settlement uses a documented
   100 ms × rate tolerance for the issued target; it is not frame-accuracy.
   Mode-switch verification uses decoded frames, not optimistic `currentTime`.
+- Field playback traces are opt-in and local. Time values and operation
+  counters are sufficient for diagnosis; participant metadata, recording
+  identity, source URLs and image data do not belong in a trace. Compare
+  native-only playback against the editor before changing the controller or
+  transport.
 
 ## Review Editor sample sidebar (2026-12-11)
 

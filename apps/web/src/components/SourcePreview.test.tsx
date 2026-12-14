@@ -48,6 +48,14 @@ async function state(): Promise<{ time: number; paused: boolean; seeking: boolea
   return run("state");
 }
 async function command(name: string, value?: unknown) { await run("command", name, value); }
+async function exportDiagnostics(): Promise<any> {
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Export diagnostics" }).click();
+  const download = await downloadPromise;
+  const path = await download.path();
+  if (!path) throw new Error("diagnostics download had no path");
+  return JSON.parse(await Bun.file(path).text());
+}
 
 describe("SourcePreview seek ownership", () => {
   test("an older in-flight seek cannot publish behind the latest scrub target", async () => {
@@ -676,5 +684,69 @@ describe("SourcePreview gesture and playback authority", () => {
     await command("playEdited");
     await run("frame");
     expect((await state()).time).toBe(1);
+  });
+});
+
+describe("Playback diagnostics opt-in", () => {
+  test("has no diagnostic affordance without the explicit URL opt-in", async () => {
+    expect(await page.getByRole("button", { name: "Export diagnostics" }).count()).toBe(0);
+  });
+
+  test("exports allowlisted local evidence, media events, seeks and presented time", async () => {
+    await page.goto(`${server.url}?diag=playback`);
+    await page.waitForFunction(() => Boolean((window as any).previewTest));
+    expect(await page.getByRole("button", { name: "Export diagnostics" }).count()).toBe(1);
+    await run("nativePlay");
+    await run("enforce", 1.5);
+    await run("nativePause");
+    await run("enforce", 2.25);
+    await run("mediaEvent", "seeking");
+    await command("seekTo", 2000);
+    await run("frame");
+    await run("settleSeek");
+    await command("toggleLoop");
+    await page.getByRole("button", { name: "Full source", exact: true }).click();
+    const data = await exportDiagnostics();
+    expect(data.schema).toBe("nsl.playback-diagnostic.v1");
+    expect(data.build).toEqual({
+      frontend: { commit: "dev", builtAt: "" },
+      backend: { commit: "backend-test", builtAt: "2026-01-01T00:00:00.000Z" },
+      servedUi: { main: "index-test.js", builtAt: 1 },
+    });
+    expect(data.presentedMs).toBe(2250);
+    const events = data.events as Array<Record<string, unknown>>;
+    expect(events.length).toBeLessThanOrEqual(1000);
+    expect(events.some((event) => event.event === "play")).toBe(true);
+    expect(events.some((event) => event.event === "pause")).toBe(true);
+    expect(events.some((event) => event.event === "seeking")).toBe(true);
+    expect(events.some((event) => event.kind === "seek" && event.event === "queued" && event.targetMs === 2000)).toBe(true);
+    expect(events.some((event) => event.kind === "seek" && event.event === "issued" && event.targetMs === 2000)).toBe(true);
+    expect(events.some((event) => event.kind === "seek" && event.event === "settled" && event.targetMs === 2000)).toBe(true);
+    expect(events.some((event) => event.event === "loop" && event.loop === false)).toBe(true);
+    expect(events.some((event) => event.event === "mode" && event.effectiveMode === "full")).toBe(true);
+    const text = JSON.stringify(data);
+    for (const forbidden of [
+      "synthetic.mp4", "/synthetic", "sampleId", "sessionId", "participant",
+      "dataDir", "replacement.mp4", "backend-test.js", "index-test.js/css",
+    ]) {
+      expect(text).not.toContain(forbidden);
+    }
+  });
+
+  test("resets buffered evidence across a source switch", async () => {
+    await page.goto(`${server.url}?diag=playback`);
+    await page.waitForFunction(() => Boolean((window as any).previewTest));
+    await run("nativePlay");
+    await run("render", { src: "/replacement.mp4", sampleId: "b", startMs: 2000, endMs: 4000 });
+    await run("frame");
+    const data = await exportDiagnostics();
+    const events = data.events as Array<Record<string, unknown>>;
+    expect(events[0]).toMatchObject({
+      kind: "lifecycle", event: "reset", reason: "source-change", presentedMs: null,
+    });
+    expect(events.some((event) => event.event === "source")).toBe(true);
+    expect(events.some((event) => event.event === "play")).toBe(false);
+    expect(JSON.stringify(data)).not.toContain("replacement.mp4");
+    expect(JSON.stringify(data)).not.toContain("synthetic.mp4");
   });
 });
