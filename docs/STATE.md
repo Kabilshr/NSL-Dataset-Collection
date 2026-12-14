@@ -36,6 +36,20 @@
   bounds, and identifier-free sample-switch events. The isolated follow-up
   `bun run test` passed 252 web tests, including the frame-clock fallback
   and Strict Mode reset regressions; `bun run build` passed.
+- Final browser verification on `c9781e9` (`assets/index-CAAQXdBp.js`):
+  focused served Chromium and Firefox each passed 15/15. Full direct
+  Chromium passed 60/64, with two camera timeouts and two review filter
+  timeouts. Full served Chromium passed 59/64, with the same two camera
+  cases, one review filter timeout, a recording-recovery chunk timeout,
+  and a 2400 ms loop-start clock assertion. In that trace the native seek
+  reported 178 ms, another seek settled at 2 ms six milliseconds later,
+  and frames advanced. The 2400 ms case passed in both focused runs and in
+  full direct. The isolated `e62938c` subset passed all three earlier
+  review/450 ms cases. Logs are under
+  `dev-artifacts/qa/physical-playback-c9781e9/`. Neither full gate is green.
+- The researcher recording, affected interval, browser/version and exact
+  reproduction sequence or local trace remain needed. No real-media
+  playback, original annotation edits or field fix were verified.
 
 ## Review playback synchronization investigation (2026-12-13)
 
