@@ -109,8 +109,11 @@ approved sign clips and create a video-only export for that recording. Open the
 export files to play or download each MP4. The existing Exports and Dataset
 Explorer screens still support manifests, validation, and landmark exports.
 
-Exports include `reviewed` samples only by default and require an active consent with
-both training and retention scope. Excluded samples are written into the manifest with
-a reason (`no active training consent`, `no active retention consent`, `missing
-boundary`). Revoking consent blocks future exports but cannot retract existing copies;
+This workflow requests `reviewed` samples for the current recording and excludes
+negatives. Export candidates require active training and retention consent and a
+boundary by default. Excluded samples are written into the manifest with a reason
+(`no active training consent`, `no active retention consent`, `missing boundary`).
+These consent checks are caller-overridable on the general export API, and consent
+is not re-checked at publish; do not treat them as an invariant. Revoking consent
+blocks future exports under the default filter but cannot retract existing copies;
 the export README states this.

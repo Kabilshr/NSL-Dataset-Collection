@@ -487,7 +487,7 @@ test("fake camera keyboard controls persist events and a readable source", async
 test("Review navigation opens a session queue with split progress and keeps deep links", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   await visit(page, "recordings");
-  await button(page, "Review").click();
+  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Review", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Review", exact: true })).toBeVisible();
   const table = page.getByRole("table", { name: "Sessions ready for review" });
   await expect(table.getByRole("row")).toHaveCount(2);

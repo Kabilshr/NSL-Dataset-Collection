@@ -77,7 +77,10 @@ processing worker by default; no fixed trimming.
   old approval or asset.
 - **Export Approved Clips** requests existing current-version processing and a
   session-scoped videos-only export. Keep consent, manifest validation, and
-  optional landmark workflows. No source or annotation migration is needed.
+  optional landmark workflows. This UI uses reviewed samples from that session
+  and excludes negatives. General-export consent filters remain caller-overridable
+  and are not re-checked at publish; document this as a known limitation rather
+  than an invariant. No source or annotation migration is needed.
 
 ## Historical review playback time and scope
 

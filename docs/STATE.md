@@ -41,18 +41,46 @@
   and the four downloaded H.264 MP4s fully decoded. Their marker sequences
   matched the source frames within the approved half-open intervals. Versions,
   labels, checksums and manifest validation matched; source hashes were unchanged.
-- Both full Chromium gates passed 14/18. The failures were fake-camera landmark
-  toggle and camera prep timeouts, a Review navigation click timeout, and
-  recording reload recovery whose finalization returned `failed`. The MVP and
-  landmark export cases passed in both full gates. Logs and synthetic MP4
-  evidence: `dev-artifacts/qa/mvp-final-0c54cb5/`.
-- In isolation, Review navigation passed. Recording reload failed in the
-  updated served pair but passed in the updated direct single-case run. The
-  baseline passed the isolated direct pair and served single case. The reload
-  failure remains open; these runs do not establish a cause.
+- Both full Chromium gates passed 14/18 at `0c54cb5`. The failures were
+  fake-camera landmark toggle and camera prep timeouts, a Review navigation
+  click timeout, and recording reload recovery whose finalization returned
+  `failed`. The MVP and landmark export cases passed in both full gates. Logs
+  and synthetic MP4 evidence: `dev-artifacts/qa/mvp-final-0c54cb5/`.
+- In isolation, Review navigation passed. Recording reload failure was
+  intermittent and initially appeared to be a finalization/reload failure;
+  repeated synthetic runs now identify its cause as a headless Chromium
+  MediaRecorder anomaly: 3/8 runs acknowledged a one-byte `0x1a` WebM chunk,
+  which FFprobe correctly rejected. Passing runs had normal-sized decodable
+  chunks. The bad chunk was persisted intact before reload, and there was no
+  recovery request. This is not evidence of a reload/durability defect. No
+  product fix or test weakening was made; the cause of the browser's one-byte
+  blob remains unexplained. Evidence and retained failing synthetic sandboxes
+  are under `dev-artifacts/qa/sandbox-Y2SMBC`, `sandbox-JIj6d2` and
+  `sandbox-dgNJBO`; repeated-run logs are under `dev-artifacts/qa/playwright-diag/`.
 - The updated app was verified in an isolated served instance. The affected
   researcher recording/browser were unavailable. Physical acceptance and the
   original field playback report remain open.
+- After scoping the Review click to the primary navigation, that test passed
+  both direct and served (isolated served app). A focused direct rerun also
+  passed the fake-camera landmark toggle and recording reload, but the camera
+  readiness case timed out before the collection-start response. A focused
+  served rerun passed recording reload but failed the landmark-outline loading
+  assertion and camera readiness assertion. These camera-only failures remain
+  browser-gate failures; no assertion was weakened. Evidence is under
+  `dev-artifacts/qa/nav-scoped-direct/`, `nav-scoped-served/`,
+  `recheck-direct/` and `recheck-served/`.
+- Clarified in `REVIEW-WORKFLOW.md` and `DECISIONS.md` that the approved-clips
+  screen requests reviewed samples for one session and excludes negatives, but
+  the general export API's default consent filters are caller-overridable and
+  are not checked again at publish.
+- Fresh full Chromium direct and served runs after the navigation locator change
+  each passed 15/18. In both, the fake-camera landmark toggle and camera
+  readiness cases failed while waiting for collection start; the fake-camera
+  keyboard case failed at the same start gate in served mode and during
+  finalization in direct mode. Review navigation, all MVP review/export cases,
+  and recording reload passed. Logs are under
+  `dev-artifacts/qa/nav-scoped-full-direct/` and
+  `dev-artifacts/qa/nav-scoped-full-served/`.
 
 ## Targeted physical playback diagnosis (2026-12-14)
 
