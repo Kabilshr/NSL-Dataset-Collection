@@ -47,16 +47,23 @@
   `failed`. The MVP and landmark export cases passed in both full gates. Logs
   and synthetic MP4 evidence: `dev-artifacts/qa/mvp-final-0c54cb5/`.
 - In isolation, Review navigation passed. Recording reload failure was
-  intermittent and initially appeared to be a finalization/reload failure;
-  repeated synthetic runs now identify its cause as a headless Chromium
-  MediaRecorder anomaly: 3/8 runs acknowledged a one-byte `0x1a` WebM chunk,
-  which FFprobe correctly rejected. Passing runs had normal-sized decodable
-  chunks. The bad chunk was persisted intact before reload, and there was no
-  recovery request. This is not evidence of a reload/durability defect. No
-  product fix or test weakening was made; the cause of the browser's one-byte
-  blob remains unexplained. Evidence and retained failing synthetic sandboxes
-  are under `dev-artifacts/qa/sandbox-Y2SMBC`, `sandbox-JIj6d2` and
-  `sandbox-dgNJBO`; repeated-run logs are under `dev-artifacts/qa/playwright-diag/`.
+  intermittent and initially appeared to be a finalization/reload failure.
+  Further isolation identified a headless-Chromium capture-starvation race:
+  synchronous MediaPipe quality inference in the camera-prep monitor can block
+  the renderer (one measured task was 12.7 s) while MediaRecorder starts. With
+  quality monitoring enabled, first fragments were delayed 4.7–8.5 s and could
+  be empty/incomplete (including a one-byte `0x1a`); FFprobe or the capture-clock
+  check correctly rejected these sources. Disabling camera-prep quality yielded
+  8/8 passes; disabling both prep and recording-screen quality yielded 8/8,
+  while leaving recording-screen quality enabled with prep disabled yielded
+  6/6. Direct mode also reproduced the failure. Durable chunk bytes and hash
+  matched, and no recovery request occurred: this is not a reload/durability
+  defect. No product fix or test weakening was made. This establishes a
+  headless/load-sensitive risk, not a general field-device failure. Evidence
+  and synthetic controls are under
+  `dev-artifacts/qa/reload-finalization-0c54cb5/`; additional retained synthetic
+  sandboxes are under `dev-artifacts/qa/sandbox-Y2SMBC`, `sandbox-JIj6d2` and
+  `sandbox-dgNJBO`.
 - The updated app was verified in an isolated served instance. The affected
   researcher recording/browser were unavailable. Physical acceptance and the
   original field playback report remain open.
