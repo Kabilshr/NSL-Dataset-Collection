@@ -31,11 +31,13 @@ Related: `nsl-dataset-integrity`, `nsl-dataset-ml-readiness`,
   registered thumbnail caches (Explorer and timeline) when no retention consent
   remains. Source recordings, clips and exported files are not deleted by
   revocation.
-- Participant names are local administrative data. Manifests, filenames,
-  CSV/XLSX/JSON exports and the dataset README use the pseudonymous code
-  (`NSLxx`), sample id, repetition and labels. The Go privacy regression asserts
-  that a participant name does not appear in the export artifacts and that the
-  internal participant UUID is absent.
+- Participant names are local administrative data. Clip filenames use only
+  the pseudonymous participant code (`NSLxx`) and sanitized canonical sign
+  label, with a persistent numeric filename sequence when needed; they exclude
+  participant names, UUIDs, sample IDs, repetitions and annotation versions.
+  Manifests retain sample ID, repetition and label metadata. The Go privacy
+  regression asserts that a participant name does not appear in export artifacts
+  and that the internal participant UUID is absent.
 - Explorer export serving verifies the manifest hash, restricts paths to
   manifest-listed files, resolves symlinks and serves untrusted types as
   attachments with `nosniff` and a sandbox CSP.

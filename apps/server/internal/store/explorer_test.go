@@ -1125,3 +1125,251 @@ func BenchmarkExplorerStorageSignFolders(b *testing.B) {
 		}
 	}
 }
+
+// Explorer uses sample_version metadata for new human-readable clip names and
+// keeps accepting legacy -vN rows as a fallback. Older registered versions stay
+// inventoried but cannot satisfy the current annotation version.
+func TestExplorerHumanClipMetadataAndLegacyFallback(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	label, rep := 1, 1
+	media := int64(500)
+	if _, _, err := st.AppendEvent(ctx, store.Event{
+		SessionID: sess.ID, Seq: 1, ClientEventID: "e1", Type: "next",
+		LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media, ClientWallMs: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	smp := sampleIDByRep(t, st, sess.ID, 1, 1)
+	setSampleRow(t, st, smp, "reviewed", "ready", 1, 0, 1000)
+
+	alloc, err := st.AllocateClipName(ctx, smp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alloc.Token != "NSL01_क" || alloc.FilenameSequence != 0 {
+		t.Fatalf("allocation = %+v, want NSL01_क sequence 0", alloc)
+	}
+	legacyRel := "sessions/" + sess.ID + "/clips/" + smp + "-v1.mp4"
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, SampleID: smp, Kind: "clip", RelPath: legacyRel,
+		Bytes: 100, Format: "mp4", DurationMs: ptrI64(1000),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	checkCurrent := func(wantStatus string, wantVersion int) {
+		t.Helper()
+		folders, items, total, err := st.Explorer(ctx, store.ExplorerQuery{
+			Category: "positive", Group: "sign", Limit: 50,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != 1 || len(items) != 1 {
+			t.Fatalf("items: total=%d items=%+v", total, items)
+		}
+		it := items[0]
+		if it.VideoStatus != wantStatus || it.AssetVersion != wantVersion {
+			t.Fatalf("current item = %+v", it)
+		}
+		if wantStatus == "current" && (it.CurrentClipPath == "" || it.MediaAssetID == "" || !strings.Contains(it.URL, it.MediaAssetID)) {
+			t.Fatalf("current clip links missing: %+v", it)
+		}
+		if wantStatus == "stale" && it.CurrentClipPath != "" {
+			t.Fatalf("stale clip exposed as current: %+v", it)
+		}
+		if folder, ok := findFolder(folders, "S1"); !ok || folder.Coverage == nil ||
+			(folder.Coverage.Video == 1) != (wantStatus == "current") {
+			t.Fatalf("coverage mismatch for %s: %+v", wantStatus, folders)
+		}
+	}
+	checkCurrent("current", 1)
+
+	// New human-readable metadata version selected even without a -vN suffix.
+	v2 := 2
+	setSampleRow(t, st, smp, "reviewed", "outdated", 2, 0, 1000)
+	checkCurrent("stale", 1)
+	humanRel := store.ClipAssetRelPath(sess.ID, smp, 2, alloc)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, SampleID: smp, Kind: "clip", RelPath: humanRel,
+		Bytes: 200, Format: "mp4", DurationMs: ptrI64(1000),
+		SampleVersion: &v2, AllocationID: alloc.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	var humanID string
+	if err := st.DB().QueryRowContext(ctx, `SELECT id FROM media_assets WHERE relpath=?`, humanRel).Scan(&humanID); err != nil {
+		t.Fatal(err)
+	}
+	folders, items, total, err := st.Explorer(ctx, store.ExplorerQuery{
+		Category: "positive", Group: "sign", Limit: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 1 || items[0].MediaAssetID != humanID || items[0].AssetVersion != 2 ||
+		items[0].VideoStatus != "current" || items[0].SizeBytes != 200 {
+		t.Fatalf("metadata current clip not selected: %+v", items)
+	}
+	if folder, ok := findFolder(folders, "S1"); !ok || folder.Coverage == nil || folder.Coverage.Video != 1 {
+		t.Fatalf("coverage missing metadata clip: %+v", folders)
+	}
+	if _, _, total, err := st.Explorer(ctx, store.ExplorerQuery{
+		Category: "positive", Group: "sign", Video: "current", Limit: 50,
+	}); err != nil || total != 1 {
+		t.Fatalf("video=current total=%d err=%v", total, err)
+	}
+	if _, _, total, err := st.Explorer(ctx, store.ExplorerQuery{
+		Category: "positive", Group: "sign", Video: "stale", Limit: 50,
+	}); err != nil || total != 0 {
+		t.Fatalf("video=stale total=%d err=%v", total, err)
+	}
+	// Storage inventories both versions; only the metadata/current row counts as current.
+	var storageClipCount, currentClipCount int
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM media_assets WHERE kind='clip' AND sample_id=?`, smp).Scan(&storageClipCount); err != nil {
+		t.Fatal(err)
+	}
+	if storageClipCount != 2 {
+		t.Fatalf("retained clip registrations = %d, want 2", storageClipCount)
+	}
+	_, storageItems, total, err := st.Explorer(ctx, store.ExplorerQuery{
+		Category: "storage", Group: "category", Video: "current", Limit: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range storageItems {
+		if it.Kind == "clip" && it.VideoStatus == "current" {
+			currentClipCount++
+		}
+	}
+	if total != 1 || currentClipCount != 1 {
+		t.Fatalf("storage current clip total=%d current=%d items=%+v", total, currentClipCount, storageItems)
+	}
+}
+
+// Stale clip/landmark rows written in the per-sample/per-version layout must
+// report their registered sample_version metadata, not 0 from the absent legacy
+// -vN filename suffix. NULL sample_version legacy rows keep the suffix fallback.
+func TestExplorerStaleHumanAssetsReportMetadataVersion(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	label := 1
+	for i, rep := range []int{1, 2} {
+		media := int64(100 + i)
+		if _, _, err := st.AppendEvent(ctx, store.Event{
+			SessionID: sess.ID, Seq: i + 1, ClientEventID: fmt.Sprintf("e%d", i+1), Type: "next",
+			LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media, ClientWallMs: 1,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	humanSample := sampleIDByRep(t, st, sess.ID, 1, 1)
+	legacySample := sampleIDByRep(t, st, sess.ID, 1, 2)
+
+	checkSample := func(name, sampleID, wantVideo, wantLand string, wantVersion int, wantIDs bool) {
+		t.Helper()
+		_, items, total, err := st.Explorer(ctx, store.ExplorerQuery{
+			Category: "positive", Group: "sign", Limit: 50,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if total != 2 || len(items) != 2 {
+			t.Fatalf("%s: total=%d items=%+v", name, total, items)
+		}
+		it, ok := findItem(items, sampleID)
+		if !ok {
+			t.Fatalf("%s: sample not listed: %+v", name, items)
+		}
+		if it.VideoStatus != wantVideo || it.LandmarkStatus != wantLand || it.AssetVersion != wantVersion {
+			t.Fatalf("%s: status/version = %+v, want video=%s landmark=%s version=%d",
+				name, it, wantVideo, wantLand, wantVersion)
+		}
+		if wantIDs {
+			if it.MediaAssetID == "" || it.LandmarkAssetID == "" || it.CurrentClipPath == "" {
+				t.Fatalf("%s: current asset links missing: %+v", name, it)
+			}
+		} else if it.MediaAssetID != "" || it.LandmarkAssetID != "" || it.CurrentClipPath != "" {
+			t.Fatalf("%s: stale assets exposed as current: %+v", name, it)
+		}
+	}
+
+	// New layout: registered sample_version supplies the version for both clip
+	// and landmarks, for current and stale rows, despite human-readable names.
+	setSampleRow(t, st, humanSample, "reviewed", "ready", 1, 0, 1000)
+	alloc, err := st.AllocateClipName(ctx, humanSample)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v1 := 1
+	humanClip := store.ClipAssetRelPath(sess.ID, humanSample, 1, alloc)
+	humanLand := store.LandmarkAssetRelPath(sess.ID, humanSample, 1, alloc)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, SampleID: humanSample, Kind: "clip", RelPath: humanClip,
+		Bytes: 100, Format: "mp4", DurationMs: ptrI64(1000),
+		SampleVersion: &v1, AllocationID: alloc.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, SampleID: humanSample, Kind: "landmarks", RelPath: humanLand,
+		Bytes: 10, Format: "jsonl", SampleVersion: &v1, AllocationID: alloc.ID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Legacy layout: NULL sample_version keeps the historical -vN suffix fallback.
+	setSampleRow(t, st, legacySample, "reviewed", "ready", 1, 0, 1000)
+	legacyClip := "sessions/" + sess.ID + "/clips/" + legacySample + "-v1.mp4"
+	legacyLand := "sessions/" + sess.ID + "/landmarks/" + legacySample + "-v1.jsonl"
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, SampleID: legacySample, Kind: "clip", RelPath: legacyClip,
+		Bytes: 100, Format: "mp4", DurationMs: ptrI64(1000),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, SampleID: legacySample, Kind: "landmarks", RelPath: legacyLand,
+		Bytes: 10, Format: "jsonl",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	checkSample("human current", humanSample, "current", "current", 1, true)
+	checkSample("legacy current", legacySample, "current", "current", 1, true)
+
+	// Bump both samples: every asset becomes stale, but metadata/suffix-derived
+	// versions must remain the registered artifact version rather than 0.
+	setSampleRow(t, st, humanSample, "reviewed", "outdated", 2, 0, 1000)
+	setSampleRow(t, st, legacySample, "reviewed", "outdated", 2, 0, 1000)
+	checkSample("human stale", humanSample, "stale", "stale", 1, false)
+	checkSample("legacy stale", legacySample, "stale", "stale", 1, false)
+
+	// Storage rows also resolve stale physical assets from sample_version metadata.
+	var humanClipID, humanLandID string
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT id FROM media_assets WHERE relpath=?`, humanClip).Scan(&humanClipID); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT id FROM media_assets WHERE relpath=?`, humanLand).Scan(&humanLandID); err != nil {
+		t.Fatal(err)
+	}
+	_, storageItems, total, err := st.Explorer(ctx, store.ExplorerQuery{
+		Category: "storage", Group: "category", Limit: 50,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 4 || len(storageItems) != 4 {
+		t.Fatalf("storage: total=%d items=%+v", total, storageItems)
+	}
+	for _, id := range []string{humanClipID, humanLandID} {
+		it, ok := findItem(storageItems, id)
+		if !ok || it.AssetVersion != 1 {
+			t.Fatalf("storage metadata version for %s: %+v", id, it)
+		}
+	}
+}

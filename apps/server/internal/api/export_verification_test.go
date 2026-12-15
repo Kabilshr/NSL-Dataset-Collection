@@ -328,10 +328,11 @@ func TestVideosExportOnSyntheticStorage(t *testing.T) {
 	if clip.LandmarkPath != "" || clip.LandmarkFrames != 0 || clip.LandmarkSHA256 != "" {
 		t.Fatalf("videos export must not depend on landmarks: %+v", clip)
 	}
-	if !strings.Contains(filepath.ToSlash(clip.RelPath), "clips/") ||
-		!strings.Contains(clip.RelPath, safeTestName(p1.Code)) ||
-		!strings.Contains(clip.RelPath, "S1") {
-		t.Fatalf("clip path is not traceable to code/sign: %s", clip.RelPath)
+	if want := "clips/" + safeTestName(p1.Code) + "_Ka.mp4"; clip.RelPath != want {
+		t.Fatalf("clip path = %q, want allocated participant+label basename %q", clip.RelPath, want)
+	}
+	if strings.Contains(clip.RelPath, "S1") || strings.Contains(clip.RelPath, "-v") || strings.Contains(clip.RelPath, "_r") {
+		t.Fatalf("clip path leaked internal sign/version/repetition fragment: %s", clip.RelPath)
 	}
 	if strings.Contains(clip.RelPath, s2.ID) || strings.Contains(clip.RelPath, s3.ID) {
 		t.Fatalf("filtered session leaked into export: %s", clip.RelPath)

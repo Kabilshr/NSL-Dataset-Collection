@@ -434,7 +434,12 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	}
 	root, _ := a.Store.SessionVolumeRoot(ctx, s.SessionID)
 	srcAbs, _ := a.abs(root, src.RelPath)
-	outRel := filepath.ToSlash(filepath.Join("sessions", s.SessionID, "clips", fmt.Sprintf("%s-v%d.mp4", p.SampleID, s.Version)))
+	allocation, err := a.Store.AllocateClipName(ctx, p.SampleID)
+	if err != nil {
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
+		return err
+	}
+	outRel := store.ClipAssetRelPath(s.SessionID, s.ID, s.Version, allocation)
 	outAbs, _ := a.abs(root, outRel)
 	want := *s.EndMs - *s.StartMs
 	if p.StartMs != 0 || p.EndMs != 0 {
@@ -475,12 +480,13 @@ func (a *App) exportSampleClip(ctx context.Context, j store.Job) error {
 	if hashErr != nil {
 		return hashErr
 	}
-	if err := a.Store.DeleteSampleAssets(ctx, p.SampleID, "clip"); err != nil {
-		return err
-	}
+	// Keep earlier clip registrations and physical files for legacy/history
+	// reads. Current-version selection is by annotation-version metadata.
+	version := s.Version
 	if err := a.Store.InsertAsset(ctx, store.MediaAsset{
 		SessionID: s.SessionID, SampleID: p.SampleID, Kind: "clip", RelPath: outRel,
 		Bytes: info.Size(), SHA256: sum, DurationMs: &dur, Format: "mp4",
+		SampleVersion: &version, AllocationID: allocation.ID,
 	}); err != nil {
 		return err
 	}
@@ -519,7 +525,12 @@ func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
 	}
 	root, _ := a.Store.SessionVolumeRoot(ctx, s.SessionID)
 	featAbs, _ := a.abs(root, feat.RelPath)
-	outRel := filepath.ToSlash(filepath.Join("sessions", s.SessionID, "landmarks", fmt.Sprintf("%s-v%d.jsonl", p.SampleID, s.Version)))
+	allocation, aerr := a.Store.AllocateClipName(ctx, p.SampleID)
+	if aerr != nil {
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
+		return aerr
+	}
+	outRel := store.LandmarkAssetRelPath(s.SessionID, s.ID, s.Version, allocation)
 	outAbs, _ := a.abs(root, outRel)
 	if err := os.MkdirAll(filepath.Dir(outAbs), 0o755); err != nil {
 		return err
@@ -535,18 +546,23 @@ func (a *App) extractSampleLandmarks(ctx context.Context, j store.Job) error {
 		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "outdated")
 		return jobs.Permanent(errors.New("annotation changed during landmark processing"))
 	}
-	sum, _ := fileSHA256(outAbs)
+	sum, hashErr := fileSHA256(outAbs)
+	if hashErr != nil {
+		_ = a.Store.SetProcessingStateForVersion(ctx, p.SampleID, p.Version, "failed")
+		return hashErr
+	}
 	info, _ := os.Stat(outAbs)
 	var size int64
 	if info != nil {
 		size = info.Size()
 	}
-	if err := a.Store.DeleteSampleAssets(ctx, p.SampleID, "landmarks"); err != nil {
-		return err
-	}
+	// Retain earlier landmark registrations and physical files for version
+	// history; current-version selection uses media_assets.sample_version.
+	version := p.Version
 	if err := a.Store.InsertAsset(ctx, store.MediaAsset{
 		SessionID: s.SessionID, SampleID: p.SampleID, Kind: "landmarks", RelPath: outRel,
 		Bytes: size, SHA256: sum, Format: "jsonl", Model: feat.Model, ModelVersion: feat.ModelVersion,
+		SampleVersion: &version, AllocationID: allocation.ID,
 	}); err != nil {
 		return err
 	}
@@ -717,8 +733,12 @@ func (a *App) buildExport(ctx context.Context, j store.Job) (result error) {
 		}{SampleID: ex.SampleID, Reason: ex.Reason})
 	}
 	exported := 0
+	guard := newExportRowsGuard()
 	for _, row := range rows {
 		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := guard.claimSample(row.ID); err != nil {
 			return err
 		}
 		if row.LabelOrdinal == 0 && !exp.Filters.IncludeNegatives {
@@ -746,7 +766,14 @@ func (a *App) buildExport(ctx context.Context, j store.Job) (result error) {
 				trainingLabel = "UNKNOWN"
 			}
 		}
-		nameBase := fmt.Sprintf("%s_%s_r%d_%s", safeName(row.ParticipantCode), safeName(pick(trainingLabel, "sample")), row.RepetitionIndex, safeName(row.ID))
+		allocation, aerr := a.Store.AllocateClipName(ctx, row.ID)
+		if aerr != nil {
+			return fmt.Errorf("allocate clip name for %s: %w", row.ID, aerr)
+		}
+		nameBase := allocation.Token
+		if nameBase == "" || nameBase != filepath.Base(nameBase) || strings.ContainsAny(nameBase, `/\`) {
+			return fmt.Errorf("allocated clip name for %s is not a safe basename", row.ID)
+		}
 		inputRoot, err := a.Store.SessionVolumeRoot(ctx, row.SessionID)
 		if err != nil {
 			return fmt.Errorf("resolve source volume for %s: %w", row.ID, err)
@@ -758,8 +785,14 @@ func (a *App) buildExport(ctx context.Context, j store.Job) (result error) {
 		clipPathOut := filepath.Join(dirAbs, "clips", nameBase+".mp4")
 		// Reuse the current-version processed clip; never re-render silently.
 		if format == "videos" || format == "both" {
-			clipAsset, aerr := a.Store.Asset(ctx, row.SessionID, "clip", row.ID)
-			if aerr != nil || !strings.HasSuffix(clipAsset.RelPath, fmt.Sprintf("-v%d.mp4", row.Version)) {
+			clipRel = filepath.ToSlash(filepath.Join("clips", nameBase+".mp4"))
+			// The allocated basename must be unique within each export destination,
+			// including against a duplicate row for the same sample.
+			if err := guard.claimClipDestination(clipRel, row.ID); err != nil {
+				return err
+			}
+			clipAsset, aerr := a.Store.CurrentSampleAsset(ctx, row.SessionID, row.ID, "clip", row.Version)
+			if aerr != nil {
 				manifest.Excluded = append(manifest.Excluded, struct {
 					SampleID string `json:"sampleId"`
 					Reason   string `json:"reason"`
@@ -773,11 +806,14 @@ func (a *App) buildExport(ctx context.Context, j store.Job) (result error) {
 				return fmt.Errorf("copy clip %s: %w", row.ID, cerr)
 			}
 			clipSHA = clipAsset.SHA256
-			clipRel = filepath.ToSlash(filepath.Join("clips", nameBase+".mp4"))
 		}
 		if format == "landmarks" || format == "both" {
-			landAsset, aerr := a.Store.Asset(ctx, row.SessionID, "landmarks", row.ID)
-			if aerr != nil || !strings.HasSuffix(landAsset.RelPath, fmt.Sprintf("-v%d.jsonl", row.Version)) {
+			landRel = filepath.ToSlash(filepath.Join("landmarks", nameBase+".jsonl"))
+			if err := guard.claimLandmarkDestination(landRel, row.ID); err != nil {
+				return err
+			}
+			landAsset, aerr := a.Store.CurrentSampleAsset(ctx, row.SessionID, row.ID, "landmarks", row.Version)
+			if aerr != nil {
 				if format == "both" {
 					manifest.Excluded = append(manifest.Excluded, struct {
 						SampleID string `json:"sampleId"`
@@ -844,6 +880,50 @@ func (a *App) buildExport(ctx context.Context, j store.Job) (result error) {
 		return err
 	}
 	a.Bus.Publish("export", map[string]any{"exportId": exp.ID, "samples": exported})
+	return nil
+}
+
+// exportRowsGuard tracks logical samples and destination paths claimed while
+// assembling an export. Any repeated sample row or repeated destination is a
+// hard integrity failure, including a duplicate row for the same sample ID.
+type exportRowsGuard struct {
+	samples       map[string]bool
+	clipDests     map[string]string
+	landmarkDests map[string]string
+}
+
+func newExportRowsGuard() *exportRowsGuard {
+	return &exportRowsGuard{
+		samples:       map[string]bool{},
+		clipDests:     map[string]string{},
+		landmarkDests: map[string]string{},
+	}
+}
+
+func (g *exportRowsGuard) claimSample(sampleID string) error {
+	if sampleID == "" {
+		return errors.New("export candidate has empty sample id")
+	}
+	if g.samples[sampleID] {
+		return fmt.Errorf("duplicate sample %s in export candidates", sampleID)
+	}
+	g.samples[sampleID] = true
+	return nil
+}
+
+func (g *exportRowsGuard) claimClipDestination(rel, sampleID string) error {
+	return g.claimDestination(g.clipDests, "clip", rel, sampleID)
+}
+
+func (g *exportRowsGuard) claimLandmarkDestination(rel, sampleID string) error {
+	return g.claimDestination(g.landmarkDests, "landmark", rel, sampleID)
+}
+
+func (g *exportRowsGuard) claimDestination(dests map[string]string, kind, rel, sampleID string) error {
+	if prev, ok := dests[rel]; ok {
+		return fmt.Errorf("export %s destination %q collides between %s and %s", kind, rel, prev, sampleID)
+	}
+	dests[rel] = sampleID
 	return nil
 }
 
@@ -1023,21 +1103,6 @@ func slugify(s string) string {
 		out = out[:40]
 	}
 	return out
-}
-
-func safeName(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		if r == '/' || r == '\\' || r == ':' || r == '\x00' || r == ' ' {
-			b.WriteByte('_')
-		} else {
-			b.WriteRune(r)
-		}
-	}
-	if b.Len() == 0 {
-		return "item"
-	}
-	return b.String()
 }
 
 func orDefault(v, d string) string {

@@ -4,6 +4,30 @@ Accepted: React/Vite/Bun, Go, SQLite, FFmpeg, on-demand Python/uv/MediaPipe; loc
 configurable external storage; three parallel development subagents by default; one
 processing worker by default; no fixed trimming.
 
+## Human-readable generated clip filenames (2026-12-15)
+
+- Use `PARTICIPANT_LABEL.mp4` for the first distinct sample and persistent
+  `(1)`, `(2)`, … suffixes for subsequent samples under the same participant
+  and canonical vocabulary identity. Prefer the canonical English label, else
+  preserve the human-readable Nepali label; do not append internal vocabulary
+  IDs, repetition values, sample IDs, session IDs, or annotation versions.
+- Persist allocation per distinct sample and label identity in SQLite. Never
+  reclaim a sequence after rejection/removal from an export. A sample reuses
+  its allocation across annotation revisions; a corrected label acquires an
+  allocation for the corrected vocabulary identity while retaining the prior
+  allocation/history.
+- Keep coexisting physical versions under separate internal sample/version
+  directories with the same readable basename. New assets use explicit
+  `media_assets.sample_version`; legacy `-vN` registrations remain readable
+  through fallback matching. Do not rename historical files or rewrite
+  completed exports.
+- Keep the existing export folder structure and put the allocated basename
+  directly into video/landmark paths. Manifests/checksums bind the actual
+  exported bytes and paths; export remains copy/verify-only, never a clip render.
+- Filename allocation and publication are separate from approval and video
+  generation. Approval/edit behavior is unchanged; physical generation remains
+  explicit and version-gated.
+
 ## Recording-level playback freeze investigation (2026-12-15)
 
 - Do not add an FFmpeg-normalized review proxy based on the current evidence.

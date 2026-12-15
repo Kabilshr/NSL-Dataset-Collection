@@ -497,6 +497,7 @@ paths:
                 expectedVersion: { type: integer }
       responses:
         "200": { $ref: "#/components/responses/SampleDetail" }
+        "400": { $ref: "#/components/responses/Error" }
   /api/v1/sessions/{sessionId}/bulk-trim:
     post:
       tags: [sessions]
@@ -992,6 +993,8 @@ paths:
           content:
             application/json:
               schema: { $ref: "#/components/schemas/SampleDetail" }
+        "400":
+          $ref: "#/components/responses/Error"
         "409":
           $ref: "#/components/responses/Error"
   /api/v1/samples/{sampleId}/versions:
@@ -2022,6 +2025,13 @@ components:
         state: { $ref: "#/components/schemas/SampleState" }
         negativeClass: { $ref: "#/components/schemas/NegativeClass" }
         note: { type: string, maxLength: 2000 }
+        correctedLabel:
+          type: string
+          description: |
+            Corrected sign ID that must exist in the session's canonical
+            vocabulary snapshot; empty string restores the expected label.
+            Unknown IDs are rejected with 400 invalid_label before any
+            annotation revision or filename allocation commits.
     SampleVersion:
       type: object
       required: [sampleId, version, createdAtMs]

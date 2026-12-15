@@ -475,6 +475,8 @@ func mapStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "boundary_window", "the annotation is outside its trusted edit window", nil)
 	case errors.Is(err, store.ErrAnnotationConflict):
 		writeError(w, http.StatusConflict, "conflict", "annotation overlaps another active claim or a protected rejected attempt", nil)
+	case errors.Is(err, store.ErrInvalidLabel):
+		writeError(w, http.StatusBadRequest, "invalid_label", err.Error(), nil)
 	case errors.Is(err, store.ErrInvalidBoundary):
 		writeError(w, http.StatusBadRequest, "invalid_boundary", err.Error(), nil)
 	case errors.Is(err, store.ErrRepairConflict):

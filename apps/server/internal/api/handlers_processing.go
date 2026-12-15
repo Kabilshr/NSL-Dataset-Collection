@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"nslcollector/internal/store"
 )
@@ -32,33 +31,24 @@ func (s *Server) listSessionSamples(ctx context.Context, sessionID, state string
 	return out, nil
 }
 
-// currentClipSuffix is the version-keyed clip path suffix for a sample.
-func currentClipSuffix(smp store.Sample) string {
-	return fmt.Sprintf("-v%d.mp4", smp.Version)
-}
-
 // hasCurrentClip reports a registered clip rendered for the sample's current
-// annotation version with a validated duration. It does not require
-// processing_state "ready": a clip already valid for videos must stay usable
-// while an optional landmark job is queued or has failed.
+// annotation version with a validated duration. Current-version matching uses
+// authoritative asset metadata with legacy -vN suffix fallback, never the
+// human-readable basename alone. It does not require processing_state "ready":
+// a clip already valid for videos must stay usable while an optional landmark
+// job is queued or has failed.
 func (s *Server) hasCurrentClip(ctx context.Context, smp store.Sample) bool {
-	asset, err := s.App.Store.Asset(ctx, smp.SessionID, "clip", smp.ID)
+	asset, err := s.App.Store.CurrentSampleAsset(ctx, smp.SessionID, smp.ID, "clip", smp.Version)
 	if err != nil {
 		return false
 	}
-	if asset.DurationMs == nil || *asset.DurationMs <= 0 {
-		return false
-	}
-	return strings.HasSuffix(asset.RelPath, currentClipSuffix(smp))
+	return asset.DurationMs != nil && *asset.DurationMs > 0
 }
 
 // hasCurrentLandmarks reports a landmark asset sliced for the current version.
 func (s *Server) hasCurrentLandmarks(ctx context.Context, smp store.Sample) bool {
-	asset, err := s.App.Store.Asset(ctx, smp.SessionID, "landmarks", smp.ID)
-	if err != nil {
-		return false
-	}
-	return strings.HasSuffix(asset.RelPath, fmt.Sprintf("-v%d.jsonl", smp.Version))
+	_, err := s.App.Store.CurrentSampleAsset(ctx, smp.SessionID, smp.ID, "landmarks", smp.Version)
+	return err == nil
 }
 
 // handleProcess enqueues explicit, version-snapshot processing for approved

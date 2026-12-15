@@ -1,14 +1,11 @@
 package api
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"nslcollector/internal/store"
 )
@@ -74,40 +71,6 @@ func (s *Server) handleSampleVersions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"versions": vs})
 }
 
-// adoptClipIfValid registers an existing clip file when it matches the current
-// annotation version and decodes to the expected duration.
-func (s *Server) adoptClipIfValid(ctx context.Context, sample store.SampleDetail) (bool, error) {
-	if sample.StartMs == nil || sample.EndMs == nil {
-		return false, errors.New("no boundary")
-	}
-	root, err := s.App.Store.SessionVolumeRoot(ctx, sample.SessionID)
-	if err != nil {
-		return false, err
-	}
-	rel := fmt.Sprintf("sessions/%s/clips/%s-v%d.mp4", sample.SessionID, sample.ID, sample.Version)
-	abs, err := filepath.Join(root, filepath.FromSlash(rel)), error(nil)
-	if err != nil {
-		return false, err
-	}
-	info, err := os.Stat(abs)
-	if err != nil || info.Size() == 0 {
-		return false, errors.New("no clip file")
-	}
-	dur, err := s.App.Tools.ProbeDurationMs(ctx, abs)
-	if err != nil {
-		return false, err
-	}
-	want := *sample.EndMs - *sample.StartMs
-	if dur < want-750 || dur > want+750 {
-		return false, errors.New("duration mismatch")
-	}
-	_ = s.App.Store.DeleteSampleAssets(ctx, sample.ID, "clip")
-	return true, s.App.Store.InsertAsset(ctx, store.MediaAsset{
-		SessionID: sample.SessionID, SampleID: sample.ID, Kind: "clip", RelPath: rel,
-		Bytes: info.Size(), DurationMs: &dur, Format: "mp4",
-	})
-}
-
 // clipJobKey binds generation to the annotation version so a retry after a
 // trim always produces a fresh job instead of colliding with an older one.
 func clipJobKey(sampleID string, version int) string {
@@ -124,9 +87,8 @@ func (s *Server) handleSampleClip(w http.ResponseWriter, r *http.Request) {
 		mapStoreError(w, err)
 		return
 	}
-	expectedSuffix := fmt.Sprintf("-v%d.mp4", sample.Version)
-	asset, err := s.App.Store.Asset(ctx, sample.SessionID, "clip", sample.ID)
-	if err != nil || !strings.HasSuffix(asset.RelPath, expectedSuffix) {
+	asset, err := s.App.Store.CurrentSampleAsset(ctx, sample.SessionID, sample.ID, "clip", sample.Version)
+	if err != nil || asset.DurationMs == nil || *asset.DurationMs <= 0 {
 		writeError(w, http.StatusConflict, "state_invalid", "no processed clip for this annotation version; clip generation is an explicit processing action", nil)
 		return
 	}

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { copyFileSync, mkdirSync, readdirSync, renameSync, unlinkSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readdirSync, renameSync, unlinkSync, readFileSync, writeFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { chunk, defaultVolume, generateVideo, json, reviewFixture, sandbox, startRecording, until, vocabulary, type Server } from "./fixture";
 
@@ -327,12 +327,14 @@ test("automatic negative review and processing support UNKNOWN exports in all fo
       scope: "selected", sampleIds: [proposal.id], includeNegative: true,
     })).queued).toBe(1);
     await until(async () => (await server.api(samplePath)).processingState === "ready" || undefined, "processed negative");
+    let bothManifest: any;
     for (const format of ["videos", "landmarks", "both"]) {
       const entry = await server.post("/exports", {
         name: `Synthetic UNKNOWN ${format}`, filters: { format, includeNegatives: true, groupNegativesAsUnknown: true },
       });
       await until(async () => (await server.api(`/exports/${entry.id}`)).state === "succeeded" || undefined, `${format} export`);
       const manifest = await server.api(`/exports/${entry.id}/manifest`);
+      if (format === "both") bothManifest = manifest;
       expect(manifest.clips).toHaveLength(1);
       expect(manifest.clips[0]).toMatchObject({
         sampleId: proposal.id, trainingLabel: "UNKNOWN", negativeClass: "transition", annotationVersion: approved.version,
@@ -341,13 +343,33 @@ test("automatic negative review and processing support UNKNOWN exports in all fo
       expect(Boolean(manifest.clips[0].landmarkPath)).toBe(format !== "videos");
       expect(await server.post(`/exports/${entry.id}/validate`)).toMatchObject({ valid: true });
     }
-    const rel = `sessions/${id}/landmarks/${proposal.id}-v${approved.version}.jsonl`;
+    const registeredLandmark = new Database(box.db, { create: false, readwrite: true });
+    let rel: string;
+    let registeredBytes: number;
+    try {
+      const asset = registeredLandmark.query(
+        "SELECT relpath,bytes,sha256 FROM media_assets WHERE session_id=? AND kind='landmarks' AND relpath LIKE ? ORDER BY created_at_ms DESC LIMIT 1",
+      ).get(id, `%/${proposal.id}/v${approved.version}/%`) as { relpath: string; bytes: number; sha256: string } | null;
+      expect(asset).not.toBeNull();
+      expect(asset!.relpath).toContain(`/landmarks/${proposal.id}/v${approved.version}/`);
+      expect(bothManifest.clips[0]).toMatchObject({
+        sampleId: proposal.id, annotationVersion: approved.version,
+        landmarkSha256: asset!.sha256,
+      });
+      rel = asset!.relpath;
+      registeredBytes = asset!.bytes;
+    } finally {
+      registeredLandmark.close();
+    }
     const path = join(defaultVolume(box.dir), rel);
     const bytes = readFileSync(path);
+    expect(bytes.byteLength).toBeGreaterThan(0);
+    expect(bytes.byteLength).toBe(registeredBytes!);
     const index = bytes.indexOf(Buffer.from('"x":')) + 4;
     expect(index).toBeGreaterThan(3);
     bytes[index] = bytes[index] === 48 ? 49 : 48;
     writeFileSync(path, bytes);
+    expect(statSync(path).size).toBe(registeredBytes!);
     const entry = await server.post("/exports", { name: "Changed registered landmarks", filters: { format: "both", includeNegatives: true } });
     const failed = await until(async () => {
       const value = await server.api(`/exports/${entry.id}`);

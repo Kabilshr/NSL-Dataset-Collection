@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 
 	"nslcollector/internal/ids"
 )
@@ -127,6 +126,14 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 		if in.ExpectedVersion != version {
 			return ErrVersionConflict
 		}
+		var correctedLabel *string
+		if in.CorrectedLabel != nil {
+			validated, verr := validateCorrectedLabel(ctx, tx, sessionID, labelOrdinal, *in.CorrectedLabel)
+			if verr != nil {
+				return verr
+			}
+			correctedLabel = validated
+		}
 		sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
 		if err != nil {
 			return err
@@ -196,8 +203,8 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			newState = *in.State
 		}
 		newNeg, newLabel := curNeg, curLabel
-		if in.CorrectedLabel != nil {
-			newLabel = deref(in.CorrectedLabel)
+		if correctedLabel != nil {
+			newLabel = *correctedLabel
 		}
 		if in.NegativeClass != nil {
 			newNeg = *in.NegativeClass
@@ -208,7 +215,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 
 		changed := boundariesChanged ||
 			(in.Note != nil && *in.Note != curNote) ||
-			(in.CorrectedLabel != nil && *in.CorrectedLabel != curLabel) ||
+			(correctedLabel != nil && *correctedLabel != curLabel) ||
 			(in.NegativeClass != nil && *in.NegativeClass != curNeg) ||
 			(in.State != nil && *in.State != state)
 		if state == "invalid" || state == "skipped" {
@@ -274,7 +281,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			 corrected_label=COALESCE(?, corrected_label), edit_source=?,
 			 processing_state=CASE WHEN processing_state IN ('ready','queued','processing') THEN 'outdated' ELSE processing_state END,
 			 version=?, updated_at_ms=? WHERE id=?`,
-			nullInt64(newStart), nullInt64(newEnd), newState, in.NegativeClass, note, in.CorrectedLabel, provenance, newVersion, NowMs(), sampleID); err != nil {
+			nullInt64(newStart), nullInt64(newEnd), newState, in.NegativeClass, note, correctedLabel, provenance, newVersion, NowMs(), sampleID); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx,
@@ -502,9 +509,9 @@ func (s *Store) ResetAnnotation(ctx context.Context, sampleID string, expectedVe
 // Restoring the expected label is expressed as signID == expectedSignID and
 // stores corrected_label=” (documented semantics, no ambiguity).
 func (s *Store) CorrectLabel(ctx context.Context, sampleID, signID string, expectedVersion int) (SampleDetail, error) {
-	signID = strings.TrimSpace(signID)
+	signID = canonicalVocabularyText(signID)
 	if signID == "" {
-		return SampleDetail{}, errors.New("signId is required")
+		return SampleDetail{}, fmt.Errorf("%w: signId is required", ErrInvalidLabel)
 	}
 	var sessionID, corrected string
 	var version int
@@ -527,14 +534,14 @@ func (s *Store) CorrectLabel(ctx context.Context, sampleID, signID string, expec
 		sessionID, sampleID).Scan(&expectedID); err != nil {
 		return SampleDetail{}, fmt.Errorf("sample has no expected label: %w", err)
 	}
-	// Validate against the session's vocabulary snapshot.
-	var n int
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM session_labels WHERE session_id=? AND sign_id=?`, sessionID, signID).Scan(&n); err != nil {
+	// Validate against the session's canonical vocabulary snapshot (legacy
+	// import fallback only when the session has no snapshot rows).
+	_, _, found, err := resolveSessionSignLabels(ctx, s.db, sessionID, signID)
+	if err != nil {
 		return SampleDetail{}, err
 	}
-	if n == 0 {
-		return SampleDetail{}, fmt.Errorf("sign %q does not exist in the session vocabulary", signID)
+	if !found {
+		return SampleDetail{}, fmt.Errorf("%w: sign %q does not exist in the session vocabulary", ErrInvalidLabel, signID)
 	}
 	effectiveBefore := corrected
 	if effectiveBefore == "" {

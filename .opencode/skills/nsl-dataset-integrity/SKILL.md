@@ -49,7 +49,7 @@ Supporting technique skill: `sqlite-metadata`. Related:
   `fsync(dir)` → DB commit. `chunks.seq` is contiguous from 1; identical
   `(seq, sha256)` replays return `200`, a different hash `409`, a gap `422`.
   Recovery truncates at the first missing chunk and audits the action.
-- `media_assets` records `kind` (`source`, `clip`, `features`, `manifest`),
+- `media_assets` records `kind` (`source`, `clip`, `landmarks`, `features`, `manifest`),
   relative path, bytes, SHA-256, duration/format and model provenance.
   Processing is version-gated: a clip for an older version is `outdated` and
   cannot satisfy a newer annotation.

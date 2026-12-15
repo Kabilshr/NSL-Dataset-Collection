@@ -1,5 +1,107 @@
 # Project state
 
+## Human-readable generated clip filenames (2026-12-15)
+
+- Started from `d543ec9`; the sole pre-existing working-tree change is
+  `opencode.jsonc`. Preserve it. Playback fixes are committed and out of scope.
+- User authorized new naming/allocation behavior, but explicitly forbids live
+  historical-file migration, live DB mutation during tests, and remote push.
+  Automated work must use synthetic databases/storage only.
+- Read-only exploration found clips currently at
+  `sessions/<session>/clips/<sample>-v<version>.mp4`; jobs remain keyed by
+  sample/version. `media_assets` tracks registered paths/checksums. Exports
+  currently append repetition and sample ID to participant/label names and use
+  manifest-v3. Current-version checks in processing, sample handlers, Explorer
+  store queries/filters infer version from `-vN`, so those consumers must use
+  authoritative asset metadata after basename changes. Explorer storage
+  structure was inspected only at directory level; no research-file contents
+  were accessed.
+- Backend owns the primary implementation in `apps/server`; it has been given
+  the discovered consumers and the constraints to preserve legacy assets,
+  sample/version history, immutable exports and `opencode.jsonc`. Coordinator
+  owns this state log and decision log. Frontend changes are conditional on the
+  backend contract and whether names are already derived from registered paths.
+- Relevant applied guidance: `nsl-dataset-integrity`, `nsl-video-processing`,
+  `nsl-dataset-privacy`, `nsl-dataset-ml-readiness`, `golang-database`,
+  `golang-concurrency`, `golang-testing`, `test-driven-development`, and
+  `property-based-testing`. No skills were installed.
+- Evidence so far: HEAD `d543ec9`; `git status --short` reports only
+  ` M opencode.jsonc`; recent history includes playback fix `e0db69c`. No code
+  or live research data changed at phase start.
+- Backend first pass (synthetic Go tests reported by agent) added migration 9,
+  a persistent allocation table, asset version metadata, legacy suffix fallback
+  and export path changes. Coordinator diff inspection found it does **not**
+  satisfy the requested filename contract: it keys one allocation per
+  participant+vocabulary (not per distinct sample), emits repetition/version
+  tokens and includes vocabulary ID, and leaves version suffixes in basenames.
+  That would collide across repetitions and expose forbidden internal/version
+  fragments. Do not accept or merge this design as-is.
+- The backend revision now uses per-distinct-sample sequence allocation under
+  participant + canonical vocabulary identity; exact
+  `PARTICIPANT_LABEL(2).mp4` style basenames; same basename in separate
+  sample/version directories; durable label-correction allocations; and a
+  synthetic schema-v8 upgrade test. No frontend changes were needed because
+  Explorer/export UI already derives names from registered paths/manifests.
+- Coordinator loaded `differential-review` and
+  `verification-before-completion`. Independent checks: `git diff --check`
+  passed; `go test ./... -count=1` passed all server packages; `go vet ./...`
+  exited 0; `go test -race ./internal/store -run
+  'TestClipName|TestMigrationFromV8' -count=1` passed; `bun run test` passed
+  contracts (63 paths), typecheck, Go tests/vet, and 356 web tests.
+- `bun run qa:recovery` passed 13/13. `bun run build` passed; Vite emitted the
+  pre-existing mixed static/dynamic `recording/browser.ts` import warning.
+  Focused browser acceptance for explicit processing, export validation and
+  Explorer snapshot preview passed 1/1 direct and 1/1 through `bun run start`.
+  `gofmt -l` returned no files; `git diff --check` passed after documentation
+  updates.
+- Updated `nsl-video-processing` and `nsl-dataset-privacy` skill contracts and
+  recorded the naming decision in `docs/DECISIONS.md`. No frontend code changes
+  were required; existing screens derive names from API paths/manifests.
+- At that stage, remaining checks were reviewer findings, final acceptance,
+  staged-diff inspection, and task-only commit. Existing exports and historical
+  files remain untouched; no live DB was migrated. No commit yet.
+- Independent read-only reviewer returned. It confirmed the naming/allocation,
+  legacy asset fallback, version metadata and export byte-check positives, and
+  found relevant blockers: source-asset join can duplicate logical export
+  samples; Unicode `strings.ToLower` misses full case-fold collisions; direct
+  `PATCH correctedLabel` bypasses canonical-label validation; migration 9 can
+  leave partial DDL; and production landmark regeneration deletes prior
+  registrations while the format-both test fabricates a different path. These
+  have been assigned back to backend for scoped remediation and regressions.
+  Reviewer also identified a pre-existing export directory-rename/DB-commit
+  crash window, not introduced by this naming change; retain as a separate
+  limitation unless safely addressed without widening scope.
+- Backend reports those five remediation items implemented; coordinator has
+  independently inspected the changed allocation, migration, landmark
+  extraction, and export-candidate code. Fresh verification after remediation:
+  `go test ./... -count=1`; `go vet ./...`; focused store race tests for naming,
+  migration, duplicate source rows and corrected-label validation;
+  `bun run test` (contracts, typecheck, all Go tests/vet, 356 web tests);
+  `bun run qa:recovery` (13/13); `bun run build`; and the focused processing,
+  export-validation and Explorer browser case (1/1 direct, 1/1 served).
+  Build retains the pre-existing Vite mixed static/dynamic import warning.
+- Follow-up review found two additional gaps: the recovery tamper test used a
+  legacy landmark path, and Explorer showed version 0 for stale human-readable
+  assets. The recovery test now resolves the registered current path and checks
+  the manifest checksum plus same-size tampering; Explorer now reads version
+  metadata for stale clip and landmark assets, with legacy `-vN` fallback tests.
+  After removing that helper, `bun run build` passed (pre-existing Vite mixed
+  static/dynamic import warning), `bun run test` passed (63 contract paths,
+  typecheck, all Go tests/vet, 356 web tests), sequential `bun run qa:recovery`
+  passed 13/13 (78 assertions), and focused processing/export/Explorer browser
+  acceptance passed 1/1 direct and 1/1 served. An earlier recovery run
+  overlapped with `bun run test` and failed 5/13 at isolated-server startup;
+  the later sequential run passed with assertions/timeouts unchanged. A second
+  independent read-only review closed all seven reviewed findings. It also
+  identified an unreachable legacy clip-adoption helper that still encoded the
+  obsolete UUID/version path; repository search found no callers, so it was
+  removed.
+- Reviewer noted conditional malformed legacy vocabulary rows; no live database
+  was inspected, so their presence is unknown. The existing export publication
+  crash window remains out of scope. No live DB or participant asset was
+  accessed or modified. Remaining: inspect staged contents once more, update
+  this state with the commit, then finish without pushing.
+
 ## Targeted playback investigation — user-specified 42.086 s recording (2026-12-15)
 
 - Began from `0857dae`; prior timeline-draft fix and playback investigation are

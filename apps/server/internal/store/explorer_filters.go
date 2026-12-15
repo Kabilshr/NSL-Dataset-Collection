@@ -1,6 +1,7 @@
 package store
 
 import (
+	"database/sql"
 	"fmt"
 	"strconv"
 	"strings"
@@ -99,8 +100,18 @@ func normalizeExplorerFilters(q *ExplorerQuery) error {
 	return nil
 }
 
-// assetVersionFromRel reads the -vN suffix the pipeline writes into clip and
-// landmark file names. It is display/provenance metadata only; it never
+// assetVersion resolves the display annotation version for a registered
+// artifact: authoritative sample_version metadata wins, and NULL legacy rows
+// fall back to the historical -vN filename suffix.
+func assetVersion(version sql.NullInt64, rel string) int {
+	if version.Valid && version.Int64 > 0 {
+		return int(version.Int64)
+	}
+	return assetVersionFromRel(rel)
+}
+
+// assetVersionFromRel reads the -vN suffix the pipeline writes into legacy clip
+// and landmark file names. It is display/provenance metadata only; it never
 // resolves a path or proves a file exists.
 func assetVersionFromRel(rel string) int {
 	base := rel
@@ -126,12 +137,24 @@ func explorerSignExpr(sample, label string) string {
 		ELSE COALESCE(` + label + `.sign_id,'') END`
 }
 
+// assetVersionMatchSQL matches an asset to a sample's annotation version using
+// authoritative metadata when present, with the legacy -vN filename suffix as
+// the migration fallback for historical rows.
+func assetVersionMatchSQL(asset, sample, kind string) string {
+	ext := "mp4"
+	if kind == "landmarks" {
+		ext = "jsonl"
+	}
+	return `(` + asset + `.sample_version = ` + sample + `.version OR
+		(` + asset + `.sample_version IS NULL AND ` + asset + `.relpath LIKE '%-v'||` + sample + `.version||'.` + ext + `'))`
+}
+
 // sampleClipCurrentExpr reports whether a clip rendered for the sample's current
-// annotation version is registered. The version is carried in the registered
-// file name, which is the only per-version marker the schema stores.
+// annotation version is registered. New rows carry sample_version metadata;
+// legacy rows fall back to the historical -vN filename suffix.
 func sampleClipCurrentExpr(sample string) string {
 	return `EXISTS (SELECT 1 FROM media_assets ma_cc WHERE ma_cc.sample_id=` + sample + `.id
-		AND ma_cc.kind='clip' AND ma_cc.relpath LIKE '%-v'||` + sample + `.version||'.mp4')`
+		AND ma_cc.kind='clip' AND ` + assetVersionMatchSQL("ma_cc", sample, "clip") + `)`
 }
 
 func sampleClipAnyExpr(sample string) string {
@@ -141,7 +164,7 @@ func sampleClipAnyExpr(sample string) string {
 
 func sampleLandmarkCurrentExpr(sample string) string {
 	return `EXISTS (SELECT 1 FROM media_assets ma_lc WHERE ma_lc.sample_id=` + sample + `.id
-		AND ma_lc.kind='landmarks' AND ma_lc.relpath LIKE '%-v'||` + sample + `.version||'.jsonl')`
+		AND ma_lc.kind='landmarks' AND ` + assetVersionMatchSQL("ma_lc", sample, "landmarks") + `)`
 }
 
 func sampleLandmarkAnyExpr(sample string) string {
@@ -283,11 +306,11 @@ func storageAssetCurrentExpr(video bool) string {
 	if video {
 		return `(ma.kind='source' OR (ma.kind='clip' AND EXISTS (
 			SELECT 1 FROM samples smv WHERE smv.id=ma.sample_id
-			AND ma.relpath LIKE '%-v'||smv.version||'.mp4')))`
+			AND ` + assetVersionMatchSQL("ma", "smv", "clip") + `)))`
 	}
 	return `(ma.kind='features' OR (ma.kind='landmarks' AND EXISTS (
 		SELECT 1 FROM samples smv WHERE smv.id=ma.sample_id
-		AND ma.relpath LIKE '%-v'||smv.version||'.jsonl')))`
+		AND ` + assetVersionMatchSQL("ma", "smv", "landmarks") + `)))`
 }
 
 // storageKindStatusCond filters storage rows by artifact modality or

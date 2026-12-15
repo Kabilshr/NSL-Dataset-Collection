@@ -76,8 +76,9 @@ type ExplorerItem struct {
 	VideoStatus    string `json:"videoStatus,omitempty"`
 	LandmarkStatus string `json:"landmarkStatus,omitempty"`
 
-	// AssetVersion is the -vN version carried by the selected artifact file. It
-	// is display metadata and does not prove the file is readable.
+	// AssetVersion is the selected artifact's annotation version: the registered
+	// sample_version metadata when present, otherwise the legacy -vN filename
+	// suffix. It is display metadata and does not prove the file is readable.
 	AssetVersion int `json:"assetVersion,omitempty"`
 
 	// Internal presence-check inputs. These are never serialised: the API stats
@@ -374,12 +375,12 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		CASE WHEN lc.id IS NULL THEN 0 ELSE 1 END AS hl` + from + `
 		LEFT JOIN media_assets cc ON cc.id = (SELECT id FROM media_assets
 			WHERE sample_id=sm.id AND kind='clip'
-			AND relpath LIKE '%-v'||sm.version||'.mp4'
-			ORDER BY created_at_ms DESC, id DESC LIMIT 1)
+			AND ` + assetVersionMatchSQL("media_assets", "sm", "clip") + `
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1)
 		LEFT JOIN media_assets lc ON lc.id = (SELECT id FROM media_assets
 			WHERE sample_id=sm.id AND kind='landmarks'
-			AND relpath LIKE '%-v'||sm.version||'.jsonl'
-			ORDER BY created_at_ms DESC, id DESC LIMIT 1)
+			AND ` + assetVersionMatchSQL("media_assets", "sm", "landmarks") + `
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1)
 		WHERE ` + baseWhere
 	folderQ := `WITH members AS (` + members + `)
 		SELECT k, MIN(n) AS n, COUNT(*) AS c,
@@ -427,25 +428,31 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 	itemFrom := from + `
 		LEFT JOIN media_assets cc ON cc.id = (SELECT id FROM media_assets
 			WHERE sample_id=sm.id AND kind='clip'
-			AND relpath LIKE '%-v'||sm.version||'.mp4'
-			ORDER BY created_at_ms DESC, id DESC LIMIT 1)
+			AND ` + assetVersionMatchSQL("media_assets", "sm", "clip") + `
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1)
 		LEFT JOIN media_assets lc ON lc.id = (SELECT id FROM media_assets
 			WHERE sample_id=sm.id AND kind='landmarks'
-			AND relpath LIKE '%-v'||sm.version||'.jsonl'
-			ORDER BY created_at_ms DESC, id DESC LIMIT 1)`
+			AND ` + assetVersionMatchSQL("media_assets", "sm", "landmarks") + `
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1)`
 	itemSelect := `SELECT sm.id, sm.session_id, p.code,
 		COALESCE(sl.sign_id,''),
 		` + sampleSignExpr + `, ` + sampleLabelExpr + `, ` + sampleLabelEnExpr + `, sm.negative_class,
 		sm.repetition_index, sm.state, sm.start_ms, sm.end_ms, sm.version, sm.processing_state,
 		sm.created_at_ms, sm.updated_at_ms,
-		cc.id, cc.bytes, lc.id, cc.relpath,
+		cc.id, cc.bytes, lc.id, cc.relpath, cc.sample_version,
 		CASE WHEN cc.id IS NULL THEN (SELECT relpath FROM media_assets
 			WHERE sample_id=sm.id AND kind='clip'
-			ORDER BY created_at_ms DESC, id DESC LIMIT 1) END,
-		lc.relpath,
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1) END,
+		CASE WHEN cc.id IS NULL THEN (SELECT sample_version FROM media_assets
+			WHERE sample_id=sm.id AND kind='clip'
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1) END,
+		lc.relpath, lc.sample_version,
 		CASE WHEN lc.id IS NULL THEN (SELECT relpath FROM media_assets
 			WHERE sample_id=sm.id AND kind='landmarks'
-			ORDER BY created_at_ms DESC, id DESC LIMIT 1) END`
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1) END,
+		CASE WHEN lc.id IS NULL THEN (SELECT sample_version FROM media_assets
+			WHERE sample_id=sm.id AND kind='landmarks'
+			ORDER BY created_at_ms DESC, rowid DESC LIMIT 1) END`
 	durationExpr := "(COALESCE(sm.end_ms,0)-COALESCE(sm.start_ms,0))"
 	order := explorerOrder(q.Sort, explorerSortCols{
 		created: "sm.created_at_ms", name: sampleLabelExpr, size: durationExpr, duration: durationExpr,
@@ -462,7 +469,8 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		var it ExplorerItem
 		var start, end, updated sql.NullInt64
 		var clipID, landID sql.NullString
-		var clipBytes sql.NullInt64
+		var clipBytes, clipVersion, landVersion sql.NullInt64
+		var anyClipVersion, anyLandVersion sql.NullInt64
 		var expectedSign string
 		var clipCurrent, clipAny, landCurrent, landAny bool
 		var currentClipRel, anyClipRel, currentLandRel, anyLandRel sql.NullString
@@ -471,7 +479,8 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 			&it.SignID, &it.LabelNe, &it.LabelEn, &it.NegativeClass,
 			&it.RepetitionIndex, &it.State, &start, &end, &it.Version, &it.ProcessingState,
 			&it.CreatedAtMs, &updated, &clipID, &clipBytes, &landID, &currentClipRel,
-			&anyClipRel, &currentLandRel, &anyLandRel); err != nil {
+			&clipVersion, &anyClipRel, &anyClipVersion, &currentLandRel, &landVersion,
+			&anyLandRel, &anyLandVersion); err != nil {
 			rows.Close()
 			return nil, nil, 0, err
 		}
@@ -505,13 +514,13 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 		it.CurrentLandmarkPath = currentLandRel.String
 		switch {
 		case currentClipRel.Valid:
-			it.AssetVersion = assetVersionFromRel(currentClipRel.String)
+			it.AssetVersion = assetVersion(clipVersion, currentClipRel.String)
 		case anyClipRel.Valid:
-			it.AssetVersion = assetVersionFromRel(anyClipRel.String)
+			it.AssetVersion = assetVersion(anyClipVersion, anyClipRel.String)
 		case currentLandRel.Valid:
-			it.AssetVersion = assetVersionFromRel(currentLandRel.String)
+			it.AssetVersion = assetVersion(landVersion, currentLandRel.String)
 		case anyLandRel.Valid:
-			it.AssetVersion = assetVersionFromRel(anyLandRel.String)
+			it.AssetVersion = assetVersion(anyLandVersion, anyLandRel.String)
 		}
 		if clipID.Valid && clipID.String != "" {
 			it.MediaAssetID = clipID.String
@@ -943,7 +952,7 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 		LEFT JOIN samples sms ON sms.id=ma.sample_id
 		LEFT JOIN session_labels sls ON sls.session_id=sms.session_id AND sls.ordinal=sms.label_ordinal`
 	itemQ := `SELECT ma.id, s.id, p.code, ma.kind, ma.relpath, ma.bytes, ma.sha256, ma.duration_ms,
-		ma.format, ma.created_at_ms,
+		ma.format, ma.created_at_ms, ma.sample_version,
 		COALESCE(NULLIF(sms.corrected_label,''), NULLIF(sls.sign_id,''), NULLIF(sms.negative_class,'')),
 		v.free_bytes,
 		COALESCE(sms.id,''), COALESCE(sms.version,0), COALESCE(sms.repetition_index,0),
@@ -967,12 +976,12 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 	for rows.Next() {
 		var it ExplorerItem
 		var rel, sha, sampleID string
-		var dur, free sql.NullInt64
+		var dur, free, assetVersion sql.NullInt64
 		var sign sql.NullString
 		var version, repetition int
 		var clipCurrent, clipAny, landCurrent, landAny int
 		if err := rows.Scan(&it.ID, &it.SessionID, &it.ParticipantCode, &it.Kind, &rel, &it.SizeBytes,
-			&sha, &dur, &it.Format, &it.CreatedAtMs, &sign, &free,
+			&sha, &dur, &it.Format, &it.CreatedAtMs, &assetVersion, &sign, &free,
 			&sampleID, &version, &repetition,
 			&clipCurrent, &clipAny, &landCurrent, &landAny); err != nil {
 			rows.Close()
@@ -993,7 +1002,11 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 			it.LandmarkStatus = assetStatus(landCurrent != 0, landAny != 0)
 		}
 		if it.Kind == "clip" || it.Kind == "landmarks" {
-			it.AssetVersion = assetVersionFromRel(rel)
+			if assetVersion.Valid && assetVersion.Int64 > 0 {
+				it.AssetVersion = int(assetVersion.Int64)
+			} else {
+				it.AssetVersion = assetVersionFromRel(rel)
+			}
 		}
 		it.Name = filepath.Base(rel)
 		it.MediaAssetID = it.ID
@@ -1015,14 +1028,8 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 // AssetByID returns a registered asset. Explorer media endpoints accept only
 // this lookup; no caller-supplied paths are ever resolved.
 func (s *Store) AssetByID(ctx context.Context, id string) (MediaAsset, error) {
-	var a MediaAsset
-	var dur sql.NullInt64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT id, session_id, COALESCE(sample_id,''), kind, relpath, bytes, sha256, duration_ms, format, model, model_version
-		 FROM media_assets WHERE id=?`, id).
-		Scan(&a.ID, &a.SessionID, &a.SampleID, &a.Kind, &a.RelPath, &a.Bytes, &a.SHA256, &dur, &a.Format, &a.Model, &a.ModelVersion)
-	a.DurationMs = toNullInt64(dur)
-	return a, err
+	return scanMediaAsset(s.db.QueryRowContext(ctx,
+		`SELECT `+mediaAssetCols+` FROM media_assets WHERE id=?`, id))
 }
 
 func MediaMime(kind, format, rel string) string {

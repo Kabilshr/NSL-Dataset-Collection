@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"nslcollector/internal/media"
@@ -25,7 +26,8 @@ func TestBuildExportRejectsTamperedClip(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer st.Close()
-	if _, err := st.EnsureDefaultVolume(ctx, dir); err != nil {
+	vol, err := st.EnsureDefaultVolume(ctx, dir)
+	if err != nil {
 		t.Fatal(err)
 	}
 	p, err := st.CreateParticipant(ctx, "", "")
@@ -60,7 +62,7 @@ func TestBuildExportRejectsTamperedClip(t *testing.T) {
 	}
 
 	clipRel := filepath.ToSlash(filepath.Join("sessions", sess.ID, "clips", sampleID+"-v1.mp4"))
-	clipAbs := filepath.Join(dir, filepath.FromSlash(clipRel))
+	clipAbs := filepath.Join(vol.RootPath, filepath.FromSlash(clipRel))
 	body := []byte("synthetic clip body")
 	writeFile(t, clipAbs, body)
 	wrong := sha256.Sum256([]byte("different registered body"))
@@ -89,8 +91,8 @@ func TestBuildExportRejectsTamperedClip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.State != "failed" || got.LastError == "" {
-		t.Fatalf("failed export not recorded: %+v", got)
+	if got.State != "failed" || got.LastError == "" || !strings.Contains(got.LastError, "checksum differs from registration") {
+		t.Fatalf("failed export not recorded with checksum reason: %+v", got)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "exports", ".pending-"+exp.ID)); !os.IsNotExist(err) {
 		t.Fatalf("staging directory left behind: %v", err)

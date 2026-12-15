@@ -51,9 +51,24 @@ contracts, paths and acceptance evidence.
   sets processing `failed`.
 - Post-cut validation requires a non-empty file, a successful probe, and
   `|actual - requested| <= 120 ms`; otherwise remove the clip and mark failed.
-- Clip path: `sessions/<id>/clips/<sample>-v<version>.mp4`. Features:
-  `sessions/<id>/features/features-v1.jsonl`. Landmark slice:
-  `sessions/<id>/landmarks/<sample>-v<version>.jsonl`.
+- Clip filename: `PARTICIPANT_LABEL.mp4`, followed by persistent `(1)`, `(2)`,
+  … for further distinct samples under the same participant + canonical
+  vocabulary identity. English label is used when available, otherwise the
+  original human-readable Nepali label. Repetition, sample ID and annotation
+  version are not in the basename; they remain in SQLite/manifest metadata.
+- New clips are stored at
+  `sessions/<session>/clips/<sample>/v<version>/<allocated-basename>.mp4`.
+  Version-specific directories preserve earlier physical assets while keeping
+  the same readable basename. `media_assets.sample_version` is authoritative
+  for new assets; NULL-version legacy rows retain `-vN` suffix matching.
+- Landmark slices use
+  `sessions/<session>/landmarks/<sample>/v<version>/<allocated-basename>.jsonl`
+  and record `sample_version` plus the filename allocation in `media_assets`.
+  Historical landmark files and registrations are retained. Features:
+  `sessions/<id>/features/features-v1.jsonl`.
+- New exports use the exact allocated basename in their existing `clips/` and
+  `landmarks/` folders. Manifests and checksums reference those actual paths;
+  completed exports are immutable.
 - `clipLandmarks` keeps `startMs <= tMs < endMs` (half-open), rebases `tMs`,
   and adds `sourceTMs` and `clipStartMs`. Keep the original source timestamps in
   provenance.

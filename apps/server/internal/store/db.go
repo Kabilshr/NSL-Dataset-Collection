@@ -128,6 +128,38 @@ var migrations = []struct {
 		CREATE INDEX IF NOT EXISTS idx_media_assets_sample_kind_created
 			ON media_assets(sample_id, kind, created_at_ms);
 	`},
+	// Human-readable clip names are allocated per distinct sample under one
+	// participant + canonical vocabulary identity, with a persistent integer
+	// filename sequence that is never reclaimed. The allocation row also keeps
+	// the original vocabulary id and both original labels as provenance.
+	// Asset registration records the annotation version and allocation that
+	// produced it; legacy rows keep NULL and are matched by their -vN suffix.
+	{9, `
+		CREATE TABLE IF NOT EXISTS clip_filename_allocations (
+			id TEXT PRIMARY KEY,
+			participant_id TEXT NOT NULL REFERENCES participants(id) ON DELETE CASCADE,
+			vocabulary_key TEXT NOT NULL,
+			vocabulary_id TEXT NOT NULL DEFAULT '',
+			sample_id TEXT NOT NULL REFERENCES samples(id) ON DELETE CASCADE,
+			filename_sequence INTEGER NOT NULL,
+			label_ne TEXT NOT NULL DEFAULT '',
+			label_en TEXT NOT NULL DEFAULT '',
+			display_label TEXT NOT NULL,
+			token TEXT NOT NULL,
+			token_folded TEXT NOT NULL UNIQUE,
+			created_at_ms INTEGER NOT NULL,
+			UNIQUE (participant_id, vocabulary_key, sample_id),
+			UNIQUE (participant_id, vocabulary_key, filename_sequence)
+		);
+		CREATE INDEX IF NOT EXISTS idx_clip_filename_allocations_participant_vocab
+			ON clip_filename_allocations(participant_id, vocabulary_key, filename_sequence);
+		CREATE INDEX IF NOT EXISTS idx_clip_filename_allocations_sample
+			ON clip_filename_allocations(sample_id);
+		ALTER TABLE media_assets ADD COLUMN sample_version INTEGER;
+		ALTER TABLE media_assets ADD COLUMN clip_allocation_id TEXT REFERENCES clip_filename_allocations(id);
+		CREATE INDEX IF NOT EXISTS idx_media_assets_sample_version
+			ON media_assets(sample_id, kind, sample_version, created_at_ms);
+	`},
 }
 
 func (s *Store) migrate() error {
@@ -142,14 +174,30 @@ func (s *Store) migrate() error {
 		if m.version <= current {
 			continue
 		}
-		if _, err := s.db.Exec(m.sql); err != nil {
+		if err := s.applyMigration(m.version, m.sql); err != nil {
 			return fmt.Errorf("migration %d: %w", m.version, err)
-		}
-		if _, err := s.db.Exec(`INSERT INTO schema_migrations(version, applied_at_ms) VALUES(?, ?)`, m.version, NowMs()); err != nil {
-			return err
 		}
 	}
 	return nil
+}
+
+// applyMigration executes one additive migration and its schema_migrations
+// marker in a single SQLite transaction, so a failure can never leave a
+// partially applied schema or an unrecorded version behind.
+func (s *Store) applyMigration(version int, statement string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	if _, err := tx.Exec(statement); err != nil {
+		tx.Rollback()
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO schema_migrations(version, applied_at_ms) VALUES(?, ?)`, version, NowMs()); err != nil {
+		tx.Rollback()
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) tx(ctx context.Context, fn func(*sql.Tx) error) error {

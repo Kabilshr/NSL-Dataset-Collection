@@ -106,15 +106,15 @@ func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) 
 	d.Sample.EffectiveLabelNe = sm.LabelNe
 	d.Sample.EffectiveLabelEn = sm.ExpectedLabelEn
 	if sm.CorrectedLabel != "" {
-		d.Sample.EffectiveSignID = sm.CorrectedLabel
-		var en, ne string
-		if err := s.db.QueryRowContext(ctx,
-			`SELECT vi.label_ne, vi.label_en FROM vocabulary_items vi
-			 JOIN vocabulary_imports vii ON vii.id = vi.import_id
-			 JOIN sessions s ON s.vocabulary_import_id = vii.id
-			 WHERE s.id=? AND vi.sign_id=?`, sm.SessionID, sm.CorrectedLabel).Scan(&ne, &en); err == nil {
-			d.Sample.EffectiveLabelNe = ne
-			d.Sample.EffectiveLabelEn = en
+		corrected := canonicalVocabularyText(sm.CorrectedLabel)
+		ne, en, found, cerr := resolveSessionSignLabels(ctx, s.db, sm.SessionID, corrected)
+		if cerr != nil {
+			return d, cerr
+		}
+		if found {
+			d.Sample.EffectiveSignID = corrected
+			d.Sample.EffectiveLabelNe = canonicalVocabularyText(ne)
+			d.Sample.EffectiveLabelEn = canonicalVocabularyText(en)
 		}
 	}
 	var anchorEvent string
@@ -130,10 +130,8 @@ func (s *Store) GetSample(ctx context.Context, id string) (SampleDetail, error) 
 		sm.SessionID).Scan(&rel, &model, &modelVersion); err == nil {
 		d.FeaturesPath, d.Model, d.FeaturesVersion = rel, model, modelVersion
 	}
-	var clip string
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT relpath FROM media_assets WHERE sample_id=? AND kind='clip' ORDER BY created_at_ms DESC LIMIT 1`, id).Scan(&clip); err == nil {
-		d.ClipPath = clip
+	if clipAsset, cerr := s.CurrentSampleAsset(ctx, sm.SessionID, id, "clip", sm.Version); cerr == nil {
+		d.ClipPath = clipAsset.RelPath
 	}
 	d.Versions, _ = s.SampleVersions(ctx, id)
 	one := []Sample{d.Sample}
@@ -297,26 +295,28 @@ type ExportRow struct {
 }
 
 // resolveEffective fills effective labels from the corrected sign when present,
-// falling back to the expected session snapshot.
-func (s *Store) resolveEffective(ctx context.Context, row *ExportRow) {
+// falling back to the expected session snapshot. It uses the same canonical
+// snapshot/legacy-import resolution as filename allocation so manifest labels
+// and allocated basenames cannot disagree.
+func (s *Store) resolveEffective(ctx context.Context, row *ExportRow) error {
 	row.EffectiveSignID = row.SignID
 	row.EffectiveLabelNe = row.LabelNe
 	row.EffectiveLabelEn = row.LabelEn
 	if row.CorrectedLabel == "" {
-		return
+		return nil
 	}
-	var ne, en string
-	err := s.db.QueryRowContext(ctx,
-		`SELECT vi.label_ne, vi.label_en FROM vocabulary_items vi
-		 JOIN sessions s ON s.vocabulary_import_id = vi.import_id
-		 WHERE s.id=? AND vi.sign_id=? LIMIT 1`,
-		row.SessionID, row.CorrectedLabel).Scan(&ne, &en)
+	corrected := canonicalVocabularyText(row.CorrectedLabel)
+	ne, en, found, err := resolveSessionSignLabels(ctx, s.db, row.SessionID, corrected)
 	if err != nil {
-		return
+		return err
 	}
-	row.EffectiveSignID = row.CorrectedLabel
-	row.EffectiveLabelNe = ne
-	row.EffectiveLabelEn = en
+	if !found {
+		return fmt.Errorf("%w: sign %q does not exist in the session vocabulary", ErrInvalidLabel, corrected)
+	}
+	row.EffectiveSignID = corrected
+	row.EffectiveLabelNe = canonicalVocabularyText(ne)
+	row.EffectiveLabelEn = canonicalVocabularyText(en)
+	return nil
 }
 
 // exportSessionCheck caches the timeline evidence used to reject reviewed rows
@@ -439,7 +439,11 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 		JOIN sessions s ON s.id = sm.session_id
 		JOIN participants p ON p.id = s.participant_id
 		LEFT JOIN session_labels sl ON sl.session_id=sm.session_id AND sl.ordinal=sm.label_ordinal
-		LEFT JOIN media_assets ma ON ma.session_id=s.id AND ma.kind='source'
+		LEFT JOIN media_assets ma ON ma.id = (
+			SELECT latest.id FROM media_assets latest
+			WHERE latest.session_id=s.id AND latest.kind='source'
+			ORDER BY latest.created_at_ms DESC, latest.rowid DESC LIMIT 1
+		)
 		WHERE sm.state IN (` + strings.Join(ph, ",") + `)`
 	if len(f.SessionIDs) > 0 {
 		q += ` AND sm.session_id IN (` + placeholders(len(f.SessionIDs)) + `)`
@@ -460,6 +464,7 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 	}
 	defer rows.Close()
 	out := []ExportRow{}
+	seenSample := map[string]bool{}
 	for rows.Next() {
 		var v ExportRow
 		var start, end, unc sql.NullInt64
@@ -476,7 +481,13 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 		v.Confidence = toNullFloat(conf)
 		v.AutoStartMs, v.AutoEndMs = toNullInt64(nAutoStart), toNullInt64(nAutoEnd)
 		v.AttemptStartMs, v.AttemptEndMs = toNullInt64(nAttStart), toNullInt64(nAttEnd)
-		s.resolveEffective(ctx, &v)
+		if seenSample[v.ID] {
+			return nil, nil, fmt.Errorf("duplicate export candidate %s", v.ID)
+		}
+		seenSample[v.ID] = true
+		if err := s.resolveEffective(ctx, &v); err != nil {
+			return nil, nil, err
+		}
 		out = append(out, v)
 	}
 	if err := rows.Err(); err != nil {
