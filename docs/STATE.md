@@ -94,9 +94,19 @@
 - Firefox acceptance remains unavailable (no executable installed). Full
   browser gates were not rerun; the previous full direct/served runs were
   20/23 with unrelated camera/navigation/screenshot failures as recorded below.
-- Next: complete independent read-only review, inspect the staged diff, and
-  checkpoint/commit the evidence and timeline fix. No playback proxy is planned
-  under the current contracts.
+- Committed as `e0db69c` (`fix(review): preview live trim bounds in overview`);
+  not pushed. Only the intended eight files were committed. The unrelated
+  working-tree change to `opencode.jsonc` remains untouched.
+- Investigation outcome: the local multi-container source B's browser stall is
+  reproduced and removed by a temporary remux, but a proxy is rejected under
+  the current source-time and review contracts. The other five normal sources
+  were not browser-tested, so this does not confirm the report that every
+  recording freezes. No historical source, annotation, asset, or database row
+  was changed.
+- If the old segmented source must be made reviewable, first approve a separate
+  timeline-reconciliation design that maps each segment/frame to event,
+  annotation, clip, feature and export time without changing the immutable
+  source. Firefox and target-device playback remain unverified.
 
 ## Essential review workflow enhancements (2026-12-14)
 
