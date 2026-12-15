@@ -18,6 +18,7 @@ import { Slider } from "../components/ui/slider";
 import { approveSample, ApproveSampleError, type PendingReview } from "../lib/approve-sample";
 import { parseMilliseconds, validSelection } from "../lib/review-bounds";
 import { reviewProgress } from "../lib/review-progress";
+import type { OverviewDraftBounds } from "../lib/review-overview";
 import { initialReviewSampleId, nextReviewSampleId } from "../lib/review-selection";
 import {
   sampleEditWindow,
@@ -83,6 +84,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     ? loadedAnnotation
     : null;
   const [draft, setDraft] = useState<Draft>({ start: "", end: "" });
+  const [draftPreview, setDraftPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [mediaDurationMs, setMediaDurationMs] = useState(0);
   const [playheadMs, setPlayheadMs] = useState(0);
@@ -166,6 +168,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     pendingReview.current = null;
     previousSlider.current = null;
     setActiveId(id);
+    setDraftPreview(false);
     setSaveError(null);
     setStatusError(null);
     setRetryAction(null);
@@ -228,6 +231,11 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     const savedEnd = active.endMs ?? null;
     return startMs !== savedStart || endMs !== savedEnd;
   }, [active, startMs, endMs]);
+  const overviewDraft = useMemo<OverviewDraftBounds | null>(() => {
+    if (!draftPreview || !active || !activeId || active.id !== activeId) return null;
+    if (startMs === null || endMs === null) return null;
+    return { id: active.id, startMs, endMs };
+  }, [draftPreview, active, activeId, startMs, endMs]);
   const feedback = boundsFeedback(!!active, selectionValid, trustedWindow);
 
   const approve = useCallback(async () => {
@@ -235,12 +243,14 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     const start = parseMilliseconds(draft.start);
     const end = parseMilliseconds(draft.end);
     if (start === null || end === null || !validSelection(start, end, durationMs)) {
+      setDraftPreview(false);
       setSaveError("Enter whole-millisecond Start and End values with Start before End and End within the source duration.");
       setRetryAction(null);
       setConflict(false);
       return;
     }
     if (!trustedWindow || !editWindow) {
+      setDraftPreview(false);
       setSaveError(editWindow
         ? windowFeedback(editWindow)
         : "No verified edit window; approval cannot be confirmed.");
@@ -249,6 +259,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       return;
     }
     if (!selectionValidInWindow(editWindow, start, end, durationMs)) {
+      setDraftPreview(false);
       setSaveError(`Keep the selection inside the verified window ${editWindow.start}–${editWindow.end} ms.`);
       setRetryAction(null);
       setConflict(false);
@@ -271,6 +282,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           mergeDetail(saved);
           if (requestedSample.current === saved.id) {
             setDraft({ start: String(saved.startMs ?? start), end: String(saved.endMs ?? end) });
+            setDraftPreview(false);
           }
         },
       });
@@ -281,6 +293,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           start: String(result.reviewed.startMs ?? start),
           end: String(result.reviewed.endMs ?? end),
         });
+        setDraftPreview(false);
       }
       notify("Approved", "success");
       void refreshStats();
@@ -289,6 +302,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       const following = nextReviewSampleId(samplesRef.current, result.reviewed.id);
       if (following && following !== result.reviewed.id) await selectSample(following);
     } catch (err) {
+      setDraftPreview(false);
       if (err instanceof ApproveSampleError) {
         pendingReview.current = err.pending;
         const cause = err.cause;
@@ -401,6 +415,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     else if (startDelta > endDelta) activeThumb.current = 0;
     previousSlider.current = next;
     setDraft({ start: String(next[0]), end: String(next[1]) });
+    setDraftPreview(true);
   }
 
   function onSliderCommit(values: number[]) {
@@ -478,6 +493,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
             durationMs={durationMs}
             samples={samples}
             activeId={activeId}
+            draftBounds={overviewDraft}
             chunks={chunks}
             playheadMs={playheadMs}
             onSelect={(id) => { if (!savingRef.current) void selectSample(id); }}
@@ -494,7 +510,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                   max={limits?.end}
                   inputMode="numeric"
                   value={draft.start}
-                  onChange={(event) => setDraft((current) => ({ ...current, start: event.target.value }))}
+                  onChange={(event) => {
+                    setDraft((current) => ({ ...current, start: event.target.value }));
+                    setDraftPreview(true);
+                  }}
                   onBlur={() => {
                     const start = parseMilliseconds(draft.start);
                     if (start !== null) playerRef.current?.seekTo(start);
@@ -510,7 +529,10 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                   max={limits?.end}
                   inputMode="numeric"
                   value={draft.end}
-                  onChange={(event) => setDraft((current) => ({ ...current, end: event.target.value }))}
+                  onChange={(event) => {
+                    setDraft((current) => ({ ...current, end: event.target.value }));
+                    setDraftPreview(true);
+                  }}
                   onBlur={() => {
                     const end = parseMilliseconds(draft.end);
                     if (end !== null) playerRef.current?.seekTo(end);

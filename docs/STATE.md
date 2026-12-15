@@ -1,5 +1,103 @@
 # Project state
 
+## Recording-level playback freeze investigation (2026-12-15)
+
+- Started from `bda01b5`; prior review workflow changes are committed. The only
+  known unrelated working-tree modification is `opencode.jsonc`; leave it
+  untouched. This phase is evidence-first: affected originals are read-only,
+  no playback-controller rewrite, no annotation changes, and no media
+  normalization without measured proof.
+- User clarified the freeze is reproducible in every recording and authorized
+  read-only inspection of all seven completed local source files. Metadata-only
+  inventory shows 13.45–25.96 MB and 25.759–82.005 s per source. The existing
+  `nsl-server` process is already serving this checkout's local data on
+  `127.0.0.1:8787`; do not restart it. Compare standalone decode, native
+  local-file playback, that application's media endpoint, and Review Editor;
+  inspect chunk assembly/range serving and capture diagnostics. No media is
+  copied into the repository, and no DB/source writes are authorized.
+- Backend's read-only inventory shows exact chunk/hash/concat/source-asset
+  agreement and correct 206 range responses across all seven. Candidate B is
+  anomalous: six EBML headers after five pause/resume transitions, 61.781 s
+  capture clock vs 25.759 s source duration, and it predates the 2026-12-09
+  pause/resume container fix and capture mismatch guard (`492914c`). This is a
+  strong defect lead, now corroborated by media and browser measurements. The
+  backend additionally reports
+  no chunk gaps/hash mismatches, and 14 real source Range GETs matched file
+  slices exactly. Coordinator independently verified B's 63 contiguous rows,
+  per-chunk durable hash/size, concatenated source/asset SHA-256 and bytes, plus
+  `206` ranges `0-0` and `1048576-1048675` against file slices.
+- Coordinator's read-only event/chunk query found B's five pause/resume pairs at
+  capture media times 18.241, 22.559, 24.561, 25.002 and 36.043 s; the additional
+  EBML headers begin at chunks 19, 24, 26, 27 and 38 immediately after resume.
+  This corroborates multiple independently restarted MediaRecorder containers.
+- Vision's read-only FFmpeg/FFprobe pass covered all seven originals. Every file
+  is VP8 at 1280x720/yuv420p with no audio; all decode cleanly, with zero
+  consecutive identical decoded-frame pairs and no
+  `freezedetect=n=0.001:d=0.5` events. Six sources have monotonic timestamps.
+  B contains six EBML/WebM documents with five PTS resets; each segment decodes
+  cleanly and has distinct frames. No Cues are present and Info Duration is
+  zero/absent across the set. Vision's local alias G is coordinator alias B;
+  internal recording identifiers are intentionally omitted from this report.
+- Frontend compared B and single-container control A sequentially in Chromium,
+  each on local-file, current endpoint, and Review Editor. B showed one actual
+  rVFC presentation gap at its first timestamp reset (~18.2 s): 685–712 ms
+  between presented frames, one `waiting` event, and stationary `currentTime`
+  while media was buffered; it recovered and played to end. The same stall on
+  all three surfaces, with idle network state, excludes app serving/editor as
+  the differentiator. A played continuously for ~66 s on all three surfaces
+  (no waiting/stalled events or rVFC gaps >=300 ms). The other five sources
+  were not browser-playback tested. Firefox was unavailable.
+  This confirms a browser presentation stall in B aligned with its first
+  pause/resume boundary; whether this explains all reported freezes remains
+  unverified.
+- Vision created one temporary remux of B outside the repository. Plain concat
+  remux was rejected because FFmpeg clamped timestamps; the successful
+  per-segment remux plus explicit segment durations made one indexed WebM with
+  monotonic timestamps, 61.795 s duration, SeekHead and Cues. FFmpeg verified
+  all 1,851 decoded frame hashes, packet sizes and keyframe flags remain
+  identical/in-order; per-segment frame PTS are unchanged and segment joins are
+  33–35 ms. It decodes and seeks correctly in FFmpeg. Output is 20,173,876 bytes
+  (+5,648 bytes / 0.028%) and took ~0.41 s wall/~0.27 s CPU. The original
+  checksum is unchanged. Chromium played the remux through 61.795 s on two
+  local-file runs; both passed 18.199→18.233→18.268 s without the original
+  stall. One run had 2 brief (~47 ms) `waiting` events elsewhere and renderer
+  scheduling jitter, while the second had no waiting/stalled/error events and
+  no rVFC callback gaps >200 ms. The original's ~700 ms stall is therefore
+  eliminated at the tested boundary by this temporary remux, not by a product
+  change.
+- Do not implement a proxy for this source under the current contract. B's
+  source asset/UI duration is 25.759 s; remux duration is 61.795 s; event/capture
+  clock reaches 61.781 s. The review contract treats the source asset's duration
+  as authoritative, while annotations, cuts and landmark timestamps are
+  source-time data; the remux necessarily assigns cumulative offsets to five
+  reset segments. That mapping is not established as canonical for all derived
+  assets. Further, the current playback contract requires the immutable source
+  endpoint and forbids FFmpeg in review. The anomalous recording predates the
+  existing pause/resume and capture-mismatch fixes; current finalization rejects
+  a >2 s capture/media discrepancy. Preserve this historical source as-is;
+  do not reinterpret it as complete reviewable media or silently publish a
+  remapped timeline. A future explicit timeline-reconciliation decision would
+  need frame/event/annotation/export mapping and separate acceptance.
+- Frontend found the active overview block was positioned from persisted
+  bounds only. It now uses effective live draft bounds for the selected row,
+  keeps neighbor ordering/geometry fixed, and returns to persisted geometry on
+  cancel/rejection/save. Coordinator's fresh `bun run test` passed contracts
+  (63 paths), typecheck, Go tests/vet and 356 web tests. `bun run qa:recovery`
+  passed 13/13; `bun run build` passed with the existing mixed
+  static/dynamic-import warning. Three focused Chromium browser cases passed,
+  including live overview geometry while trimming, stationary neighboring
+  blocks, failed reapproval retaining the saved correction, and the existing
+  source overview/player checks. The case also checks responsive controls at
+  all configured editor viewports. The existing simplified-editor diagnostic
+  flag is not wired to `ReviewSourcePlayer`; no production diagnostic
+  instrumentation was added.
+- Firefox acceptance remains unavailable (no executable installed). Full
+  browser gates were not rerun; the previous full direct/served runs were
+  20/23 with unrelated camera/navigation/screenshot failures as recorded below.
+- Next: complete independent read-only review, inspect the staged diff, and
+  checkpoint/commit the evidence and timeline fix. No playback proxy is planned
+  under the current contracts.
+
 ## Essential review workflow enhancements (2026-12-14)
 
 - Started from `0590738` with the simplified native-source-player editor and

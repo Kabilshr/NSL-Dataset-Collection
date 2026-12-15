@@ -515,6 +515,12 @@ test("MVP review: failed reapproval keeps the saved correction selected and retr
   const start = page.getByLabel("Start (ms)", { exact: true });
   const end = page.getByLabel("End (ms)", { exact: true });
   await expect(start).toHaveValue(String(first.startMs));
+  const labelSegments = page.locator(".review-overview-segment[data-kind='label']");
+  const geometryPersisted = await labelSegments.evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("style")));
+  const activeSegmentIndex = await labelSegments.evaluateAll((elements) =>
+    elements.findIndex((element) => element.getAttribute("aria-current") === "true"));
+  expect(activeSegmentIndex).toBeGreaterThanOrEqual(0);
   const approve = button(page, "Approve & Next");
   await start.fill("700");
   await end.fill(String(second.startMs + 100));
@@ -523,6 +529,12 @@ test("MVP review: failed reapproval keeps the saved correction selected and retr
   expect(await server.api(route)).toMatchObject({ version: approved.version, state: "reviewed", endMs: first.endMs });
   await end.fill("3500");
   await expect(approve).toBeEnabled();
+  const geometryDraft = await labelSegments.evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("style")));
+  expect(geometryDraft[activeSegmentIndex]).not.toBe(geometryPersisted[activeSegmentIndex]);
+  expect(geometryDraft.filter((_, index) => index !== activeSegmentIndex)).toEqual(
+    geometryPersisted.filter((_, index) => index !== activeSegmentIndex),
+  );
 
   await page.route(`**/api/v1${route}`, async (request) => {
     if (request.request().method() === "PATCH" && request.request().postDataJSON().state === "reviewed") {
@@ -535,6 +547,8 @@ test("MVP review: failed reapproval keeps the saved correction selected and retr
   await expect(page.getByText(/Approval unavailable; try again/)).toBeVisible();
   await expect(start).toHaveValue("700");
   await expect(end).toHaveValue("3500");
+  expect(await labelSegments.evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("style")))).toEqual(geometryDraft);
   const saved = await server.api(route);
   expect(saved).toMatchObject({ startMs: 700, endMs: 3500, state: "proposed" });
   expect(saved.version).toBe(approved.version + 1);
@@ -781,6 +795,12 @@ test("MVP review: the range seeks on release without saving and its controls rem
   const start = page.getByLabel("Start (ms)", { exact: true });
   const end = page.getByLabel("End (ms)", { exact: true });
   await expect(start).toHaveValue(String(before.startMs));
+  const labelSegments = page.locator(".review-overview-segment[data-kind='label']");
+  const geometryPersisted = await labelSegments.evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("style")));
+  const activeIndex = await labelSegments.evaluateAll((elements) =>
+    elements.findIndex((element) => element.getAttribute("aria-current") === "true"));
+  expect(activeIndex).toBeGreaterThanOrEqual(0);
   for (const [field, name, delta] of [[start, "Selection start", 18], [end, "Selection end", -18]] as const) {
     const bounds = await page.getByRole("slider", { name, exact: true }).boundingBox();
     if (!bounds) throw new Error(`${name} handle is not visible`);
@@ -796,9 +816,27 @@ test("MVP review: the range seeks on release without saving and its controls rem
     await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement, ms) =>
       !element.seeking && Math.abs(element.currentTime * 1000 - ms) < 120, target)).toBe(true);
   }
+  const geometryLive = await labelSegments.evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("style")));
+  expect(geometryLive[activeIndex]).not.toBe(geometryPersisted[activeIndex]);
+  expect(geometryLive.filter((_, index) => index !== activeIndex)).toEqual(
+    geometryPersisted.filter((_, index) => index !== activeIndex),
+  );
+  const endBeforeInvalidDraft = Number(await end.inputValue());
+  await start.fill(String(endBeforeInvalidDraft + 1));
+  await expect.poll(async () => {
+    const geometry = await labelSegments.evaluateAll((elements) =>
+      elements.map((element) => element.getAttribute("style")));
+    return geometry.every((style, index) => style === geometryPersisted[index]);
+  }).toBe(true);
+  await expect(start).toHaveValue(String(endBeforeInvalidDraft + 1));
+  // The invalid draft remains editable, but overview geometry reverts to the
+  // last persisted interval and neighboring blocks never move.
   expect(await server.api(`/samples/${before.id}`)).toMatchObject({
     version: before.version, startMs: before.startMs, endMs: before.endMs, state: "proposed",
   });
+  await start.fill(String(before.startMs));
+  await end.fill(String(before.endMs));
   for (const [width, height] of allViewports) {
     await page.setViewportSize({ width, height });
     await expect.poll(() => page.evaluate(() => {

@@ -23,7 +23,10 @@ function render(overrides: Partial<React.ComponentProps<typeof ReviewOverview>> 
       durationMs={10_000}
       samples={[
         sample(),
-        sample({ id: "b", repetitionIndex: 1, startMs: 3000, endMs: 4500, state: "reviewed", signId: "S2" }),
+        sample({
+          id: "b", repetitionIndex: 1, startMs: 3000, endMs: 4500, state: "reviewed",
+          signId: "S2", labelNe: "साथी", labelEn: "Friend",
+        }),
         sample({ id: "n", labelOrdinal: 0, startMs: 6000, endMs: 7000, negativeClass: "idle", state: "reviewed" }),
         sample({ id: "t", startMs: 8000, endMs: 8100, state: "skipped" }),
         sample({ id: "tiny", startMs: 9500, endMs: 9510, state: "proposed", repetitionIndex: 3 }),
@@ -97,5 +100,62 @@ describe("ReviewOverview", () => {
     expect(html).toContain("Duration unavailable");
     expect(html).toContain("No verified source duration.");
     expect(html).not.toContain("review-overview-playhead");
+  });
+
+  function segments(html: string) {
+    return html.match(/<button[^>]*class="review-overview-segment"[^>]*>[\s\S]*?<\/button>/g) ?? [];
+  }
+
+  function segment(html: string, label: string) {
+    return segments(html).find((button) => button.includes(`aria-label="${label}`)) ?? "";
+  }
+
+  it("moves the colored active interval block from the live draft while neighbors stay put", () => {
+    const persisted = render();
+    const beforeActive = segment(persisted, "घर");
+    const beforeNeighbor = segment(persisted, "साथी");
+    expect(beforeActive).toContain("left:10%;width:15%");
+    expect(beforeNeighbor).toContain("left:30%;width:15%");
+
+    const live = render({ draftBounds: { id: "a", startMs: 1200, endMs: 2200 } });
+    const afterActive = segment(live, "घर");
+    const afterNeighbor = segment(live, "साथी");
+    expect(afterActive).toContain('data-active="true"');
+    expect(afterActive).toContain("left:12%;width:10%");
+    expect(afterNeighbor).toBe(beforeNeighbor);
+    expect(live).toContain("0:01.200–0:02.200");
+  });
+
+  it("restores persisted geometry when a live draft is cancelled or rejected", () => {
+    const before = render();
+    const live = render({ draftBounds: { id: "a", startMs: 1200, endMs: 2200 } });
+    expect(segment(live, "घर")).toContain("left:12%;width:10%");
+    const restored = render({ draftBounds: null });
+    expect(segment(restored, "घर")).toBe(segment(before, "घर"));
+    expect(segment(restored, "साथी")).toBe(segment(before, "साथी"));
+  });
+
+  it("uses the latest persisted bounds after save and keeps neighbors stationary", () => {
+    const saved = render({
+      samples: [
+        sample({ startMs: 1200, endMs: 2200 }),
+        sample({
+          id: "b", repetitionIndex: 1, startMs: 3000, endMs: 4500, state: "reviewed",
+          signId: "S2", labelNe: "साथी", labelEn: "Friend",
+        }),
+      ],
+      draftBounds: null,
+    });
+    const savedActive = segment(saved, "घर");
+    expect(savedActive).toContain('data-active="true"');
+    expect(savedActive).toContain("left:12%;width:10%");
+    expect(segment(saved, "साथी")).toContain("left:30%;width:15%");
+  });
+
+  it("falls back to persisted geometry for unusable draft bounds", () => {
+    const persisted = render();
+    const invalid = render({ draftBounds: { id: "a", startMs: 2200, endMs: 1200 } });
+    expect(segment(invalid, "घर")).toBe(segment(persisted, "घर"));
+    expect(segment(invalid, "साथी")).toBe(segment(persisted, "साथी"));
   });
 });

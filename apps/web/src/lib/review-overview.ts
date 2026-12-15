@@ -7,6 +7,25 @@ export interface OverviewPlacement {
   width: number;
 }
 
+export interface OverviewDraftBounds {
+  id: string;
+  startMs: number;
+  endMs: number;
+}
+
+/**
+ * Live draft bounds override only the matching active sample when they form a
+ * usable interval. Persisted bounds remain the fallback on cancel/rejection and
+ * the source of truth after save; neighbors are untouched.
+ */
+export function effectiveOverviewSample(sample: Sample, draftBounds?: OverviewDraftBounds | null): Sample {
+  if (!draftBounds || draftBounds.id !== sample.id) return sample;
+  const { startMs, endMs } = draftBounds;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return sample;
+  if (sample.startMs === startMs && sample.endMs === endMs) return sample;
+  return { ...sample, startMs, endMs };
+}
+
 export const REVIEW_STATE_LABELS: Record<SampleState, string> = {
   pending: "Pending",
   provisional: "Provisional",

@@ -5,17 +5,21 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "./ui/t
 import { formatTimestamp } from "../lib/format";
 import {
   chunkBoundaries,
+  effectiveOverviewSample,
   overviewAriaLabel,
   overviewDetail,
   overviewPlacement,
   overviewSeekMs,
   signTones,
+  type OverviewDraftBounds,
 } from "../lib/review-overview";
 
 export interface ReviewOverviewProps {
   durationMs: number;
   samples: Sample[];
   activeId: string | null;
+  /** Live draft for the active sample; omit/null to show persisted geometry. */
+  draftBounds?: OverviewDraftBounds | null;
   chunks?: ReadonlyArray<TimelineChunk>;
   playheadMs?: number;
   onSelect(id: string): void;
@@ -28,7 +32,7 @@ export interface ReviewOverviewProps {
  * and the empty axis is source inspection. Chunk ticks are capture markers.
  */
 export function ReviewOverview({
-  durationMs, samples, activeId, chunks = [], playheadMs = 0, onSelect, onSeek,
+  durationMs, samples, activeId, draftBounds = null, chunks = [], playheadMs = 0, onSelect, onSeek,
 }: ReviewOverviewProps) {
   const axisRef = useRef<HTMLDivElement>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
@@ -36,9 +40,16 @@ export function ReviewOverview({
   const boundaries = useMemo(() => chunkBoundaries(chunks, durationMs), [chunks, durationMs]);
   const rows = useMemo(() => samples
     .filter((sample) => sample.state !== "invalid" && sample.state !== "skipped")
-    .map((sample) => ({ sample, placement: overviewPlacement(sample.startMs, sample.endMs, durationMs) }))
-    .filter((row): row is { sample: Sample; placement: { left: number; width: number } } => row.placement != null)
-    .sort((a, b) => (a.sample.startMs ?? 0) - (b.sample.startMs ?? 0)), [samples, durationMs]);
+    .map((persisted) => {
+      const sample = effectiveOverviewSample(persisted, draftBounds);
+      return {
+        sample,
+        persistedStartMs: persisted.startMs,
+        placement: overviewPlacement(sample.startMs, sample.endMs, durationMs),
+      };
+    })
+    .filter((row): row is { sample: Sample; persistedStartMs: number | undefined; placement: { left: number; width: number } } => row.placement != null)
+    .sort((a, b) => (a.persistedStartMs ?? 0) - (b.persistedStartMs ?? 0)), [samples, durationMs, draftBounds]);
   const activeSample = rows.find(({ sample }) => sample.id === activeId)?.sample ?? null;
   const focusedSample = rows.find(({ sample }) => sample.id === focusedId)?.sample ?? null;
   const detailSample = focusedSample ?? activeSample;

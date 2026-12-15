@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { Sample } from "@nsl/contracts";
 import {
   chunkBoundaries,
+  effectiveOverviewSample,
   overviewAriaLabel,
   overviewDetail,
   overviewPlacement,
@@ -71,6 +72,34 @@ describe("review overview geometry", () => {
     expect(tones.get("S1")).toBe(0);
     expect(tones.get("S2")).toBe(1);
     expect(tones.size).toBe(2);
+  });
+});
+
+describe("review overview live draft", () => {
+  it("uses the matching live draft bounds instead of persisted bounds", () => {
+    const persisted = sample({ startMs: 1000, endMs: 2500 });
+    const effective = effectiveOverviewSample(persisted, { id: "s1", startMs: 1200, endMs: 2200 });
+    expect(effective.startMs).toBe(1200);
+    expect(effective.endMs).toBe(2200);
+    expect(persisted.startMs).toBe(1000);
+    expect(persisted.endMs).toBe(2500);
+  });
+
+  it("keeps persisted bounds for other samples and unusable drafts", () => {
+    const persisted = sample({ startMs: 1000, endMs: 2500 });
+    expect(effectiveOverviewSample(persisted, { id: "other", startMs: 1200, endMs: 2200 })).toBe(persisted);
+    expect(effectiveOverviewSample(persisted, { id: "s1", startMs: 2200, endMs: 1200 })).toBe(persisted);
+    expect(effectiveOverviewSample(persisted, { id: "s1", startMs: 1200, endMs: 1200 })).toBe(persisted);
+    expect(effectiveOverviewSample(persisted, { id: "s1", startMs: Number.NaN, endMs: 2200 })).toBe(persisted);
+    expect(effectiveOverviewSample(persisted, null)).toBe(persisted);
+  });
+
+  it("feeds the live draft through the same placement geometry", () => {
+    const effective = effectiveOverviewSample(
+      sample({ startMs: 1000, endMs: 2500 }),
+      { id: "s1", startMs: 1200, endMs: 2200 },
+    );
+    expect(overviewPlacement(effective.startMs, effective.endMs, 10_000)).toEqual({ left: 12, width: 10 });
   });
 });
 

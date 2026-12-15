@@ -4,6 +4,24 @@ Accepted: React/Vite/Bun, Go, SQLite, FFmpeg, on-demand Python/uv/MediaPipe; loc
 configurable external storage; three parallel development subagents by default; one
 processing worker by default; no fixed trimming.
 
+## Recording-level playback freeze investigation (2026-12-15)
+
+- Do not add an FFmpeg-normalized review proxy based on the current evidence.
+  The temporary remux removes the measured browser stall, but the affected
+  historical source has a 25.759 s registered duration while its segmented
+  capture/event clock spans 61.781 s; the remux maps five timestamp resets onto
+  cumulative output timestamps and lasts 61.795 s. This changes the global
+  source-time mapping used by annotations and derived assets.
+- Keep review on the immutable source endpoint and keep processing/export on
+  immutable source timestamps. The existing playback contract forbids FFmpeg
+  in review; changing it requires an explicit canonical timeline mapping and
+  integrity/consent/resource design, not just a playback workaround.
+- Preserve the historical source unchanged and do not silently present the
+  remux as equivalent source time. The recording predates the current
+  pause/resume container behavior and capture-vs-media mismatch guard. New
+  recordings use those fixes; the guard rejects large capture-duration
+  discrepancies instead of marking the source completed.
+
 ## Agent and skill library (2026-12-11)
 
 - Install upstream skills project-locally under `.opencode/skills`, pinned to a
