@@ -96,11 +96,25 @@
   identified an unreachable legacy clip-adoption helper that still encoded the
   obsolete UUID/version path; repository search found no callers, so it was
   removed.
-- Reviewer noted conditional malformed legacy vocabulary rows; no live database
-  was inspected, so their presence is unknown. The existing export publication
-  crash window remains out of scope. No live DB or participant asset was
-  accessed or modified. Remaining: inspect staged contents once more, update
-  this state with the commit, then finish without pushing.
+- Commit `2782e65083744aece4c7470dc02029cb947816aa`
+  (`feat: use human-readable clip filenames`) contains the implementation,
+  tests, contracts and decision/skill documentation. Staged review found only
+  source/docs/tests; no generated artifacts or secrets. `opencode.jsonc` remains
+  the sole unrelated unstaged change and was not committed.
+- Coordinator applied `nsl-dataset-integrity`, `nsl-video-processing`,
+  `nsl-dataset-privacy`, `nsl-dataset-ml-readiness`, `nsl-recording-reliability`,
+  `golang-database`, `golang-concurrency`, `golang-testing`,
+  `test-driven-development`, `property-based-testing`,
+  `differential-review`, `quality-gates`, `systematic-debugging`, and
+  `verification-before-completion`. Work was contributed by `explore`
+  (read-only discovery), `backend` (implementation/remediation), `nsl-qa`
+  (recovery regression), and `reviewer` (read-only reviews). No push performed.
+- Remaining limitations: no physical Windows/macOS case-insensitive filesystem
+  acceptance; no migration of live historical assets; no live DB/recording was
+  inspected or changed. Malformed legacy vocabulary/correction rows, if any,
+  were not verified; the pre-existing export directory-rename/DB-commit crash
+  window remains out of scope. Build reports its pre-existing Vite mixed
+  static/dynamic import warning.
 
 ## Targeted playback investigation — user-specified 42.086 s recording (2026-12-15)
 
