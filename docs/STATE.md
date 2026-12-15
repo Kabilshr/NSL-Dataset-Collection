@@ -1,5 +1,130 @@
 # Project state
 
+## Targeted playback investigation — user-specified 42.086 s recording (2026-12-15)
+
+- Began from `0857dae`; prior timeline-draft fix and playback investigation are
+  committed. Preserve the existing unrelated `opencode.jsonc` change.
+- Scope is only the user-identified session (participant pseudonym supplied in
+  the request; session start 2026-12-13 11:33:54 Asia/Kathmandu; displayed
+  duration 42.086 s). Explicitly distinguish it from the earlier 25.759 s
+  multi-WebM recording. Use read-only DB/source access; preserve annotations,
+  immutable source, and live server. No broad recording rescan or UI redesign.
+- Required sequence: resolve the exact session/source and build identity; inspect
+  frame/timestamp evidence in the reported intervals; compare standalone
+  native-browser presentation with the Review Editor; test temporary remux and,
+  only if needed, H.264 conversion; establish exact source-time correspondence
+  before recommending any playback copy. No product change until cause and safe
+  mapping are established.
+- Exact identification is confirmed by read-only query: participant/time match
+  is unique; the completed session has one registered `source.webm` of
+  13,450,139 bytes and duration 42,086 ms, with 42 durable chunks. File size and
+  SHA-256 match the registered asset. It is not the prior 25.759 s multi-WebM
+  source. This target was already part of the earlier all-seven decode scan;
+  reuse that evidence rather than repeat the inventory.
+- The persisted Hello Rep 2 boundary is `[4202,7410)` ms, state proposed.
+  Hello Rep 1 ends at 3341 ms. Runtime identity from read-only health/HTML GETs:
+  backend and served UI both `0857dae`; no mismatch. All metadata/source access
+  is read-only so far.
+- Earlier targeted-file scan classified this 42.086 s file as one VP8/WebM
+  document, 1191 decoded frames, monotonic PTS, no repeated adjacent frame
+  hashes, no default 0.5 s freeze interval, six keyframes about 7.49 s apart,
+  and no usable Cues/index. Its source timing is normal versus the previous
+  multi-container outlier. Those aggregate facts do not resolve the researcher's
+  specific visible freezes.
+- Vision's targeted read-only inspection confirms the source is a single VP8
+  WebM: 1,191 packets/decoded frames, strictly monotonic PTS=DTS (0–42,051 ms),
+  18–46 ms gaps, six keyframes spaced ~7.49 s, no Cues and empty SeekHead.
+  Full decode had no errors. Across the file all decoded-frame hashes are
+  unique; no exact repeated frame or `freezedetect` event at -60 dB/0.1 s.
+- In Hello Rep 2 `[4202,7410)`, frames are indices 120–209 (90 frames,
+  4230–7384 ms); no keyframe inside, no missing/duplicate timestamps, and
+  luma MAE per adjacent frame has median 0.849 and minimum 0.504. In 10–15 s,
+  frames are indices 284–424 (141 frames, 10032–14976 ms), with median luma
+  MAE 1.102, minimum 0.370; the longest `<0.5` luma-change run is 221 ms.
+  Thus both regions contain changing decoded frames, with low-motion portions
+  in 10–15 s but no source-frame freeze matching the reported duration.
+- A temporary stream-copy remux outside the repository preserved all 1,191
+  packet payload hashes, decoded frame hashes, per-frame PTS/DTS, sizes and
+  keyframe flags exactly. It adds SeekHead/Cues, keeps 42.086 s duration, is
+  2,642 bytes smaller, and took 0.14 s wall / 0.06 s CPU (max RSS ~17.5 MB).
+  FFmpeg seeks from 4.2 through 15.0 s returned the same frame on original and
+  remux. FFmpeg rewrites packet-duration metadata (missing/35 ms to 36 ms and
+  adds DefaultDuration) despite preserving all frame timestamps; browser
+  presentation and Review time alignment remain the deciding check.
+- Frontend's read-only Chromium comparison on original media is complete. In
+  standalone `file://`, ordinary playback logged 137 callbacks within 10–15 s
+  and 88 within Hello Rep2; Review Editor logged 140 and 89 respectively
+  (source decode has 141 and 90 frames in those half-open ranges). `mediaTime`
+  and `currentTime` tracked within 24–31 ms.
+  There were no repeated/backward frames or `stalled`/`error` events in ordinary
+  playback, and no `waiting` events except one during the selection-loop seek.
+  Loop-off stopped at 7410 ms; looping wrapped from ~7418 to ~4230 ms while
+  staying in play. One backward presented frame occurred at the interval-end
+  clamp (`7418→7384` ms), then the player paused at 7410 ms.
+- The native source reports `duration=Infinity` and `seekable=[0,Infinity]`
+  because the original WebM has Info Duration 0 and no index, although the
+  registered duration and app UI duration are 42.086 s. It still seeks and
+  presents the expected source frames at 4.2, 7.41 and 10–15 s. The live endpoint
+  returned correct `206` byte ranges; standalone and app show the same advancing
+  frames, so no media-delivery or Review-only failure is established.
+- All browser comparisons so far are Chromium headless. The user's
+  screen-recorded visible freeze was not reproduced; interval frame change
+  measurements show real motion in decoded footage, and the 10–15 s region has
+  some mild low-motion spans. These facts alone do not prove how the actual
+  screen recording or physical browser appeared.
+- The temporary indexed stream-copy remux was then tested standalone in the
+  same Chromium. It gives finite `duration=42.086` and `seekable=[0,42086]`
+  immediately, but ordinary playback, target-window frame progression, seeking,
+  loop wrap, and the end clamp behave materially the same as the original. Both
+  versions have no stall/error; loop wrap has one ~0.12 s `waiting` during seek
+  and loop-off has the same single 7418→7384 ms backward frame at the clamp.
+  Thus remux adds useful duration/index metadata but does not resolve a
+  reproduced video freeze.
+- A temporary H.264 MP4 was encoded outside the repository with ~1 s keyframes.
+  All 1,191 frames have exact original PTS/DTS in a 1/1000 timebase; duration is
+  42.086 s and full decode is clean. SSIM is 0.9928 in Hello Rep2 and 0.9924 in
+  10–15 s. Size is 18,145,049 bytes (+4.69 MB / +34.9%); encode took 2.99 s
+  wall / 14.21 s CPU with max RSS ~184.5 MB. Standalone Chromium supports it
+  (`canPlayType=probably`), has finite duration/seekability, and produces no
+  error/stalled event. H.264 still presents advancing frames with no ordinary
+  playback freeze; it also showed one transient loop-seek `waiting` (~25 ms)
+  and the same single end-clamp backward frame.
+- In standalone Chromium, H.264 selection seek/wrap settled faster than original
+  WebM in these runs (~25 ms vs ~119 ms waiting on loop wrap; ~44 ms vs ~174 ms
+  at the end clamp). This is a measured seek-latency difference, not evidence
+  that H.264 fixes the reported multi-second visible freeze. In-range callback
+  counts varied between runs/formats; `presentedFrames` sometimes jumps by 2,
+  so callback counts alone do not establish dropped source frames.
+- H.264 was also compared in Review Editor using a temporary GET-only route
+  override serving MP4 bytes (not production endpoint validation). Correct 206
+  ranges were simulated; the existing Hello Rep2 row and `[4202,7410)` bounds
+  were only read. Ordinary 10–15 s playback had 140 in-range rVFC entries,
+  matching the original editor run; no repeats/backsteps/stalled/errors.
+  Play Selection loop-off/on matched the original behavior (same end clamp
+  backstep and one `waiting` during wrap) but settled clamp/wrap seeks faster
+  in this run (~31 ms/~15 ms vs ~174 ms/~119 ms). No annotation/status/export
+  mutation was attempted.
+- The H.264 app-path test does not demonstrate a fix for the reported visible
+  multi-second freeze: that symptom was not reproduced in any tested format.
+  H.264 is lossy and ~35% larger, requires CPU/memory to create, and the faster
+  seek figures are limited to these headless Chromium runs and a test-only
+  response override. No permanent playback copy is justified; preserve the
+  immutable source and keep final clips on source media.
+- Independent reviewer relied on supplied summaries, not raw media/browser
+  traces. It agrees no permanent playback copy is justified yet and cautions
+  against claiming the field issue absent or fixed: only headless Chromium has
+  been tested, the user's screen recording was not supplied for direct
+  comparison, and browser in-range rVFC counts sometimes differ from decoded
+  source counts. `presentedFrames` also jumps by 2 in some runs, so callback
+  counts are not proof that source frames were dropped; do not claim every
+  source frame was presented.
+- Investigation outcome: no product code or playback-copy change. Remaining
+  next step is to obtain the user's screen recording and exact browser/device/
+  playback context, then reproduce on the target real browser/device if
+  available. Firefox, physical/target-device playback and direct comparison to
+  that recording remain unverified. Source, DB, annotations, and server were
+  not modified.
+
 ## Recording-level playback freeze investigation (2026-12-15)
 
 - Started from `bda01b5`; prior review workflow changes are committed. The only

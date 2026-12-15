@@ -22,6 +22,24 @@ processing worker by default; no fixed trimming.
   recordings use those fixes; the guard rejects large capture-duration
   discrepancies instead of marking the source completed.
 
+## NSL03 playback freeze investigation (2026-12-15)
+
+- Do not add a permanent remux or H.264 playback copy based on this investigation.
+  The 42.086 s single-WebM source decodes with strictly increasing millisecond
+  timestamps and changing frames in the reported regions; neither original,
+  indexed stream-copy remux, nor timestamp-aligned H.264 reproduced the reported
+  visible freeze in the tested headless Chromium runs.
+- Retain the immutable WebM as the review and export source. The remux preserves
+  packet payloads and frame PTS/DTS but changes container/duration metadata; the
+  H.264 MP4 preserves all 1,191 frame timestamps but is lossy, ~35% larger, and
+  costs measurable CPU/memory to generate. H.264 showed shorter seeks in the
+  controlled runs, but that is not evidence of fixing the reported freeze and
+  does not justify another persistent identifiable asset.
+- The field symptom remains unresolved, not disproven: only headless Chromium
+  was tested and no user screen recording or physical-browser/device reproduction
+  was available. Reopen diagnosis with the actual screen recording and browser/
+  device/playback context; do not claim the issue is fixed or absent.
+
 ## Agent and skill library (2026-12-11)
 
 - Install upstream skills project-locally under `.opencode/skills`, pinned to a
