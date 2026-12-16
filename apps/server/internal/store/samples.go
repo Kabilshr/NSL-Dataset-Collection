@@ -194,17 +194,27 @@ func (s *Store) PendingSamples(ctx context.Context, sessionID string) ([]Sample,
 }
 
 // ApplyProposal writes an automatic boundary proposal (never auto-approves).
-// It refuses to overlap an active annotation (manual/approved negatives and
-// other samples) and reconciles automatic coverage inside the same transaction.
+// It refuses to overwrite reviewer-edited (manual/bulk) pending or provisional
+// annotations, overlap an active annotation (manual/approved negatives and
+// other samples) or a protected rejected attempt, and reconciles automatic
+// coverage inside the same transaction.
 func (s *Store) ApplyProposal(ctx context.Context, id string, start, end, attemptStart, attemptEnd int64, conf float64, uncertaintyMs int64, negativeClass, algorithm string) error {
 	return s.tx(ctx, func(tx *sql.Tx) error {
-		var sessionID, curState string
+		var sessionID, curState, editSource string
 		var version int
-		if err := tx.QueryRowContext(ctx, `SELECT session_id, state, version FROM samples WHERE id=?`, id).Scan(&sessionID, &curState, &version); err != nil {
+		if err := tx.QueryRowContext(ctx,
+			`SELECT session_id, state, version, COALESCE(edit_source,'') FROM samples WHERE id=?`, id).
+			Scan(&sessionID, &curState, &version, &editSource); err != nil {
 			return err
 		}
 		if curState != "pending" && curState != "provisional" {
 			return nil
+		}
+		if editSource == "manual" || editSource == "bulk" {
+			// A bounds-only reviewer edit keeps pending/provisional state, so
+			// provenance is the transactional protection against background
+			// proposals replacing saved human bounds.
+			return fmt.Errorf("%w: annotation has reviewer-edited bounds", ErrProposalSkipped)
 		}
 		sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
 		if err != nil {
@@ -224,6 +234,15 @@ func (s *Store) ApplyProposal(ctx context.Context, id string, start, end, attemp
 			// A proposal must never overwrite or overlap a protected/human
 			// annotation. Surface the skip instead of pretending it succeeded.
 			return fmt.Errorf("%w: overlaps an active annotation", ErrProposalSkipped)
+		}
+		rejected, err := overlapsRejectedAttempt(ctx, tx, sessionID, start, end)
+		if err != nil {
+			return err
+		}
+		if rejected {
+			// Equal-time accepted/rejected anchors can derive the identical
+			// canonical interval; never propose over a protected rejection.
+			return fmt.Errorf("%w: overlaps a protected rejected attempt", ErrProposalSkipped)
 		}
 		ver := version + 1
 		now := NowMs()
@@ -353,7 +372,9 @@ func (s *Store) loadExportSessionCheck(ctx context.Context, sessionID string) (*
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, start_ms, end_ms FROM samples
 		 WHERE session_id=? AND state IN ('pending','provisional','proposed','reviewed','exported')
-		   AND start_ms IS NOT NULL AND end_ms IS NOT NULL`, sessionID)
+		   AND start_ms IS NOT NULL AND end_ms IS NOT NULL
+		   AND NOT (label_ordinal=0 AND state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
+		sessionID, NegativeCoverageAlgorithm)
 	if err != nil {
 		return nil, err
 	}
@@ -410,8 +431,16 @@ func (chk *exportSessionCheck) exclusionReason(row ExportRow) string {
 		if *row.StartMs < w.Start || *row.EndMs > w.End {
 			return "boundary outside trusted edit window"
 		}
-	} else if !chk.sourceOK {
+	}
+	if !chk.sourceOK {
 		return "source duration unavailable"
+	}
+	start, end := *row.StartMs, *row.EndMs
+	if start < 0 || end <= start {
+		return "invalid boundary interval"
+	}
+	if start > chk.sourceMs || end > chk.sourceMs {
+		return "boundary outside source duration"
 	}
 	for _, other := range chk.active {
 		if other.id == row.ID {
@@ -574,6 +603,10 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 		if err != nil {
 			return err
 		}
+		tl, err := loadSessionTimeline(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
 		var undoEntries, redoEntries []any
 		var changedIDs []string
 
@@ -670,19 +703,13 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 			if p.editSource == "manual" || p.editSource == "bulk" {
 				continue
 			}
-			var anchorMs, prevMs int64
-			if err := tx.QueryRowContext(ctx,
-				`SELECT COALESCE(client_media_ms,0) FROM events WHERE id=?`, p.anchor).Scan(&anchorMs); err != nil || anchorMs <= 0 {
+			prevMs, anchorMs, ok := tl.anchorBounds(p.anchor)
+			if !ok {
 				if err := exclude(p.id, "legacy record without a trustworthy timeline anchor"); err != nil {
 					return err
 				}
 				continue
 			}
-			_ = tx.QueryRowContext(ctx,
-				`SELECT COALESCE(MAX(client_media_ms),0) FROM events
-				 WHERE session_id=? AND client_media_ms IS NOT NULL AND client_media_ms < ?
-				   AND type IN ('next','repeat','skip','repetition_done','error','label_dismissed')`,
-				sessionID, anchorMs).Scan(&prevMs)
 			if sourceMs > 0 && prevMs > sourceMs {
 				if err := exclude(p.id, "timeline continues past the captured media; footage does not exist for this repetition"); err != nil {
 					return err
@@ -692,7 +719,9 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 			if sourceMs > 0 && anchorMs > sourceMs {
 				anchorMs = sourceMs
 			}
-			if prevMs >= anchorMs || anchorMs-prevMs < 200 {
+			// Minimum duration is a review warning, never a terminal repair rule.
+			// Only genuinely empty or inverted canonical intervals are excluded.
+			if prevMs >= anchorMs {
 				if err := exclude(p.id, "timeline interval is empty or inverted"); err != nil {
 					return err
 				}
@@ -708,30 +737,46 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 				   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
 				   AND NOT (state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
 				sessionID, prevMs, anchorMs, NegativeCoverageAlgorithm).Scan(&protectedOverlap)
-			if protectedOverlap > 0 {
+			rejectedOverlap, err := overlapsRejectedAttempt(ctx, tx, sessionID, prevMs, anchorMs)
+			if err != nil {
+				return err
+			}
+			if protectedOverlap > 0 || rejectedOverlap {
 				if !p.curStart.Valid || !p.curEnd.Valid {
 					// No active current interval to heal; leave it pending rather
 					// than inventing a conflicting proposal.
 					continue
 				}
-				var currentOverlap int
-				_ = tx.QueryRowContext(ctx,
-					`SELECT COUNT(*) FROM samples WHERE session_id=? AND label_ordinal=0
-					   AND state IN ('pending','provisional','proposed','reviewed','exported')
-					   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
-					   AND NOT (state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
-					sessionID, p.curStart.Int64, p.curEnd.Int64, NegativeCoverageAlgorithm).Scan(&currentOverlap)
-				if currentOverlap == 0 {
-					// Keep the existing non-overlapping positive; never move it
-					// over a protected negative.
-					continue
+				if protectedOverlap > 0 {
+					var currentOverlap int
+					_ = tx.QueryRowContext(ctx,
+						`SELECT COUNT(*) FROM samples WHERE session_id=? AND label_ordinal=0
+						   AND state IN ('pending','provisional','proposed','reviewed','exported')
+						   AND start_ms IS NOT NULL AND end_ms IS NOT NULL AND ? < end_ms AND ? > start_ms
+						   AND NOT (state='proposed' AND edit_source='automatic' AND algorithm_version=?)`,
+						sessionID, p.curStart.Int64, p.curEnd.Int64, NegativeCoverageAlgorithm).Scan(&currentOverlap)
+					if currentOverlap > 0 {
+						return fmt.Errorf("%w: existing positive overlaps a protected negative", ErrRepairConflict)
+					}
 				}
-				return fmt.Errorf("%w: existing positive overlaps a protected negative", ErrRepairConflict)
+				currentRejected, err := overlapsRejectedAttempt(ctx, tx, sessionID, p.curStart.Int64, p.curEnd.Int64)
+				if err != nil {
+					return err
+				}
+				if currentRejected {
+					return fmt.Errorf("%w: existing positive overlaps a protected rejected attempt", ErrRepairConflict)
+				}
+				// Keep the existing non-overlapping positive; never move it
+				// over a protected negative or rejected attempt.
+				continue
 			}
-			// Idempotency: skip samples whose current and automatic boundaries
-			// already match the timeline-derived interval.
+			// Idempotency: skip samples already in the actual post-write state.
+			// Current and attempt bounds become the timeline-derived interval;
+			// automatic bounds stay present (COALESCE preserves any existing
+			// automatic interval, so it need not equal the canonical target).
 			if p.curStart.Valid && p.curEnd.Valid && p.curStart.Int64 == prevMs && p.curEnd.Int64 == anchorMs &&
-				p.autoStart.Valid && p.autoEnd.Valid && p.autoStart.Int64 == prevMs && p.autoEnd.Int64 == anchorMs {
+				p.attemptStart.Valid && p.attemptEnd.Valid && p.attemptStart.Int64 == prevMs && p.attemptEnd.Int64 == anchorMs &&
+				p.autoStart.Valid && p.autoEnd.Valid {
 				continue
 			}
 			nv, err := nextAnnotationVersion(tx, p.id)

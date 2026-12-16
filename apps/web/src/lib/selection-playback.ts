@@ -6,6 +6,10 @@
  * and every stop/restart bumps a token that late callbacks must match.
  */
 
+export interface PresentedFrameMetadata {
+  mediaTime?: number;
+}
+
 export interface SelectionVideo {
   currentTime: number;
   readonly paused: boolean;
@@ -14,7 +18,7 @@ export interface SelectionVideo {
   readonly playbackRate?: number;
   play(): Promise<void> | void;
   pause(): void;
-  requestVideoFrameCallback?(callback: () => void): number;
+  requestVideoFrameCallback?(callback: (now: number, metadata?: PresentedFrameMetadata) => void): number;
   cancelVideoFrameCallback?(handle: number): void;
   addEventListener?(type: "timeupdate" | "seeked", listener: () => void): void;
   removeEventListener?(type: "timeupdate" | "seeked", listener: () => void): void;
@@ -35,6 +39,8 @@ export interface SelectionObserver {
   targetMs: number | null;
   /** The target last written to `currentTime`, to avoid duplicate writes. */
   writtenMs: number | null;
+  /** Inspection position captured before a pending normal-playback start seek. */
+  pendingStartOriginMs: number | null;
   loop: boolean;
   intent: SelectionIntent;
   restarting: boolean;
@@ -42,6 +48,10 @@ export interface SelectionObserver {
   playPending: boolean;
   /** True while newer native/manual playback owns the element. */
   nativePlayback: boolean;
+  /** Monotonic ownership token for native play promises and pause events. */
+  nativeToken: number;
+  /** Controller-issued pause events still awaiting delivery must not cancel a newer owner. */
+  pendingPauseEvents: number;
   onBlocked?: () => void;
 }
 
@@ -72,12 +82,33 @@ export function createSelectionObserver(): SelectionObserver {
     endMs: null,
     targetMs: null,
     writtenMs: null,
+    pendingStartOriginMs: null,
     loop: false,
     intent: "selection",
     restarting: false,
     playPending: false,
     nativePlayback: false,
+    nativeToken: 0,
+    pendingPauseEvents: 0,
   };
+}
+
+/** Pause the element while marking the resulting pause event as controller-owned. */
+export function pauseWithIntent(video: SelectionVideo | null, observer: SelectionObserver): void {
+  if (!video || video.paused) return;
+  observer.pendingPauseEvents += 1;
+  try {
+    video.pause();
+  } catch {
+    observer.pendingPauseEvents = Math.max(0, observer.pendingPauseEvents - 1);
+  }
+}
+
+/** Consume a controller-issued pause event; returns false for a real user/native pause. */
+export function consumeInternalPause(observer: SelectionObserver): boolean {
+  if (observer.pendingPauseEvents <= 0) return false;
+  observer.pendingPauseEvents -= 1;
+  return true;
 }
 
 function removeListener(
@@ -109,6 +140,7 @@ function detachSelection(video: SelectionVideo | null, observer: SelectionObserv
   observer.endMs = null;
   observer.targetMs = null;
   observer.writtenMs = null;
+  observer.pendingStartOriginMs = null;
   observer.restarting = false;
   observer.playPending = false;
   observer.onBlocked = undefined;
@@ -128,7 +160,7 @@ export function stopSelectionPlayback(
   detachSelection(video, observer);
   if (!video || !wasActive) return;
 
-  video.pause();
+  pauseWithIntent(video, observer);
   if (options.clampToMs != null && Number.isFinite(options.clampToMs)) {
     try {
       video.currentTime = Math.max(0, options.clampToMs) / 1000;
@@ -150,20 +182,23 @@ export function pausePlaybackForBoundsEdit(
   releaseNativePlayback(observer);
   if (wasActive) stopSelectionPlayback(video, observer);
   if (!video || video.paused) return;
-  try {
-    video.pause();
-  } catch {
-    // A detached element cannot pause playback that is no longer observable.
-  }
+  pauseWithIntent(video, observer);
 }
 
 /** Record that newer native/manual playback owns the element. */
-export function claimNativePlayback(observer: SelectionObserver): void {
+export function claimNativePlayback(observer: SelectionObserver): number {
   observer.nativePlayback = true;
+  observer.nativeToken += 1;
+  return observer.nativeToken;
 }
 
 export function releaseNativePlayback(observer: SelectionObserver): void {
   observer.nativePlayback = false;
+  observer.nativeToken += 1;
+}
+
+export function isNativePlaybackCurrent(observer: SelectionObserver, token: number): boolean {
+  return observer.nativePlayback && observer.nativeToken === token;
 }
 
 function atTarget(video: SelectionVideo, targetMs: number): boolean {
@@ -190,7 +225,8 @@ export function startSelectionPlayback({
 }: SelectionOptions): boolean {
   if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return false;
 
-  stopSelectionPlayback(video, observer);
+  stopSelectionPlayback(video, observer, { clampToMs: null });
+  if (!video.paused) pauseWithIntent(video, observer);
   const token = ++observer.token;
   observer.active = true;
   observer.intent = "selection";
@@ -200,6 +236,8 @@ export function startSelectionPlayback({
   observer.restarting = false;
   observer.playPending = false;
   observer.nativePlayback = false;
+  observer.nativeToken += 1;
+  observer.pendingStartOriginMs = null;
   observer.onBlocked = onBlocked;
 
   ensureSeekedListener(video, observer, token);
@@ -239,6 +277,8 @@ export function startNormalPlayback({
   observer.restarting = false;
   observer.playPending = false;
   observer.nativePlayback = false;
+  observer.nativeToken += 1;
+  observer.pendingStartOriginMs = null;
   observer.onBlocked = onBlocked;
 
   const currentMs = Number.isFinite(video.currentTime) ? video.currentTime * 1000 : Number.NaN;
@@ -248,10 +288,12 @@ export function startNormalPlayback({
     if (!video.paused) {
       attachFrameObserver(video, observer, token);
     } else {
+      observer.pendingStartOriginMs = Number.isFinite(currentMs) ? currentMs : null;
       requestSeek(video, observer, token, currentMs);
     }
     return true;
   }
+  observer.pendingStartOriginMs = Number.isFinite(currentMs) ? currentMs : null;
   requestSeek(video, observer, token, observer.startMs);
   return true;
 }
@@ -275,6 +317,29 @@ export function updateSelectionLoop(
         // playback. Cancel it at the selected end and remain paused; the next
         // explicit Play is unrestricted source inspection.
         stopSelectionPlayback(video, observer, { clampToMs: observer.endMs });
+      } else if (observer.targetMs != null) {
+        if (video == null) {
+          stopSelectionPlayback(video, observer);
+        } else if (video.paused) {
+          // Cancelling Loop while the initial bounded seek is still pending must
+          // not start unrestricted playback before that seek settles. Redirect
+          // the pending seek back to the captured inspection position and stay
+          // paused; the next explicit Play is unrestricted.
+          const origin = observer.pendingStartOriginMs;
+          stopSelectionPlayback(
+            video,
+            observer,
+            origin != null && Number.isFinite(origin) ? { clampToMs: origin } : {},
+          );
+        } else {
+          // Actively playing ordinary playback outside the interval: disabling
+          // Loop restores unrestricted playback without pausing, and must not
+          // let the obsolete start seek jump. Replace that target with the
+          // captured inspection position instead of queuing a competing seek.
+          restoreUnrestrictedPlayback(video, observer, {
+            replacePendingWithMs: observer.pendingStartOriginMs,
+          });
+        }
       } else {
         restoreUnrestrictedPlayback(video, observer);
       }
@@ -293,28 +358,81 @@ export function updateSelectionLoop(
 function restoreUnrestrictedPlayback(
   video: SelectionVideo | null,
   observer: SelectionObserver,
+  options: { replacePendingWithMs?: number | null } = {},
 ): void {
   const onBlocked = observer.onBlocked;
   detachSelection(video, observer);
   if (!video) return;
   const token = observer.token;
-  observer.nativePlayback = true;
+  const nativeToken = claimNativePlayback(observer);
+  const replaceMs = options.replacePendingWithMs;
+  if (replaceMs != null && Number.isFinite(replaceMs)) {
+    try {
+      video.currentTime = Math.max(0, replaceMs) / 1000;
+    } catch {
+      // A detached element cannot redirect the pending seek; transport is paused.
+    }
+  }
   if (!video.paused) return;
   let result: Promise<void> | void;
   try {
     result = video.play();
   } catch {
-    if (observer.token === token) observer.nativePlayback = false;
+    if (observer.token === token && isNativePlaybackCurrent(observer, nativeToken)) {
+      releaseNativePlayback(observer);
+    }
     onBlocked?.();
     return;
   }
   if (result && typeof result.then === "function") {
     void result.catch(() => {
-      if (observer.token !== token || observer.active) return;
-      observer.nativePlayback = false;
+      if (observer.token !== token || observer.active || !isNativePlaybackCurrent(observer, nativeToken)) return;
+      releaseNativePlayback(observer);
       onBlocked?.();
     });
   }
+}
+
+/**
+ * A same-sample refresh can replace the effective interval without a trim.
+ * Active bounded playback must not retain stale bounds, while unchanged bounds
+ * and unbounded (Loop-off) playback are left untouched.
+ */
+export function updateSelectionBounds(
+  video: SelectionVideo | null,
+  observer: SelectionObserver,
+  startMs: number,
+  endMs: number,
+): boolean {
+  if (!observer.active) return false;
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || startMs < 0 || endMs <= startMs) {
+    stopSelectionPlayback(video, observer);
+    if (video) pauseWithIntent(video, observer);
+    return false;
+  }
+  const nextStart = Math.max(0, startMs);
+  if (observer.startMs === nextStart && observer.endMs === endMs) return true;
+  observer.startMs = nextStart;
+  observer.endMs = endMs;
+  if (!video) return false;
+  const token = observer.token;
+  if (observer.targetMs != null) {
+    requestSeek(video, observer, token, nextStart);
+    return true;
+  }
+  if (!video.paused && !video.seeking) {
+    const currentMs = Number.isFinite(video.currentTime) ? video.currentTime * 1000 : Number.NaN;
+    if (Number.isFinite(currentMs) && (currentMs < nextStart || currentMs >= endMs)) {
+      if (observer.loop) {
+        restart(video, observer, token);
+      } else {
+        stopSelectionPlayback(video, observer, { clampToMs: currentMs < nextStart ? nextStart : endMs });
+      }
+      return true;
+    }
+  }
+  attachFrameObserver(video, observer, token);
+  return true;
 }
 
 /** Native `ended` is a valid end signal too; honour loop or stop at the end. */
@@ -344,6 +462,7 @@ function ensureSeekedListener(video: SelectionVideo, observer: SelectionObserver
       return;
     }
     observer.targetMs = null;
+    observer.writtenMs = null;
     playFromSettledPosition(video, observer, token);
   };
   video.addEventListener("seeked", observer.onSeeked);
@@ -363,7 +482,7 @@ function requestSeek(
   if (video.seeking) return;
   if (atTarget(video, targetMs)) {
     observer.targetMs = null;
-    observer.writtenMs = targetMs;
+    observer.writtenMs = null;
     playFromSettledPosition(video, observer, token);
     return;
   }
@@ -433,33 +552,40 @@ function block(video: SelectionVideo, observer: SelectionObserver, token: number
   observer.endMs = null;
   observer.targetMs = null;
   observer.writtenMs = null;
+  observer.pendingStartOriginMs = null;
   observer.restarting = false;
   observer.playPending = false;
   observer.nativePlayback = false;
+  observer.nativeToken += 1;
   observer.onBlocked = undefined;
   clearSelectionObserver(video, observer);
-  try { video.pause(); } catch { /* detached */ }
+  pauseWithIntent(video, observer);
   onBlocked?.();
 }
 
-function reachedEnd(video: SelectionVideo, endMs: number): boolean {
-  return video.ended || (Number.isFinite(video.currentTime) && Math.round(video.currentTime * 1000) >= endMs);
+function reachedEnd(video: SelectionVideo, endMs: number, presentedMs?: number | null): boolean {
+  if (video.ended) return true;
+  const observed = presentedMs != null && Number.isFinite(presentedMs)
+    ? presentedMs
+    : Number.isFinite(video.currentTime) ? video.currentTime * 1000 : null;
+  return observed !== null && observed >= endMs;
 }
 
 function attachFrameObserver(video: SelectionVideo, observer: SelectionObserver, token: number): void {
   if (!observer.active || observer.token !== token) return;
   if (observer.frame != null || observer.onTimeUpdate) return;
 
-  const check = () => {
+  const check = (presentedMs?: number | null) => {
     if (!observer.active || observer.token !== token) return;
     if (video.seeking) {
-      // The controller owns the pending seek; the settle handler resumes.
-      if (typeof video.requestVideoFrameCallback !== "function") scheduleFrame();
+      // The controller owns the pending seek; keep monitoring so a legitimate
+      // internal seek resumes boundary checks once the element presents again.
+      scheduleFrame();
       return;
     }
     const endMs = observer.endMs;
     if (endMs == null) return;
-    if (reachedEnd(video, endMs)) {
+    if (reachedEnd(video, endMs, presentedMs)) {
       if (observer.loop) restart(video, observer, token);
       else stopSelectionPlayback(video, observer, { clampToMs: endMs });
       return;
@@ -470,9 +596,13 @@ function attachFrameObserver(video: SelectionVideo, observer: SelectionObserver,
   function scheduleFrame() {
     if (!observer.active || observer.token !== token) return;
     if (typeof video.requestVideoFrameCallback === "function") {
-      observer.frame = video.requestVideoFrameCallback(() => {
+      observer.frame = video.requestVideoFrameCallback((_now, metadata) => {
         observer.frame = null;
-        check();
+        const mediaTime = metadata?.mediaTime;
+        const presentedMs = typeof mediaTime === "number" && Number.isFinite(mediaTime) && mediaTime >= 0
+          ? mediaTime * 1000
+          : null;
+        check(presentedMs);
       });
     }
   }

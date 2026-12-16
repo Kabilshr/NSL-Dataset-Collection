@@ -660,6 +660,85 @@ func TestUndoRedoApprovalRestorationRevalidatesWindowOverlapAndRejection(t *test
 	}
 }
 
+func TestUndoActiveBoundaryEditRejectsNewOverlap(t *testing.T) {
+	st, sample := editorFixture(t)
+	ctx := context.Background()
+	before, err := st.GetSample(ctx, sample.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{
+		ExpectedVersion: before.Version, StartMs: ptrInt64(3000), EndMs: ptrInt64(4000),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, _, err := st.ListSamples(ctx, sample.SessionID, "", "", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var other string
+	for _, row := range rows {
+		if row.ID != sample.ID {
+			other = row.ID
+			break
+		}
+	}
+	if other == "" {
+		t.Fatal("fixture requires another sample")
+	}
+	// Simulate a later independent proposal claiming the freed region. This
+	// does not add a session operation and therefore leaves the trim undoable.
+	if _, err := st.DB().ExecContext(ctx,
+		`UPDATE samples SET start_ms=1500,end_ms=2500,state='proposed' WHERE id=?`, other); err != nil {
+		t.Fatal(err)
+	}
+	if result, err := st.Undo(ctx, sample.SessionID); !errors.Is(err, store.ErrAnnotationConflict) {
+		t.Fatalf("undo would restore overlap: result=%v err=%v", result, err)
+	}
+	after, err := st.GetSample(ctx, sample.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Version != edited.Version || after.StartMs == nil || *after.StartMs != 3000 {
+		t.Fatalf("rejected undo changed annotation: %+v", after.Sample)
+	}
+}
+
+func TestUndoUsesOneContiguousAnnotationRevision(t *testing.T) {
+	st, sample := editorFixture(t)
+	ctx := context.Background()
+	before, err := st.GetSample(ctx, sample.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{
+		ExpectedVersion: before.Version, StartMs: ptrInt64(1200), EndMs: ptrInt64(3500),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Undo(ctx, sample.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	after, err := st.GetSample(ctx, sample.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Version != edited.Version+1 {
+		t.Fatalf("Undo version = %d, want next contiguous version %d", after.Version, edited.Version+1)
+	}
+	var count, maxVersion int
+	if err := st.DB().QueryRowContext(ctx,
+		`SELECT COUNT(*), MAX(version) FROM sample_versions WHERE sample_id=?`, sample.ID).
+		Scan(&count, &maxVersion); err != nil {
+		t.Fatal(err)
+	}
+	if count != after.Version || maxVersion != after.Version {
+		t.Fatalf("sample/history revisions are not contiguous: sample=%d rows=%d max=%d", after.Version, count, maxVersion)
+	}
+}
+
 func TestProposalMutationsFailClosedWithoutSourceDuration(t *testing.T) {
 	st, sessionID := blankSessionFixture(t)
 	ctx := context.Background()

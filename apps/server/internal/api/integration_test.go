@@ -587,11 +587,25 @@ func TestExportExcludesAfterConsentRevocation(t *testing.T) {
 		t.Fatalf("approve %d: %s", r.StatusCode, b)
 	}
 
+	// Generate the local derived clip while both consent scopes are active,
+	// then verify that revocation still excludes it from a later export.
+	h.processApproved(t, detail.ID)
 	consents, _ := h.st.ListConsents(context.Background(), p.ID)
 	if _, err := h.st.RevokeConsent(context.Background(), consents[0].ID, "test revocation"); err != nil {
 		t.Fatal(err)
 	}
-	h.processApproved(t, detail.ID)
+	_, processAfterRevocation := processResponse(t, h, detail.ID, map[string]any{"scope": "approved"})
+	if processAfterRevocation["eligible"] != float64(0) || processAfterRevocation["queued"] != float64(0) {
+		t.Fatalf("processing accepted a revoked-consent sample: %+v", processAfterRevocation)
+	}
+	excluded, ok := processAfterRevocation["excluded"].([]any)
+	exclusion, hasExclusion := map[string]any{}, false
+	if ok && len(excluded) == 1 {
+		exclusion, hasExclusion = excluded[0].(map[string]any)
+	}
+	if !hasExclusion || exclusion["reason"] != "no active training consent" {
+		t.Fatalf("processing did not report the revoked consent exclusion: %+v", processAfterRevocation)
+	}
 	expBody, _ := json.Marshal(map[string]any{"name": "revoked export"})
 	r := h.do("POST", "/api/v1/exports", bytes.NewReader(expBody), map[string]string{"Content-Type": "application/json"})
 	exp := decode[store.Export](t, r)

@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Worker } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { artifacts, csv, initialRenderFixture, json, longNepali, recorderReviewFixture, reviewFixture, sandbox, startRecording, vocabulary, type Server } from "./fixture";
+import { artifacts, csv, initialRenderFixture, json, longNepali, recorderReviewFixture, reproduction48128Fixture, reviewFixture, sandbox, seedSyntheticStoredBounds, sourceEndFixture, startRecording, vocabulary, type Server } from "./fixture";
 import { findBin, toolEnv } from "../lib/tools";
 
 let box: Awaited<ReturnType<typeof sandbox>>;
@@ -148,9 +148,15 @@ test("MVP review: MediaRecorder source, approve two intervals and independently 
     await playback.evaluate((probe) => probe.stop());
     await playback.dispose();
   }
-  expect(await server.api(`/samples/${samples[0].id}`)).toMatchObject({
-    version: samples[0].version, state: "proposed",
-  });
+  // Editing then tabbing out is a real user blur: the changed valid bounds are
+  // autosaved, but approval/state remains proposed until the explicit action.
+  await expect.poll(async () => {
+    const detail = await server.api(`/samples/${samples[0].id}`);
+    return { startMs: detail.startMs, endMs: detail.endMs, state: detail.state };
+  }).toEqual({ startMs: 600, endMs: 2350, state: "proposed" });
+  const editedProposed = await server.api(`/samples/${samples[0].id}`);
+  expect(editedProposed.version).toBeGreaterThan(samples[0].version);
+  await waitForSaveSettled(page);
   await approve.click();
   await expect(start).toHaveValue(String(samples[1].startMs));
   expect(await owner?.evaluate((element) => document.querySelector("video") === element)).toBe(true);
@@ -404,6 +410,7 @@ async function blurAndSettleBounds(page: Page, endMs: number) {
   await page.getByLabel("End (ms)", { exact: true }).evaluate((element: HTMLInputElement) => element.blur());
   await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
     !element.seeking && Math.abs(element.currentTime * 1000 - target) < 120, endMs)).toBe(true);
+  await waitForSaveSettled(page);
 }
 
 async function presentedFrameProbe(page: Page) {
@@ -424,6 +431,418 @@ async function presentedFrameProbe(page: Page) {
 type PresentedFrame = { mediaMs: number; paused: boolean; seeking: boolean };
 type FrameProbe = Awaited<ReturnType<typeof presentedFrameProbe>>;
 type PlaybackEventCounts = { play: number; pause: number; seeking: number; seeked: number; ended: number };
+type MarkerFrame = {
+  mediaMs: number;
+  /** Element clock at callback time; compared against presented mediaTime. */
+  clockMs: number;
+  /** rVFC callback timestamp `now` (DOMHighResTimeStamp ms). */
+  callbackNowMs: number;
+  /** rVFC presentation/display timestamps reported by the compositor. */
+  presentationTimeMs: number;
+  expectedDisplayTimeMs: number;
+  presentedFrames: number;
+  paused: boolean;
+  seeking: boolean;
+  marker: "red" | "green" | "blue" | "unknown";
+  expectedMarker: "red" | "green" | "blue";
+  rgb: [number, number, number] | null;
+  /** Coarse 3 s phase-band pixel corroboration, NOT exact frame identity. */
+  markerPhaseCorroborated: boolean;
+};
+
+/**
+ * Presented-frame probe: rVFC metadata.mediaTime is the frame timestamp, while
+ * the visible marker box only coarsely corroborates its 3 s colour phase. It is
+ * deliberate phase corroboration, not exact frame identity.
+ */
+async function markerFrameProbe(page: Page) {
+  return page.locator("video").evaluateHandle((video: HTMLVideoElement) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1;
+    canvas.height = 1;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    const frames: MarkerFrame[] = [];
+    const frameCapacity = 12_000;
+    let discardedFrames = 0;
+    let token = 0;
+    let stopped = false;
+    let wrapCount = 0;
+    let lastPlayingMs: number | null = null;
+    const classify = (r: number, g: number, b: number): MarkerFrame["marker"] => {
+      if (r >= 120 && r > g * 1.8 && r > b * 1.8) return "red";
+      if (g >= 120 && g > r * 1.8 && g > b * 1.8) return "green";
+      if (b >= 120 && b > r * 1.8 && b > g * 1.8) return "blue";
+      return "unknown";
+    };
+    const callback: VideoFrameRequestCallback = (now, metadata) => {
+      if (stopped) return;
+      const mediaMs = metadata.mediaTime * 1000;
+      const clockMs = Number.isFinite(video.currentTime) ? video.currentTime * 1000 : Number.NaN;
+      const callbackNowMs = Number.isFinite(now) ? now : Number.NaN;
+      const presentationTimeMs = Number.isFinite(metadata.presentationTime) ? metadata.presentationTime : Number.NaN;
+      const expectedDisplayTimeMs = Number.isFinite(metadata.expectedDisplayTime) ? metadata.expectedDisplayTime : Number.NaN;
+      const presentedFrames = Number.isFinite(metadata.presentedFrames) ? metadata.presentedFrames : Number.NaN;
+      let rgb: [number, number, number] | null = null;
+      let marker: MarkerFrame["marker"] = "unknown";
+      try {
+        context?.drawImage(video, 10, 10, 1, 1, 0, 0, 1, 1);
+        const data = context?.getImageData(0, 0, 1, 1).data;
+        if (data) {
+          rgb = [data[0], data[1], data[2]];
+          marker = classify(data[0], data[1], data[2]);
+        }
+      } catch {
+        /* a detached element can reject canvas draws */
+      }
+      const phase = ((mediaMs % 3000) + 3000) % 3000;
+      const expectedMarker = phase < 1000 ? "red" : phase < 2000 ? "green" : "blue";
+      if (frames.length < frameCapacity) {
+        frames.push({
+          mediaMs, clockMs, callbackNowMs, presentationTimeMs, expectedDisplayTimeMs, presentedFrames,
+          paused: video.paused, seeking: video.seeking,
+          marker, expectedMarker, rgb, markerPhaseCorroborated: marker === expectedMarker,
+        });
+      } else {
+        discardedFrames++;
+      }
+      if (!video.paused) {
+        if (lastPlayingMs != null && mediaMs + 250 < lastPlayingMs) wrapCount++;
+        lastPlayingMs = mediaMs;
+      }
+      token = video.requestVideoFrameCallback(callback);
+    };
+    token = video.requestVideoFrameCallback(callback);
+    return {
+      frames,
+      frameCapacity,
+      discardedFrames: () => discardedFrames,
+      wrapCount: () => wrapCount,
+      stop: () => {
+        stopped = true;
+        video.cancelVideoFrameCallback(token);
+      },
+    };
+  });
+}
+
+type SourceFrameInfo = {
+  packetCount: number;
+  firstPtsMs: number;
+  lastPtsMs: number;
+  lastFrameEndMs: number;
+  gridMs: number;
+  minStepMs: number;
+  maxStepMs: number;
+  cfr: boolean;
+};
+
+/**
+ * Independent source frame timing from ffprobe packets. Generated QA fixtures
+ * are CFR 125 fps (8 ms grid); real MediaRecorder/WebM sources may be VFR, so
+ * callers must use the measured grid and treat this fixture result as such.
+ */
+function probeSourceFrames(path: string): SourceFrameInfo {
+  const ffprobe = findBin("ffprobe");
+  if (!ffprobe) throw new Error("FFprobe is required");
+  const run = Bun.spawnSync([
+    ffprobe, "-v", "error", "-select_streams", "v:0",
+    "-show_entries", "packet=pts_time,duration_time", "-of", "json", path,
+  ], { env: toolEnv(), timeout: 10_000 });
+  if (run.exitCode !== 0) throw new Error(`FFprobe source frame probe failed: ${run.stderr}`);
+  const raw = JSON.parse(run.stdout.toString()) as {
+    packets: Array<{ pts_time?: string; duration_time?: string }>;
+  };
+  const packets = raw.packets
+    .filter((packet) => packet.pts_time !== undefined)
+    .map((packet) => ({
+      ptsMs: Math.round(Number(packet.pts_time) * 1000),
+      durationMs: packet.duration_time !== undefined ? Math.round(Number(packet.duration_time) * 1000) : 0,
+    }))
+    .sort((a, b) => a.ptsMs - b.ptsMs);
+  if (packets.length < 2) throw new Error("FFprobe found fewer than two source video packets");
+  const steps = packets.slice(1).map((packet, index) => packet.ptsMs - packets[index].ptsMs);
+  const sortedSteps = [...steps].sort((a, b) => a - b);
+  const gridMs = sortedSteps[Math.floor(sortedSteps.length / 2)]!;
+  const minStepMs = sortedSteps[0]!;
+  const maxStepMs = sortedSteps[sortedSteps.length - 1]!;
+  const firstPtsMs = packets[0]!.ptsMs;
+  const last = packets[packets.length - 1]!;
+  const lastPtsMs = last.ptsMs;
+  const lastFrameEndMs = lastPtsMs + (last.durationMs > 0 ? last.durationMs : gridMs);
+  return {
+    packetCount: packets.length,
+    firstPtsMs,
+    lastPtsMs,
+    lastFrameEndMs,
+    gridMs,
+    minStepMs,
+    maxStepMs,
+    cfr: minStepMs === maxStepMs,
+  };
+}
+
+async function downloadSourceForProbe(sessionId: string, name: string) {
+  const response = await server.request(`/sessions/${sessionId}/source`);
+  expect(response.ok).toBe(true);
+  const path = join(box.dir, name);
+  await Bun.write(path, new Uint8Array(await response.arrayBuffer()));
+  return path;
+}
+
+type MediaTraceEvent = {
+  order: number;
+  perfMs: number;
+  wallMs: number;
+  type: "currentTime-write" | "play" | "playing" | "pause" | "seeking" | "seeked"
+    | "ended" | "timeupdate" | "waiting" | "stalled";
+  targetMs: number | null;
+  currentTimeMs: number | null;
+  seeking: boolean;
+  paused: boolean;
+  ended: boolean;
+  readyState: number;
+  playbackRate: number;
+};
+
+type SeekClockSnapshot = {
+  writesCount: number;
+  unsettledWrites: number;
+  overlappingSeekWrites: number;
+  seekingEvents: number;
+  seekedEvents: number;
+  maxAbsSeekedClockErrorMs: number | null;
+  writes: Array<{
+    targetMs: number;
+    seekingBefore: boolean;
+    settled: boolean;
+    seekedClockMs: number | null;
+    clockErrorMs: number | null;
+  }>;
+  /** Ordered media events and currentTime writes with element state at each entry. */
+  events: MediaTraceEvent[];
+  eventsDropped: number;
+};
+
+/**
+ * Wraps currentTime writes and seek events to detect overlapping seeks and
+ * measure the native event clock against each requested seek target.
+ */
+async function installSeekClockMonitor(page: Page) {
+  await expect(page.locator("video")).toHaveCount(1);
+  return page.locator("video").evaluateHandle((video: HTMLVideoElement) => {
+    const descriptor = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+    if (!descriptor?.get || !descriptor.set) {
+      throw new Error("Native currentTime accessors are unavailable");
+    }
+    const nativeGet = descriptor.get;
+    const nativeSet = descriptor.set;
+    const writes: SeekClockSnapshot["writes"] = [];
+    const events: MediaTraceEvent[] = [];
+    const maxEvents = 20_000;
+    let eventsDropped = 0;
+    let order = 0;
+    let overlappingSeekWrites = 0;
+    let seekingEvents = 0;
+    let seekedEvents = 0;
+    const readClockMs = () => {
+      try {
+        const value = nativeGet.call(video);
+        return Number.isFinite(value) ? value * 1000 : null;
+      } catch {
+        return null;
+      }
+    };
+    const record = (type: MediaTraceEvent["type"], targetMs: number | null = null) => {
+      if (events.length >= maxEvents) {
+        eventsDropped++;
+        return;
+      }
+      events.push({
+        order: ++order,
+        perfMs: performance.now(),
+        wallMs: Date.now(),
+        type,
+        targetMs,
+        currentTimeMs: readClockMs(),
+        seeking: video.seeking,
+        paused: video.paused,
+        ended: video.ended,
+        readyState: video.readyState,
+        playbackRate: video.playbackRate,
+      });
+    };
+    Object.defineProperty(video, "currentTime", {
+      configurable: true,
+      get() { return nativeGet.call(video); },
+      set(value: number) {
+        if (!Number.isFinite(value)) return;
+        const seekingBefore = video.seeking;
+        if (seekingBefore) overlappingSeekWrites++;
+        writes.push({
+          targetMs: value * 1000, seekingBefore, settled: false,
+          seekedClockMs: null, clockErrorMs: null,
+        });
+        record("currentTime-write", value * 1000);
+        nativeSet.call(video, value);
+      },
+    });
+    const onSeeking = () => { seekingEvents++; record("seeking"); };
+    const onSeeked = () => {
+      seekedEvents++;
+      const clockMs = nativeGet.call(video) * 1000;
+      for (let index = writes.length - 1; index >= 0; index--) {
+        const write = writes[index]!;
+        if (!write.settled) {
+          write.settled = true;
+          write.seekedClockMs = clockMs;
+          write.clockErrorMs = clockMs - write.targetMs;
+          break;
+        }
+      }
+      record("seeked");
+    };
+    const traceListeners: Array<[string, EventListener]> = [];
+    const traceMediaEvents: MediaTraceEvent["type"][] = [
+      "play", "playing", "pause", "ended", "timeupdate", "waiting", "stalled",
+    ];
+    for (const type of traceMediaEvents) {
+      const listener: EventListener = () => record(type);
+      traceListeners.push([type, listener]);
+      video.addEventListener(type, listener);
+    }
+    video.addEventListener("seeking", onSeeking);
+    video.addEventListener("seeked", onSeeked);
+    const snapshot = (): SeekClockSnapshot => {
+      const clockErrors = writes
+        .map((write) => write.clockErrorMs)
+        .filter((value): value is number => value !== null && Number.isFinite(value));
+      return {
+        writesCount: writes.length,
+        unsettledWrites: writes.filter((write) => !write.settled).length,
+        overlappingSeekWrites,
+        seekingEvents,
+        seekedEvents,
+        maxAbsSeekedClockErrorMs: clockErrors.length ? Math.max(...clockErrors.map((value) => Math.abs(value))) : null,
+        writes: writes.map((write) => ({ ...write })),
+        events: events.map((event) => ({ ...event })),
+        eventsDropped,
+      };
+    };
+    return {
+      snapshot,
+      stop: () => {
+        for (const [type, listener] of traceListeners) video.removeEventListener(type, listener);
+        video.removeEventListener("seeking", onSeeking);
+        video.removeEventListener("seeked", onSeeked);
+        delete (video as unknown as Record<string, unknown>).currentTime;
+      },
+    };
+  });
+}
+
+type SeekClockMonitor = Awaited<ReturnType<typeof installSeekClockMonitor>>;
+
+async function seekClockSnapshot(monitor: SeekClockMonitor): Promise<SeekClockSnapshot> {
+  return monitor.evaluate((handle) => handle.snapshot()) as Promise<SeekClockSnapshot>;
+}
+
+type MarkerProbe = Awaited<ReturnType<typeof markerFrameProbe>>;
+
+async function markerFrameSnapshot(probe: MarkerProbe): Promise<MarkerFrame[]> {
+  return (await probe.evaluate((handle) => handle.frames.slice())) as MarkerFrame[];
+}
+
+// Coarse 40 ms upper bound (five 8 ms source frames at the exact 125 fps
+// reproduction grid). End reach and signed return are checked separately so an
+// early wrap cannot hide behind a nonnegative overshoot value.
+const LOOP_OVERSHOOT_BOUND_MS = 40;
+// The decoded source is 125 fps (8 ms grid), while the browser presents first
+// playing frames on the compositor cadence (~60 Hz = 16.67 ms ticks). Three
+// display ticks (~50 ms) accommodate first-reported playing-frame delivery; the
+// budget is capped at 60 ms and falls back to the source-grid bound when rVFC
+// presentation cadence evidence is unavailable or contradictory.
+const NOMINAL_DISPLAY_TICK_MS = 1000 / 60;
+const COMPOSITOR_RETURN_BUDGET_TICKS = 3;
+const COMPOSITOR_RETURN_HARD_CAP_MS = 60;
+
+type LoopCycleMetrics = {
+  cycle: number;
+  frames: number;
+  firstMediaMs: number;
+  lastMediaMs: number;
+  maxMediaMs: number;
+  /** Signed first presented frame after wrap minus interval start. */
+  returnErrorMs: number;
+  returnAbsErrorMs: number;
+  /** Actual first playing frame rVFC report (independent of return arithmetic). */
+  firstCallbackNowMs: number | null;
+  firstPresentationTimeMs: number | null;
+  firstExpectedDisplayTimeMs: number | null;
+  firstPresentedFrames: number | null;
+  /** Signed last/max presented frame reach minus interval end (negative = early wrap). */
+  endReachErrorMs: number;
+  /** Positive part of endReachErrorMs, kept as a separate coarse overshoot metric. */
+  overshootMs: number;
+  maxAbsClockMinusFrameMs: number;
+  markerPhaseMismatches: number;
+  seekingFrames: number;
+};
+
+function analyzeLoopCycles(frames: MarkerFrame[], startMs: number, endMs: number, minimumDropMs = 250) {
+  const groups: MarkerFrame[][] = [];
+  let current: MarkerFrame[] = [];
+  let previous: number | null = null;
+  for (const frame of frames) {
+    if (frame.paused) continue;
+    if (previous != null && frame.mediaMs + minimumDropMs < previous) {
+      if (current.length) groups.push(current);
+      current = [];
+    }
+    current.push(frame);
+    previous = frame.mediaMs;
+  }
+  if (current.length) groups.push(current);
+  // groups[0] is the initial partial run before the first wrap; each following
+  // group starts at a return frame. Drop the final partial group.
+  const complete = groups.length > 2 ? groups.slice(1, -1) : [];
+  const cycles: LoopCycleMetrics[] = complete.map((group, index) => {
+    const media = group.map((frame) => frame.mediaMs);
+    const first = media[0];
+    const firstFrame = group[0]!;
+    const max = Math.max(...media);
+    const endReachErrorMs = max - endMs;
+    const clockDeltas = group
+      .map((frame) => frame.clockMs - frame.mediaMs)
+      .filter((value) => Number.isFinite(value));
+    const finiteOrNull = (value: number) => Number.isFinite(value) ? value : null;
+    return {
+      cycle: index + 1,
+      frames: group.length,
+      firstMediaMs: first,
+      firstCallbackNowMs: finiteOrNull(firstFrame.callbackNowMs),
+      firstPresentationTimeMs: finiteOrNull(firstFrame.presentationTimeMs),
+      firstExpectedDisplayTimeMs: finiteOrNull(firstFrame.expectedDisplayTimeMs),
+      firstPresentedFrames: finiteOrNull(firstFrame.presentedFrames),
+      lastMediaMs: media[media.length - 1]!,
+      maxMediaMs: max,
+      returnErrorMs: first - startMs,
+      returnAbsErrorMs: Math.abs(first - startMs),
+      endReachErrorMs,
+      overshootMs: Math.max(0, endReachErrorMs),
+      maxAbsClockMinusFrameMs: clockDeltas.length ? Math.max(...clockDeltas.map((value) => Math.abs(value))) : 0,
+      markerPhaseMismatches: group.filter((frame) => !frame.markerPhaseCorroborated).length,
+      seekingFrames: group.filter((frame) => frame.seeking).length,
+    };
+  });
+  return { groups: groups.length, cycles };
+}
+
+async function waitForSaveSettled(page: Page) {
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect.poll(async () =>
+    ((await page.locator(".editor-save").textContent()) ?? "").includes("Saving")).toBe(false);
+}
 
 function previewTimestamp(ms: number): string {
   const minutes = Math.floor(ms / 60_000);
@@ -456,8 +875,22 @@ async function setPlaybackBounds(page: Page, startMs: number, endMs: number) {
   await start.fill(String(startMs));
   await end.fill(String(endMs));
   await blurAndSettleBounds(page, endMs);
+  await waitForSaveSettled(page);
   await expect(start).toHaveValue(String(startMs));
   await expect(end).toHaveValue(String(endMs));
+}
+
+async function waitForActiveSampleReady(page: Page, window?: [number, number]) {
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toBeEnabled();
+  await expect(end).toBeEnabled();
+  if (window) {
+    await expect(page.locator(".review-window-feedback"))
+      .toContainText(`(${window[0]}–${window[1]} ms)`);
+  }
+  await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement) =>
+    element.readyState >= 1 && !element.seeking)).toBe(true);
 }
 
 async function seekSource(page: Page, ms: number) {
@@ -1035,10 +1468,15 @@ for (const scenario of ["uninterrupted", "one pause", "pause near repetition and
         return samples.find((sample: any) => sample.labelOrdinal === next.labelOrdinal &&
           sample.repetitionIndex === next.repetitionIndex)?.state;
       }).toBe("proposed");
+      const dismissed = timeline.events.find((event: any) => event.type === "label_dismissed" &&
+        event.labelOrdinal === next.labelOrdinal && event.mediaMs < next.mediaMs);
+      expect(dismissed, "canonical timeline label dismissal before the accepted next anchor").toBeDefined();
+      expect(dismissed.mediaMs).toBeGreaterThan(0);
       const { samples } = await server.api(`/samples?sessionId=${id}`);
       const sample = samples.find((item: any) => item.labelOrdinal === next.labelOrdinal &&
         item.repetitionIndex === next.repetitionIndex);
-      expect(sample.attemptStartMs).toBe(0);
+      expect(sample.attemptStartMs, "canonical proposal attempt starts at the exact label_dismissed mediaMs")
+        .toBe(dismissed.mediaMs);
       expect(sample.attemptEndMs).toBe(next.mediaMs);
       expect(sample.startMs).toBeGreaterThanOrEqual(sample.attemptStartMs);
       expect(sample.endMs).toBeLessThanOrEqual(sample.attemptEndMs);
@@ -1145,8 +1583,10 @@ test("MVP review: failed reapproval keeps the saved correction selected and retr
     elements.findIndex((element) => element.getAttribute("aria-current") === "true"));
   expect(activeSegmentIndex).toBeGreaterThanOrEqual(0);
   const approve = button(page, "Approve & Next");
-  await start.fill("700");
+  // Enter the invalid End first: moving focus to Start while End is invalid must
+  // not autosave a transient valid Start-only change over the approved record.
   await end.fill(String(second.startMs + 100));
+  await start.fill("700");
   await expect(approve).toBeDisabled();
   await expect(page.getByRole("status").filter({ hasText: "inside the verified window" })).toBeVisible();
   expect(await server.api(route)).toMatchObject({ version: approved.version, state: "reviewed", endMs: first.endMs });
@@ -1194,7 +1634,16 @@ test("MVP review: a version conflict offers reload without replaying the review 
   await expect(start).toHaveValue(String(first.startMs));
   await start.fill("700");
   await end.fill("3500");
+  await end.evaluate((element: HTMLInputElement) => element.blur());
   const samplePath = `/samples/${first.id}`;
+  await expect.poll(async () => {
+    const detail = await server.api(samplePath);
+    return { startMs: detail.startMs, endMs: detail.endMs };
+  }).toEqual({ startMs: 700, endMs: 3500 });
+  const autosaved = await server.api(samplePath);
+  expect(autosaved).toMatchObject({ state: "proposed", startMs: 700, endMs: 3500 });
+  expect(autosaved.version).toBeGreaterThan(first.version);
+  await waitForSaveSettled(page);
   let reviewWrites = 0;
   await page.route(`**/api/v1${samplePath}`, async (request) => {
     if (request.request().method() === "PATCH" && request.request().postDataJSON().state === "reviewed") {
@@ -1215,7 +1664,9 @@ test("MVP review: a version conflict offers reload without replaying the review 
   await expect(end).toHaveValue("3500");
   expect(reviewWrites).toBe(1);
   const saved = await server.api(samplePath);
-  expect(saved).toMatchObject({ state: "proposed", startMs: 750, endMs: 3550, version: first.version + 2 });
+  expect(saved).toMatchObject({
+    state: "proposed", startMs: 750, endMs: 3550, version: autosaved.version + 1,
+  });
   await reload.click();
   await expect(start).toHaveValue("750");
   await expect(end).toHaveValue("3550");
@@ -1255,6 +1706,105 @@ test("review row actions change persisted status without changing the active sam
   await page.locator(".review-sample-actions").nth(2).click();
   await expect(page.getByRole("menuitem", { name: /terminal/ })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "Mark reviewed" })).toHaveCount(0);
+});
+
+test("review status actions cannot approve an older pending autosave", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: first.version, startMs: 1000, endMs: 3000,
+  }));
+  await openEditor(page, id);
+  await waitForActiveSampleReady(page);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  await expect(start).toHaveValue("1000");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let signal!: () => void;
+  const started = new Promise<void>((resolve) => { signal = resolve; });
+  let held = false;
+  await page.route(`**/api/v1/samples/${first.id}`, async (route) => {
+    if (route.request().method() === "PATCH" && !held) {
+      held = true;
+      signal();
+      await gate;
+    }
+    await route.continue();
+  });
+  try {
+    await start.fill("1100");
+    await start.evaluate((element: HTMLInputElement) => element.blur());
+    await started;
+    await start.fill("1000");
+    await page.locator(".review-sample-actions").first().click();
+    const mark = page.getByRole("menuitem", { name: "Mark reviewed" });
+    await expect(mark).toHaveAttribute("aria-disabled", "true");
+  } finally {
+    release();
+  }
+});
+
+test("review status reload waits for a pending trim autosave before applying server detail", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: first.version, startMs: 1000, endMs: 3000,
+  }));
+  await openEditor(page, id);
+  await waitForActiveSampleReady(page);
+
+  let releaseSave!: () => void;
+  const saveGate = new Promise<void>((resolve) => { releaseSave = resolve; });
+  let signalSave!: () => void;
+  const saveStarted = new Promise<void>((resolve) => { signalSave = resolve; });
+  let holdSave = false;
+  let signalReload!: () => void;
+  const reloadStarted = new Promise<void>((resolve) => { signalReload = resolve; });
+  let reloadSeen = false;
+  await page.route(`**/api/v1/samples/${first.id}`, async (route) => {
+    const request = route.request();
+    if (request.method() === "GET" && !reloadSeen) {
+      reloadSeen = true;
+      signalReload();
+      await route.continue();
+      return;
+    }
+    if (request.method() === "PATCH") {
+      const body = request.postDataJSON();
+      if (body.state === "reviewed") {
+        await route.fulfill({ status: 500, contentType: "application/json", body: JSON.stringify({
+          error: { code: "synthetic_status_failure", message: "Synthetic status failure" },
+        }) });
+        return;
+      }
+      if (holdSave) {
+        holdSave = false;
+        signalSave();
+        await saveGate;
+      }
+    }
+    await route.continue();
+  });
+
+  await page.locator(".review-sample-actions").first().click();
+  await page.getByRole("menuitem", { name: "Mark reviewed" }).click();
+  await expect(page.getByText("Status change failed", { exact: true })).toBeVisible();
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  await start.fill("1100");
+  holdSave = true;
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await saveStarted;
+
+  const reload = page.getByRole("button", { name: "Reload", exact: true });
+  await expect(reload).toBeDisabled();
+  releaseSave();
+  await expect.poll(async () => (await server.api(`/samples/${first.id}`)).startMs).toBe(1100);
+  await expect(reload).toBeEnabled();
+  await reload.click();
+  await reloadStarted;
+  await expect(start).toHaveValue("1100");
 });
 
 test("review overview selects a labeled interval without adding a player or edit gesture", async ({ page }) => {
@@ -1312,6 +1862,80 @@ test("review overview selects a labeled interval without adding a player or edit
       await page.screenshot({ path: join(artifacts, "screenshots", "review-editor-480x844.png") });
     }
   }
+});
+
+test("review overview: clicking the current segment reseeks without GET or replacing an unsaved invalid draft", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const persisted = await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: first.version, startMs: 1000, endMs: 3000,
+  }));
+  expect(persisted).toMatchObject({ startMs: 1000, endMs: 3000, state: "proposed" });
+  const samplePath = `/samples/${first.id}`;
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  const detailGets: string[] = [];
+  page.on("request", (request) => {
+    if (request.method() === "GET" && new URL(request.url()).pathname === `/api/v1${samplePath}`) {
+      detailGets.push(request.url());
+    }
+  });
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const duration = page.locator(".review-source-selection");
+  const video = page.locator("video");
+  const active = page.locator(".review-overview-segment[data-active='true']");
+  await expect(list(page).first()).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page);
+  await expect(start).toHaveValue("1000");
+  await expect(end).toHaveValue("3000");
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    element.readyState >= 1 && !element.seeking && element.paused &&
+    Math.abs(element.currentTime * 1000 - 1000) <= 120)).toBe(true);
+  expect(detailGets.length, "opening the editor fetched authoritative detail once").toBeGreaterThanOrEqual(1);
+
+  // A valid unsaved End edit becomes the last valid interval; a later invalid
+  // reversed Start remains raw/local without moving that effective interval.
+  // Put Start outside the interval before changing fields: switching focus
+  // must not blur a valid changed End and trigger the intended autosave.
+  await start.fill("4000");
+  await end.fill("2600");
+  await start.fill("1000");
+  await expect(end).toHaveValue("2600");
+  await expect(duration).toContainText("Selection 0:01.600");
+  await expect(active).toHaveAttribute("aria-label", /0:01\.000 to 0:02\.600/);
+  await start.fill("4000");
+  await expect(start).toHaveValue("4000");
+  await expect(end).toHaveValue("2600");
+  await expect(duration).toContainText("Selection 0:01.600");
+  const activeLabel = await active.getAttribute("aria-label");
+  expect(activeLabel).toContain("0:01.000 to 0:02.600");
+  await seekSource(page, 500);
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - 500) <= 120)).toBe(true);
+  const getsBeforeReseek = detailGets.length;
+  const writesBeforeReseek = writes.length;
+
+  await active.click();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - 1000) <= 120)).toBe(true);
+  await waitForSaveSettled(page);
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(start, "same-current overview reseek preserves the raw invalid Start").toHaveValue("4000");
+  await expect(end).toHaveValue("2600");
+  await expect(duration).toContainText("Selection 0:01.600");
+  await expect(active).toHaveAttribute("aria-label", activeLabel!);
+  await expect(list(page).first()).toHaveAttribute("aria-current", "true");
+  expect(detailGets.length, "same-current overview reseek issues no sample-detail GET").toBe(getsBeforeReseek);
+  expect(writes.length, "invalid raw draft and overview reseek issue no API writes").toBe(writesBeforeReseek);
+  expect(writes).toEqual([]);
+  expect(await server.api(samplePath)).toMatchObject({
+    startMs: 1000, endMs: 3000, version: persisted.version, state: "proposed",
+  });
+  expect(await snapshotReviewState(id)).toEqual(baseline);
 });
 
 test("bulk trim is collapsed, previews exact targets, and confirms approved inclusion", async ({ page }) => {
@@ -1410,11 +2034,15 @@ test("selection loop repeats the chosen interval on the single source player", a
     (await server.api(`/samples/${sample.id}`)).state))).toEqual(["proposed", "proposed"]);
 });
 
-test("MVP review: the range seeks on release without saving and its controls remain reachable", async ({ page }) => {
+test("MVP review: the range seeks and autosaves one revision on release without approval and its controls remain reachable", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
   await openEditor(page, id);
   const before = (await server.api(`/samples?sessionId=${id}`)).samples
     .find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const samplePath = `/samples/${before.id}`;
+  const baselineVersions = (await server.api(`${samplePath}/versions`)).versions.length;
   const start = page.getByLabel("Start (ms)", { exact: true });
   const end = page.getByLabel("End (ms)", { exact: true });
   await expect(start).toHaveValue(String(before.startMs));
@@ -1424,18 +2052,41 @@ test("MVP review: the range seeks on release without saving and its controls rem
   const activeIndex = await labelSegments.evaluateAll((elements) =>
     elements.findIndex((element) => element.getAttribute("aria-current") === "true"));
   expect(activeIndex).toBeGreaterThanOrEqual(0);
+  let expectedRevisions = 0;
   for (const [field, name, delta] of [[start, "Selection start", 18], [end, "Selection end", -18]] as const) {
     const bounds = await page.getByRole("slider", { name, exact: true }).boundingBox();
     if (!bounds) throw new Error(`${name} handle is not visible`);
     const x = bounds.x + bounds.width / 2;
     const y = bounds.y + bounds.height / 2;
     const initial = Number(await field.inputValue());
+    const persistedBeforeDrag = await server.api(samplePath);
     await page.mouse.move(x, y);
     await page.mouse.down();
     await page.mouse.move(x + delta, y, { steps: 4 });
-    await page.mouse.up();
     const target = Number(await field.inputValue());
     expect(Math.sign(target - initial)).toBe(Math.sign(delta));
+    // The live range draft is local until release; no API write occurs mid-gesture.
+    expect(writes).toEqual(Array(expectedRevisions).fill(`PATCH /api/v1${samplePath}`));
+    expect(await server.api(samplePath)).toMatchObject({
+      version: persistedBeforeDrag.version,
+      startMs: persistedBeforeDrag.startMs,
+      endMs: persistedBeforeDrag.endMs,
+      state: "proposed",
+    });
+    await page.mouse.up();
+    await expect.poll(async () => (await server.api(samplePath)).version)
+      .toBe(persistedBeforeDrag.version + 1);
+    await waitForSaveSettled(page);
+    expectedRevisions++;
+    const saved = await server.api(samplePath);
+    expect(saved).toMatchObject({
+      startMs: Number(await start.inputValue()),
+      endMs: Number(await end.inputValue()),
+      version: persistedBeforeDrag.version + 1,
+      state: "proposed",
+    });
+    expect(saved.processingState).toBe(persistedBeforeDrag.processingState);
+    expect(writes).toEqual(Array(expectedRevisions).fill(`PATCH /api/v1${samplePath}`));
     await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement, ms) =>
       !element.seeking && Math.abs(element.currentTime * 1000 - ms) < 120, target)).toBe(true);
   }
@@ -1445,6 +2096,12 @@ test("MVP review: the range seeks on release without saving and its controls rem
   expect(geometryLive.filter((_, index) => index !== activeIndex)).toEqual(
     geometryPersisted.filter((_, index) => index !== activeIndex),
   );
+  const savedAfterDrags = await server.api(samplePath);
+  expect(savedAfterDrags).toMatchObject({
+    version: before.version + 2, startMs: Number(await start.inputValue()), endMs: Number(await end.inputValue()),
+    state: "proposed",
+  });
+  expect((await server.api(`${samplePath}/versions`)).versions.length).toBe(baselineVersions + 2);
   const endBeforeInvalidDraft = Number(await end.inputValue());
   const startBeforeInvalidDraft = Number(await start.inputValue());
   const geometryBeforeInvalidDraft = geometryLive.slice();
@@ -1460,13 +2117,16 @@ test("MVP review: the range seeks on release without saving and its controls rem
   await expect(page.locator(".review-source-selection")).toContainText(
     `Selection 0:${String(Math.floor(effectiveDuration / 1000)).padStart(2, "0")}.${String(effectiveDuration % 1000).padStart(3, "0")}`,
   );
-  // The invalid raw field remains editable; the overview retains the latest
-  // valid range edit and neighboring segments never move.
-  expect(await server.api(`/samples/${before.id}`)).toMatchObject({
-    version: before.version, startMs: before.startMs, endMs: before.endMs, state: "proposed",
+  // The invalid raw field remains editable and local; the overview retains the
+  // latest valid autosaved range and neighboring segments never move.
+  expect(await server.api(samplePath)).toMatchObject({
+    version: savedAfterDrags.version, startMs: savedAfterDrags.startMs, endMs: savedAfterDrags.endMs, state: "proposed",
   });
-  await start.fill(String(before.startMs));
-  await end.fill(String(before.endMs));
+  expect(writes.length).toBe(2);
+  await start.fill(String(savedAfterDrags.startMs));
+  await end.fill(String(savedAfterDrags.endMs));
+  await expect(start).toHaveValue(String(savedAfterDrags.startMs));
+  await expect(end).toHaveValue(String(savedAfterDrags.endMs));
   for (const [width, height] of allViewports) {
     await page.setViewportSize({ width, height });
     await expect.poll(() => page.evaluate(() => {
@@ -1479,6 +2139,17 @@ test("MVP review: the range seeks on release without saving and its controls rem
   for (const name of ["Use Proposal", "Reject", "Follow playhead", "Export diagnostics"]) {
     await expect(button(page, name)).toHaveCount(0);
   }
+  expect(writes).toEqual(Array(2).fill(`PATCH /api/v1${samplePath}`));
+  const finalState = await snapshotReviewState(id);
+  expect(finalState.jobIds, "range autosave does not create jobs").toEqual(baseline.jobIds);
+  expect(finalState.samples.find((sample: any) => sample.id === before.id)).toMatchObject({
+    version: savedAfterDrags.version, startMs: savedAfterDrags.startMs, endMs: savedAfterDrags.endMs, state: "proposed",
+  });
+  for (const sample of baseline.samples.filter((entry: any) => entry.id !== before.id)) {
+    expect(finalState.samples.find((entry: any) => entry.id === sample.id)).toEqual(sample);
+  }
+  expect(finalState.versions.find((entry: any) => entry.id === before.id).versions.length)
+    .toBe(baselineVersions + 2);
 });
 
 test("review detail reload refreshes the selected sidebar row and overview", async ({ page }) => {
@@ -1493,7 +2164,13 @@ test("review detail reload refreshes the selected sidebar row and overview", asy
   await expect(end).toHaveValue(String(first.endMs));
   await start.fill("700");
   await end.fill("3500");
+  await end.evaluate((element: HTMLInputElement) => element.blur());
   const samplePath = `/samples/${first.id}`;
+  await expect.poll(async () => {
+    const detail = await server.api(samplePath);
+    return { startMs: detail.startMs, endMs: detail.endMs };
+  }).toEqual({ startMs: 700, endMs: 3500 });
+  await waitForSaveSettled(page);
   let reviewWrites = 0;
   await page.route(`**/api/v1${samplePath}`, async (request) => {
     if (request.request().method() === "PATCH" && request.request().postDataJSON().state === "reviewed") {
@@ -1588,8 +2265,13 @@ test("review same-sample reload disables stale bounds until latest detail arrive
   await expect(approve).toBeEnabled();
   expect(await range.getAttribute("aria-disabled")).toBeNull();
   expect(await server.api(samplePath)).toMatchObject({ version: changed.version });
-  await start.fill("720");
+  // Move through an invalid intermediate draft so focusing from Start to End
+  // does not autosave a start-only change; the final blur commits 720–3520 once.
+  await start.fill("3600");
   await end.fill("3520");
+  await start.fill("720");
+  await expect(start).toHaveValue("720");
+  await expect(end).toHaveValue("3520");
   await approve.click();
   await expect.poll(async () => (await server.api(samplePath)).state).toBe("reviewed");
   expect(await server.api(samplePath)).toMatchObject({
@@ -2018,6 +2700,919 @@ test("review playback matrix: Play Selection one-shot stops once and disabling L
   }
 });
 
+test("review loop native controls: native play respects Loop on/off and continues inside the current interval", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId, "native-controls-marker.webm", true, { visualMarker: true });
+  await openEditor(page, id);
+  await setPlaybackBounds(page, 1000, 2200);
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  const loop = button(page, "Loop selection");
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  // Two real clicks establish user activation and leave Loop off.
+  await loop.click();
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  const probe = await markerFrameProbe(page);
+  try {
+    await seekSource(page, 1300);
+    const beforeNativeOff = await markerFrameSnapshot(probe);
+    expect(beforeNativeOff.filter((frame) => !frame.paused && !frame.markerPhaseCorroborated)).toEqual([]);
+    await video.evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => !element.paused)).toBe(true);
+    await expect(button(page, "Pause")).toBeVisible();
+    await expect.poll(async () => {
+      const frames = playingFrames(await markerFrameSnapshot(probe));
+      return frames.length ? Math.max(...frames.map((frame) => frame.mediaMs)) : 0;
+    }).toBeGreaterThan(2800);
+    const nativeOffFrames = playingFrames((await markerFrameSnapshot(probe)).slice(beforeNativeOff.length));
+    expect(nativeOffFrames.some((frame) => frame.mediaMs > 2600)).toBe(true);
+    expect(countFrameWraps(nativeOffFrames)).toBe(0);
+    expect(nativeOffFrames.filter((frame) => !frame.markerPhaseCorroborated)).toEqual([]);
+    await pauseViaToolbar(page);
+
+    // Loop on: native Play from outside the selection must enter the bounded interval.
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await seekSource(page, 5000);
+    const outsideIndex = (await markerFrameSnapshot(probe)).length;
+    await video.evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
+    await expect.poll(async () => {
+      const frames = playingFrames((await markerFrameSnapshot(probe)).slice(outsideIndex));
+      return frames.length ? countFrameWraps(frames) : 0;
+    }).toBeGreaterThanOrEqual(1);
+    const outsideFrames = playingFrames((await markerFrameSnapshot(probe)).slice(outsideIndex));
+    expect(outsideFrames.length).toBeGreaterThan(0);
+    expect(outsideFrames.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 2400),
+      "native Play with Loop on stayed in the selected interval").toBe(true);
+    expect(outsideFrames.filter((frame) => !frame.markerPhaseCorroborated)).toEqual([]);
+    expect(outsideFrames[0].mediaMs, "native Play from outside enters at the selected start")
+      .toBeGreaterThanOrEqual(850);
+    expect(outsideFrames[0].mediaMs).toBeLessThanOrEqual(1300);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await expect(button(page, "Pause")).toBeVisible();
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await pauseViaToolbar(page);
+
+    // Loop on and already inside: native Play resumes in place, then wraps in-bounds.
+    await seekSource(page, 1500);
+    const insideIndex = (await markerFrameSnapshot(probe)).length;
+    await video.evaluate((element: HTMLVideoElement) => { void element.play().catch(() => {}); });
+    await expect.poll(async () => {
+      const frames = playingFrames((await markerFrameSnapshot(probe)).slice(insideIndex));
+      return frames.length ? countFrameWraps(frames) : 0;
+    }).toBeGreaterThanOrEqual(1);
+    const insideFrames = playingFrames((await markerFrameSnapshot(probe)).slice(insideIndex));
+    expect(insideFrames.length).toBeGreaterThan(0);
+    expect(insideFrames[0].mediaMs, "native Play inside the interval continues instead of restarting")
+      .toBeGreaterThan(1300);
+    expect(insideFrames.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 2400),
+      "inside-start native Play stayed in the selected interval").toBe(true);
+    expect(insideFrames.filter((frame) => !frame.markerPhaseCorroborated)).toEqual([]);
+    await pauseViaToolbar(page);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await expect(page.locator("video")).toHaveCount(1);
+});
+
+test("review loop native controls: failed bounded request with Loop on cannot fall through to ordinary Play", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId, "disjoint-window-marker.webm", true, { visualMarker: true });
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex);
+  expect(positives).toHaveLength(4);
+  expect(positives[0]).toMatchObject({ editWindowStartMs: 0, editWindowEndMs: 4500 });
+  expect(positives[1]).toMatchObject({ editWindowStartMs: 4500, editWindowEndMs: 7800 });
+  // Make the first positive's saved bounds source-invalid so no resolved
+  // interval exists for Loop-on playback at this entry point.
+  seedSyntheticStoredBounds(box.dir, positives[0].id, { startMs: 30000, endMs: 31000 });
+  const valid = await server.api(`/samples/${positives[1].id}`, json("PATCH", {
+    expectedVersion: positives[1].version, startMs: 5000, endMs: 5600,
+  }));
+  expect(valid).toMatchObject({ startMs: 5000, endMs: 5600, state: "proposed" });
+  await openEditor(page, id);
+  await list(page).nth(1).click();
+  await expect(list(page).nth(1)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [4500, 7800]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue("5000");
+  await expect(end).toHaveValue("5600");
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  // Switch to the empty-intersection sample while Loop preference remains on.
+  await list(page).nth(0).click();
+  await expect(list(page).nth(0)).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => page.locator("video").evaluate((element: HTMLVideoElement) =>
+    element.readyState >= 1 && !element.seeking)).toBe(true);
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  const video = page.locator("video");
+  const probe = await presentedFrameProbe(page);
+  try {
+    await seekSource(page, 2000);
+    const beforeToolbar = await frameSnapshot(probe);
+    await installPlaybackEventTrace(page);
+    await button(page, "Play").click();
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 250)));
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused),
+      "toolbar Play with Loop on and no resolved interval must not play unrestricted").toBe(true);
+    expect(playingFrames((await frameSnapshot(probe)).slice(beforeToolbar.length))).toEqual([]);
+    await expect(button(page, "Play")).toBeVisible();
+    if (!(await loop.isDisabled())) {
+      // A failed startNormal must not fall through even if the control was
+      // still enabled; the observable guard is paused playback above.
+      expect(await loop.getAttribute("aria-pressed")).toBe("true");
+    }
+    const beforeNative = await frameSnapshot(probe);
+    await video.evaluate(async (element: HTMLVideoElement) => {
+      try { await element.play(); } catch { /* expected block/stop path */ }
+    });
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 250)));
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused),
+      "native video.play with Loop on and no resolved interval must be stopped, not unrestricted").toBe(true);
+    expect(playingFrames((await frameSnapshot(probe)).slice(beforeNative.length)),
+      "no ordinary playback frames are presented after a failed bounded request").toEqual([]);
+    await expect(button(page, "Play")).toBeVisible();
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await expect(page.locator("video")).toHaveCount(1);
+});
+
+test("review empty intersection: source-bounded saved footage stays inspectable without edits or writes", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex)[0];
+  expect(first).toMatchObject({ editWindowStartMs: 0, editWindowEndMs: 4500 });
+  seedSyntheticStoredBounds(box.dir, first.id, { startMs: 4600, endMs: 4700 });
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  await expect(list(page).first()).toHaveAttribute("aria-current", "true");
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(page.locator(".review-window-feedback")).toContainText("(0–4500 ms)");
+  await expect(start).toHaveValue("4600");
+  await expect(end).toHaveValue("4700");
+  expect(await start.isDisabled(), "disjoint saved bounds are not editable").toBe(true);
+  expect(await end.isDisabled()).toBe(true);
+  expect(await page.locator(".review-range").getAttribute("aria-disabled")).toBe("true");
+  expect(await button(page, "Approve & Next").isDisabled()).toBe(true);
+  await expect(page.locator(".review-source-selection")).toContainText("Selection 0:00.100");
+  await expect(button(page, "Play Selection"), "source-bounded saved footage remains inspectable").toBeEnabled();
+  const video = page.locator("video");
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await seekSource(page, 1000);
+    const frameIndex = (await frameSnapshot(probe)).length;
+    await button(page, "Play Selection").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      element.paused && !element.seeking && Math.abs(element.currentTime * 1000 - 4700) <= 250)).toBe(true);
+    const played = playingFrames((await frameSnapshot(probe)).slice(frameIndex));
+    expect(played.length).toBeGreaterThan(0);
+    expect(played.every((frame) => frame.mediaMs >= 4500 && frame.mediaMs <= 4800)).toBe(true);
+    expect(countFrameWraps(played)).toBe(0);
+    await expect(button(page, "Play")).toBeVisible();
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await expect(page.locator("video")).toHaveCount(1);
+  expect(writes, "inspection and initialization must not write").toEqual([]);
+  expect(await snapshotReviewState(id), "inspection creates no revisions or jobs").toEqual(baseline);
+});
+
+test("review loop current interval: loop follows a valid edited draft before and after autosave", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const first = (await server.api(`/samples?sessionId=${id}`)).samples
+    .find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const samplePath = `/samples/${first.id}`;
+  await openEditor(page, id);
+  await setPlaybackBounds(page, 1000, 2200);
+  const persistedBeforeDraft = await server.api(samplePath);
+  expect(persistedBeforeDraft).toMatchObject({ startMs: 1000, endMs: 2200, state: "proposed" });
+  const writes = trackApiWrites(page);
+  const video = page.locator("video");
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  const probe = await presentedFrameProbe(page);
+  try {
+    await seekSource(page, 1500);
+    await button(page, "Play Selection").click();
+    await expect.poll(async () => countFrameWraps(await frameSnapshot(probe))).toBeGreaterThanOrEqual(1);
+    const firstFrames = playingFrames(await frameSnapshot(probe));
+    expect(firstFrames.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 2400)).toBe(true);
+    await button(page, "Pause").evaluate((element: HTMLButtonElement) => element.click());
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    const end = page.getByLabel("End (ms)", { exact: true });
+    await end.fill("1800");
+    await expect(page.locator(".review-source-selection")).toContainText("Selection 0:00.800");
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    expect(await server.api(samplePath), "the edited End remains a local draft before blur").toMatchObject({
+      startMs: 1000, endMs: 2200, version: persistedBeforeDraft.version,
+    });
+    const draftIndex = (await frameSnapshot(probe)).length;
+    // Programmatic button click keeps focus in End, so no blur save occurs yet.
+    await button(page, "Play Selection").evaluate((element: HTMLButtonElement) => element.click());
+    await expect.poll(async () => {
+      const frames = playingFrames((await frameSnapshot(probe)).slice(draftIndex));
+      return frames.length ? countFrameWraps(frames) : 0;
+    }).toBeGreaterThanOrEqual(1);
+    const draftFrames = playingFrames((await frameSnapshot(probe)).slice(draftIndex));
+    expect(draftFrames.length).toBeGreaterThan(0);
+    expect(draftFrames.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 1950),
+      "loop used the current 1000–1800 draft, not the persisted 1000–2200 bound").toBe(true);
+    expect(Math.max(...draftFrames.map((frame) => frame.mediaMs))).toBeLessThan(1950);
+    await button(page, "Pause").evaluate((element: HTMLButtonElement) => element.click());
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    expect(writes, "previewing a local draft issues no write").toEqual([]);
+    expect(await server.api(samplePath)).toMatchObject({
+      startMs: 1000, endMs: 2200, version: persistedBeforeDraft.version,
+    });
+    await end.evaluate((element: HTMLInputElement) => element.blur());
+    await expect.poll(async () => {
+      const detail = await server.api(samplePath);
+      return { startMs: detail.startMs, endMs: detail.endMs, version: detail.version, state: detail.state };
+    }).toEqual({
+      startMs: 1000, endMs: 1800, version: persistedBeforeDraft.version + 1, state: "proposed",
+    });
+    expect(writes).toEqual([`PATCH /api/v1${samplePath}`]);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+});
+
+test("review sample switch while looping cancels loop playback and pauses at the new effective start", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex);
+  const second = positives[1]!;
+  const video = await startPlaybackMatrix(page, id, 1000, 1800);
+  const loop = button(page, "Loop selection");
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  const owner = await video.elementHandle();
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await installPlaybackEventTrace(page);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await seekSource(page, 1500);
+    await button(page, "Play").click();
+    await expect.poll(async () => countFrameWraps(await frameSnapshot(probe))).toBeGreaterThanOrEqual(1);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    const eventsBeforeSwitch = await playbackEventCounts(page);
+    await list(page).nth(1).click();
+    await expect(list(page).nth(1), "the next sample is selected while looping").toHaveAttribute("aria-current", "true");
+    await expect(list(page).nth(0)).not.toHaveAttribute("aria-current", "true");
+    await expect(start).toHaveValue(String(second.startMs));
+    await expect(end).toHaveValue(String(second.endMs));
+    await expect(start).toBeEnabled();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+      element.paused && !element.seeking && Math.abs(element.currentTime * 1000 - target) <= 120,
+    second.startMs)).toBe(true);
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 150)));
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused),
+      "the new sample remains paused while Loop preference is retained").toBe(true);
+    expect(await video.evaluate((element: HTMLVideoElement, target) =>
+      !element.seeking && Math.abs(element.currentTime * 1000 - target) <= 120, second.startMs),
+    "the new sample settles at its effective start").toBe(true);
+    const eventsAfterSwitch = await playbackEventCounts(page);
+    expect(eventsAfterSwitch.play, "sample switch must not auto-start playback")
+      .toBe(eventsBeforeSwitch.play);
+    expect(eventsAfterSwitch.pause, "sample switch while looping pauses the old bounded loop")
+      .toBeGreaterThanOrEqual(eventsBeforeSwitch.pause + 1);
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await expect(button(page, "Play")).toBeVisible();
+    await expect(page.locator("video")).toHaveCount(1);
+    expect(await owner?.evaluate((element) => document.querySelector("video") === element)).toBe(true);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+    await owner?.dispose();
+  }
+  expect(writes, "switching samples while looping issues no API writes").toEqual([]);
+  expect(await snapshotReviewState(id)).toEqual(baseline);
+});
+
+test("review loop rapid controls: rapid Play/Pause clicks converge on truthful element state", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  await setPlaybackBounds(page, 1000, 2000);
+  const video = page.locator("video");
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(String(error)));
+  await page.evaluate(() => {
+    const state = window as Window & { __qaUnhandled?: string[] };
+    state.__qaUnhandled = [];
+    window.addEventListener("unhandledrejection", (event) => {
+      state.__qaUnhandled!.push(String(event.reason));
+    });
+  });
+  const probe = await presentedFrameProbe(page);
+  try {
+    await seekSource(page, 1500);
+    await button(page, "Play Selection").click();
+    await expect.poll(async () => countFrameWraps(await frameSnapshot(probe))).toBeGreaterThanOrEqual(1);
+    await page.evaluate(async () => {
+      const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+      for (let index = 0; index < 6; index++) {
+        const control = document.querySelector(
+          '.review-source-controls button[aria-label="Pause"], .review-source-controls button[aria-label="Play"]',
+        ) as HTMLButtonElement | null;
+        control?.click();
+        await wait(20);
+      }
+    });
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 400)));
+    const pausedAfterRapid = await video.evaluate((element: HTMLVideoElement) => element.paused);
+    if (pausedAfterRapid) await expect(button(page, "Play")).toBeVisible();
+    else await expect(button(page, "Pause")).toBeVisible();
+    if (pausedAfterRapid) await button(page, "Play").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => !element.paused)).toBe(true);
+    const afterIndex = (await frameSnapshot(probe)).length;
+    await expect.poll(async () => {
+      const frames = playingFrames((await frameSnapshot(probe)).slice(afterIndex));
+      return frames.length ? countFrameWraps(frames) : 0;
+    }).toBeGreaterThanOrEqual(1);
+    const converged = playingFrames((await frameSnapshot(probe)).slice(afterIndex));
+    expect(converged.length).toBeGreaterThan(0);
+    expect(converged.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 2250),
+      "rapid toggles converged on bounded Loop playback").toBe(true);
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await expect(page.locator("video")).toHaveCount(1);
+    await pauseViaToolbar(page);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  expect(pageErrors).toEqual([]);
+  expect(await page.evaluate(() => (window as Window & { __qaUnhandled?: string[] }).__qaUnhandled ?? []))
+    .toEqual([]);
+});
+
+test("review loop source-end: Play Selection loops at exact source end and Loop-off stops once", async ({ page }, testInfo) => {
+  const id = await sourceEndFixture(server, box.dir, importId);
+  const sourcePath = await downloadSourceForProbe(id, "source-end-24000.webm");
+  const sourceFrames = probeSourceFrames(sourcePath);
+  expect(sourceFrames.gridMs, "generated synthetic fixture is CFR 125 fps (real WebM may be VFR)").toBe(8);
+  expect(sourceFrames.cfr).toBe(true);
+  expect(sourceFrames.firstPtsMs).toBe(0);
+  expect(Math.abs(sourceFrames.lastPtsMs - 23992), "source end last frame PTS near 23992 ms")
+    .toBeLessThanOrEqual(sourceFrames.gridMs);
+  expect(Math.abs(sourceFrames.lastFrameEndMs - 24000), "source last frame end near 24000 ms")
+    .toBeLessThanOrEqual(sourceFrames.gridMs);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex);
+  const last = positives.at(-1);
+  expect(last).toMatchObject({
+    startMs: 18100, endMs: 24000, editWindowStartMs: 18100, editWindowEndMs: 24000,
+  });
+  const edited = await server.api(`/samples/${last.id}`, json("PATCH", {
+    expectedVersion: last.version, startMs: 23400, endMs: 24000,
+  }));
+  expect(edited).toMatchObject({ startMs: 23400, endMs: 24000, state: "proposed" });
+  await openEditor(page, id);
+  await list(page).nth(3).click();
+  await expect(list(page).nth(3)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [18100, 24000]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue("23400");
+  await expect(end).toHaveValue("24000");
+  const video = page.locator("video");
+  const loop = button(page, "Loop selection");
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await installPlaybackEventTrace(page);
+  const probe = await markerFrameProbe(page);
+  try {
+    await button(page, "Play Selection").click();
+    await expect.poll(() => probe.evaluate((handle) => handle.wrapCount()), { timeout: 15_000 })
+      .toBeGreaterThanOrEqual(3);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => !element.paused)).toBe(true);
+    const frames = await markerFrameSnapshot(probe);
+    const discardedFrames = await probe.evaluate((handle) => handle.discardedFrames());
+    expect(discardedFrames, "presented-frame probe retained every callback frame").toBe(0);
+    const playing = playingFrames(frames);
+    expect(playing.length).toBeGreaterThan(0);
+    const maxPlayingMs = Math.max(...playing.map((frame) => frame.mediaMs));
+    const loopClockDeltas = playing
+      .map((frame) => frame.clockMs - frame.mediaMs)
+      .filter((value) => Number.isFinite(value));
+    const maxAbsClockMinusFrameMs = loopClockDeltas.length
+      ? Math.max(...loopClockDeltas.map((value) => Math.abs(value)))
+      : 0;
+    expect(maxAbsClockMinusFrameMs, "event clock stays near frame timestamp at source end")
+      .toBeLessThanOrEqual(100);
+    expect(countFrameWraps(frames)).toBeGreaterThanOrEqual(3);
+    expect(playing.every((frame) => frame.mediaMs >= 23400 - LOOP_OVERSHOOT_BOUND_MS &&
+      frame.mediaMs <= 24000 + LOOP_OVERSHOOT_BOUND_MS),
+    "source-end looping frames stayed in the exact selection").toBe(true);
+    expect(maxPlayingMs, "source-end loop reaches the final frame region (at least end - grid)")
+      .toBeGreaterThanOrEqual(24000 - sourceFrames.gridMs);
+    expect(frames.filter((frame) => !frame.paused && !frame.markerPhaseCorroborated),
+      "coarse visible-marker phase corroborates every presented frame's rVFC mediaTime").toEqual([]);
+    await pauseViaToolbar(page);
+
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "false");
+    const oneShotIndex = (await markerFrameSnapshot(probe)).length;
+    await button(page, "Play Selection").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      element.paused && (element.ended || Math.abs(element.currentTime * 1000 - 24000) <= 250)),
+    { timeout: 10_000 }).toBe(true);
+    const oneShot = playingFrames((await markerFrameSnapshot(probe)).slice(oneShotIndex));
+    expect(oneShot.length).toBeGreaterThan(0);
+    expect(countFrameWraps(oneShot)).toBe(0);
+    expect(oneShot.every((frame) => frame.mediaMs >= 23400 - LOOP_OVERSHOOT_BOUND_MS &&
+      frame.mediaMs <= 24000 + LOOP_OVERSHOOT_BOUND_MS)).toBe(true);
+    expect(Math.max(...oneShot.map((frame) => frame.mediaMs)),
+      "one-shot source-end playback reaches the final frame region").toBeGreaterThanOrEqual(24000 - sourceFrames.gridMs);
+    await expect(button(page, "Play")).toBeVisible();
+    await Bun.write(testInfo.outputPath("review-loop-source-end.json"), JSON.stringify({
+      sessionId: id, sourceFrames, interval: [23400, 24000],
+      maxPlayingMs, maxOneShotMs: Math.max(...oneShot.map((frame) => frame.mediaMs)),
+      maxAbsClockMinusFrameMs, discardedFrames,
+      sourceFixtureCaveat: "Generated fixture is CFR 125 fps; real MediaRecorder/WebM sources may be VFR.",
+      markerPhaseNote: "Coarse 3 s visible-marker phase corroboration only; rVFC mediaTime is the frame timestamp.",
+      markerPhaseCorroboratedFrames: playing.filter((frame) => frame.markerPhaseCorroborated).length,
+    }, null, 2));
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await expect(page.locator("video")).toHaveCount(1);
+});
+
+test("review loop precision: 20+ rVFC cycles measure end reach, signed return and coarse-marker phase on trimmed House bounds", async ({ page }, testInfo) => {
+  // Right handle trim target is not specified by the task; use a symmetric
+  // 60 ms inward trim for House (10311->10371 left, 13165->13105 right).
+  const rightTrimMs = 13105;
+  const id = await reproduction48128Fixture(server, box.dir);
+  const sourcePath = await downloadSourceForProbe(id, "exact-48128-source.webm");
+  const sourceFrames = probeSourceFrames(sourcePath);
+  expect(sourceFrames.gridMs, "generated synthetic fixture is CFR 125 fps; real MediaRecorder/WebM sources may be VFR")
+    .toBe(8);
+  expect(sourceFrames.cfr).toBe(true);
+  expect(sourceFrames.firstPtsMs).toBe(0);
+  expect(sourceFrames.lastFrameEndMs, "exact generated source ends at 48128 ms").toBe(48128);
+  expect(sourceFrames.lastPtsMs).toBeGreaterThanOrEqual(48128 - sourceFrames.gridMs);
+  const sourceGridReturnToleranceMs = sourceFrames.gridMs * 2;
+  const nativeSeekTargetToleranceMs = sourceFrames.gridMs;
+  const eventClockToleranceMs = 100;
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const house = samples.find((sample: any) => sample.labelOrdinal === 2 && sample.repetitionIndex === 1);
+  const housePath = `/samples/${house.id}`;
+  await openEditor(page, id);
+  await list(page).nth(2).click();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue("10311");
+  await expect(end).toHaveValue("13165");
+  await start.fill("10371");
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await expect.poll(async () => (await server.api(housePath)).startMs).toBe(10371);
+  await waitForSaveSettled(page);
+  await end.fill(String(rightTrimMs));
+  await end.evaluate((element: HTMLInputElement) => element.blur());
+  await expect.poll(async () => (await server.api(housePath)).endMs).toBe(rightTrimMs);
+  const trimmed = await server.api(housePath);
+  expect(trimmed).toMatchObject({
+    startMs: 10371, endMs: rightTrimMs, state: "proposed",
+  });
+  await waitForSaveSettled(page);
+  await expect(start).toHaveValue("10371");
+  await expect(end).toHaveValue(String(rightTrimMs));
+
+  const video = page.locator("video");
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(String(error)));
+  await page.evaluate(() => {
+    const state = window as Window & { __qaUnhandled?: string[] };
+    state.__qaUnhandled = [];
+    window.addEventListener("unhandledrejection", (event) => {
+      state.__qaUnhandled!.push(String(event.reason));
+    });
+  });
+  await installPlaybackEventTrace(page);
+  const toolbarBox = async () => page.getByRole("toolbar", { name: "Playback" }).boundingBox();
+  const beforeBoxes = {
+    toolbar: await toolbarBox(),
+    loop: await loop.boundingBox(),
+    playSelection: await button(page, "Play Selection").boundingBox(),
+  };
+  const probe = await markerFrameProbe(page);
+  const seekMonitor = await installSeekClockMonitor(page);
+  const capturePrecisionTimeoutDiagnostics = async (
+    error: unknown,
+    timing: { startedAtWallMs: number; startedAtPerfMs: number },
+  ) => {
+    const captures: Record<string, unknown> = {};
+    const capture = async (key: string, read: () => Promise<unknown> | unknown) => {
+      try {
+        captures[key] = await read();
+      } catch (readError) {
+        captures[key] = { captureError: String(readError) };
+      }
+    };
+    await capture("seekClock", () => seekClockSnapshot(seekMonitor));
+    await capture("rvfcFrames", async () => {
+      const all = await markerFrameSnapshot(probe);
+      const discardedFrames = await probe.evaluate((handle) => handle.discardedFrames());
+      const frameCapacity = await probe.evaluate((handle) => handle.frameCapacity);
+      const wraps = await probe.evaluate((handle) => handle.wrapCount());
+      let lastWrapIndex = -1;
+      let previous: number | null = null;
+      for (let index = 0; index < all.length; index++) {
+        const frame = all[index]!;
+        if (frame.paused) continue;
+        if (previous != null && frame.mediaMs + 250 < previous) lastWrapIndex = index;
+        previous = frame.mediaMs;
+      }
+      const firstPlayingIndex = all.findIndex((frame) => !frame.paused);
+      let lastPlayingIndex = -1;
+      for (let index = all.length - 1; index >= 0; index--) {
+        if (!all[index]!.paused) { lastPlayingIndex = index; break; }
+      }
+      return {
+        totalFrames: all.length,
+        frameCapacity,
+        discardedFrames,
+        wraps,
+        firstPlayingIndex,
+        lastPlayingIndex,
+        first: all.slice(0, 12),
+        last: all.slice(-12),
+        tail: all.slice(-100),
+        aroundLastWrap: lastWrapIndex >= 0
+          ? all.slice(Math.max(0, lastWrapIndex - 8), Math.min(all.length, lastWrapIndex + 12))
+          : [],
+      };
+    });
+    await capture("eventsDuringTimeout", () => playbackEventCounts(page));
+    await capture("boxesAtTimeout", async () => ({
+      before: beforeBoxes,
+      atTimeout: {
+        toolbar: await toolbarBox(),
+        loop: await loop.boundingBox(),
+        playSelection: await button(page, "Play Selection").boundingBox(),
+      },
+    }));
+    await capture("uiState", () => page.evaluate(() => {
+      const video = document.querySelector<HTMLVideoElement>("video");
+      const box = (element: Element | null) => {
+        if (!element) return null;
+        const rect = element.getBoundingClientRect();
+        return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+      };
+      const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>(".review-source-controls button"))
+        .map((button) => {
+          const style = getComputedStyle(button);
+          return {
+            text: (button.textContent ?? "").trim(),
+            ariaLabel: button.getAttribute("aria-label"),
+            ariaPressed: button.getAttribute("aria-pressed"),
+            disabled: button.disabled,
+            visible: style.display !== "none" && style.visibility !== "hidden" &&
+              (button.offsetWidth > 0 || button.offsetHeight > 0) && button.getClientRects().length > 0,
+            box: box(button),
+          };
+        });
+      let mediaError: { code: number; message: string } | null = null;
+      try {
+        if (video?.error) mediaError = { code: video.error.code, message: video.error.message };
+      } catch { /* media error access is best effort */ }
+      return {
+        url: location.href,
+        video: video ? {
+          currentTimeMs: Number.isFinite(video.currentTime) ? video.currentTime * 1000 : null,
+          paused: video.paused,
+          seeking: video.seeking,
+          ended: video.ended,
+          readyState: video.readyState,
+          networkState: video.networkState,
+          durationMs: Number.isFinite(video.duration) ? video.duration * 1000 : null,
+          playbackRate: video.playbackRate,
+          error: mediaError,
+          box: box(video),
+        } : null,
+        controls: {
+          text: (document.querySelector(".review-source-controls")?.textContent ?? "").replace(/\s+/g, " ").trim(),
+          buttons,
+          playVisible: buttons.some((button) => button.ariaLabel === "Play" && button.visible),
+          pauseVisible: buttons.some((button) => button.ariaLabel === "Pause" && button.visible),
+          loopPressed: document.querySelector('[aria-label="Loop selection"]')?.getAttribute("aria-pressed") ?? null,
+        },
+        timerText: document.querySelector('[aria-label="Source position"]')?.textContent ?? null,
+        selectionText: document.querySelector(".review-source-selection")?.textContent ?? null,
+        playerWarning: document.querySelector(".review-source-player .form-error")?.textContent ?? null,
+        alerts: Array.from(document.querySelectorAll('[role="alert"]')).map((element) => element.textContent),
+        saveText: document.querySelector(".editor-save")?.textContent ?? null,
+        activeRow: document.querySelector('.review-sample-select[aria-current="true"]')
+          ?.getAttribute("aria-label") ?? null,
+      };
+    }));
+    await capture("pageErrors", () => pageErrors.slice());
+    await capture("unhandledRejections", () => page.evaluate(() =>
+      (window as Window & { __qaUnhandled?: string[] }).__qaUnhandled ?? []));
+    const capturedAtWallMs = Date.now();
+    const capturedAtPerfMs = performance.now();
+    const diagnostics = {
+      failure: String(error),
+      bounds: { startMs: 10371, endMs: rightTrimMs },
+      expectedCycles: 21,
+      timing: {
+        startedAtWallMs: timing.startedAtWallMs,
+        startedAtPerfMs: timing.startedAtPerfMs,
+        capturedAtWallMs,
+        capturedAtPerfMs,
+        elapsedMs: capturedAtPerfMs - timing.startedAtPerfMs,
+      },
+      ...captures,
+    };
+    const diagnosticsJson = JSON.stringify(diagnostics, null, 2);
+    const artifactPath = join(artifacts, "review-loop-precision-timeout.json");
+    const testPath = testInfo.outputPath("precision-timeout-diagnostics.json");
+    for (const path of [artifactPath, testPath]) {
+      try {
+        await Bun.write(path, diagnosticsJson);
+      } catch (writeError) {
+        console.error(`Failed to write precision timeout diagnostics to ${path}:`, writeError);
+      }
+    }
+    try {
+      mkdirSync(join(artifacts, "screenshots"), { recursive: true });
+      await page.screenshot({ path: testInfo.outputPath("precision-timeout.png") });
+    } catch (screenshotError) {
+      console.error("Failed to capture precision timeout screenshot:", screenshotError);
+    }
+    try {
+      await testInfo.attach("precision timeout diagnostics", { path: testPath, contentType: "application/json" });
+    } catch (attachError) {
+      console.error("Failed to attach precision timeout diagnostics:", attachError);
+    }
+    return artifactPath;
+  };
+  try {
+    const loopTiming = { startedAtWallMs: Date.now(), startedAtPerfMs: performance.now() };
+    try {
+      await button(page, "Play Selection").click();
+      await expect.poll(() => probe.evaluate((handle) => handle.wrapCount()), {
+        timeout: 90_000, intervals: [500],
+      }).toBeGreaterThanOrEqual(21);
+    } catch (error) {
+      // Preserve event order, rVFC first/last/tail, seek/currentTime writes,
+      // timing and visible paused/UI state before the timeout propagates.
+      await capturePrecisionTimeoutDiagnostics(error, loopTiming);
+      throw error;
+    }
+    const duringBoxes = {
+      toolbar: await toolbarBox(),
+      loop: await loop.boundingBox(),
+      playSelection: await button(page, "Play Selection").boundingBox(),
+    };
+    const eventsDuringLoop = await playbackEventCounts(page);
+    const pausedDuringLoop = await video.evaluate((element: HTMLVideoElement) => element.paused);
+    const pauseButtonVisibleDuringLoop = await button(page, "Pause").isVisible();
+    const videoCountDuringLoop = await page.locator("video").count();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => !element.seeking)).toBe(true);
+    await pauseViaToolbar(page);
+    await page.evaluate(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+    const playButtonVisibleAfterPause = await button(page, "Play").isVisible();
+    const seekClock = await seekClockSnapshot(seekMonitor);
+    const afterBoxes = {
+      toolbar: await toolbarBox(),
+      loop: await loop.boundingBox(),
+      playSelection: await button(page, "Play Selection").boundingBox(),
+    };
+    const frames = await markerFrameSnapshot(probe);
+    const discardedFrames = await probe.evaluate((handle) => handle.discardedFrames());
+    const frameCapacity = await probe.evaluate((handle) => handle.frameCapacity);
+    const wraps = await probe.evaluate((handle) => handle.wrapCount());
+    const analysis = analyzeLoopCycles(frames, 10371, rightTrimMs);
+    const cycles = analysis.cycles;
+    const markerPhaseMismatches = frames.filter((frame) => !frame.paused && !frame.markerPhaseCorroborated);
+    const playing = frames.filter((frame) => !frame.paused);
+    const positiveDeltas = (values: number[]) => values.slice(1)
+      .map((value, index) => value - values[index]!)
+      .filter((delta) => Number.isFinite(delta) && delta > 0.5);
+    const median = (values: number[]): number | null => {
+      if (values.length === 0) return null;
+      const sorted = [...values].sort((a, b) => a - b);
+      return sorted[Math.floor(sorted.length / 2)] ?? null;
+    };
+    const span = (values: number[]): number | null =>
+      values.length ? Math.max(...values) - Math.min(...values) : null;
+    const expectedReports = playing.filter((frame) => Number.isFinite(frame.expectedDisplayTimeMs));
+    const callbackReports = playing.filter((frame) => Number.isFinite(frame.callbackNowMs));
+    const presentationReports = playing.filter((frame) => Number.isFinite(frame.presentationTimeMs));
+    const expectedDeltas = positiveDeltas(expectedReports.map((frame) => frame.expectedDisplayTimeMs));
+    const callbackDeltas = positiveDeltas(callbackReports.map((frame) => frame.callbackNowMs));
+    const presentationDeltas = positiveDeltas(presentationReports.map((frame) => frame.presentationTimeMs));
+    const expectedCadenceMs = median(expectedDeltas);
+    const callbackCadenceMs = median(callbackDeltas);
+    const cadenceSource = expectedDeltas.length >= 10
+      ? "expectedDisplayTime"
+      : callbackDeltas.length >= 10
+        ? "callbackNow"
+        : "source-grid-fallback";
+    const observedCadenceMs = cadenceSource === "expectedDisplayTime"
+      ? expectedCadenceMs
+      : cadenceSource === "callbackNow"
+        ? callbackCadenceMs
+        : null;
+    const cadencePlausible = observedCadenceMs !== null && observedCadenceMs >= 2 && observedCadenceMs <= 100;
+    const frameReturnBudgetMs = cadencePlausible
+      ? Math.min(
+        COMPOSITOR_RETURN_HARD_CAP_MS,
+        Math.max(COMPOSITOR_RETURN_BUDGET_TICKS * NOMINAL_DISPLAY_TICK_MS,
+          COMPOSITOR_RETURN_BUDGET_TICKS * observedCadenceMs!),
+      )
+      : sourceGridReturnToleranceMs;
+    const finiteOrNull = (value: number | undefined) => value !== undefined && Number.isFinite(value) ? value : null;
+    const presentationMetrics = {
+      cadenceSource,
+      cadenceMs: observedCadenceMs,
+      cadencePlausible,
+      returnBudgetTicks: COMPOSITOR_RETURN_BUDGET_TICKS,
+      nominal60HzTickMs: NOMINAL_DISPLAY_TICK_MS,
+      hardCapMs: COMPOSITOR_RETURN_HARD_CAP_MS,
+      frameReturnBudgetMs,
+      fallbackSourceGridToleranceMs: sourceGridReturnToleranceMs,
+      playingFrameReports: playing.length,
+      expectedDisplayTimeReportCount: expectedReports.length,
+      expectedDisplayTimeDeltaCount: expectedDeltas.length,
+      expectedDisplayTimeMedianDeltaMs: expectedCadenceMs,
+      expectedDisplayTimeSpreadMs: span(expectedReports.map((frame) => frame.expectedDisplayTimeMs)),
+      presentationTimeReportCount: presentationReports.length,
+      presentationTimeMedianDeltaMs: median(presentationDeltas),
+      presentationTimeSpreadMs: span(presentationReports.map((frame) => frame.presentationTimeMs)),
+      callbackNowReportCount: callbackReports.length,
+      callbackNowDeltaCount: callbackDeltas.length,
+      callbackNowMedianDeltaMs: callbackCadenceMs,
+      callbackNowSpreadMs: span(callbackReports.map((frame) => frame.callbackNowMs)),
+      presentedFramesFirst: finiteOrNull(playing.find((frame) => Number.isFinite(frame.presentedFrames))?.presentedFrames),
+      presentedFramesLast: finiteOrNull([...playing].reverse()
+        .find((frame) => Number.isFinite(frame.presentedFrames))?.presentedFrames),
+      firstPlayingReport: playing[0] ?? null,
+      lastPlayingReport: playing[playing.length - 1] ?? null,
+    };
+    const boxDelta = (left: { x: number; y: number; width: number; height: number } | null,
+      right: { x: number; y: number; width: number; height: number } | null) => left && right ? {
+      x: Math.abs(right.x - left.x), y: Math.abs(right.y - left.y),
+      width: Math.abs(right.width - left.width), height: Math.abs(right.height - left.height),
+    } : null;
+    const boxDeltas = {
+      during: Object.fromEntries(["toolbar", "loop", "playSelection"].map((key) => [
+        key, boxDelta(beforeBoxes[key as keyof typeof beforeBoxes], duringBoxes[key as keyof typeof duringBoxes]),
+      ])),
+      after: Object.fromEntries(["toolbar", "loop", "playSelection"].map((key) => [
+        key, boxDelta(beforeBoxes[key as keyof typeof beforeBoxes], afterBoxes[key as keyof typeof afterBoxes]),
+      ])),
+    };
+    const metricMax = (values: number[]) => values.length ? Math.max(...values) : null;
+    const metricMin = (values: number[]) => values.length ? Math.min(...values) : null;
+    const evidence = {
+      sessionId: id,
+      sampleId: house.id,
+      sourceDurationMs: 48128,
+      sourceFrames,
+      sourceFixtureCaveat: "Generated fixture is CFR 125 fps; real MediaRecorder/WebM sources may be VFR and need measured grid.",
+      frameGridMs: sourceFrames.gridMs,
+      returnToleranceMs: sourceGridReturnToleranceMs,
+      nativeSeekTargetToleranceMs,
+      frameReturnBudgetMs,
+      presentationMetrics,
+      overshootCoarseBoundMs: LOOP_OVERSHOOT_BOUND_MS,
+      eventClockToleranceMs,
+      bounds: { startMs: 10371, endMs: rightTrimMs },
+      rightTrimAssumptionMs: rightTrimMs,
+      wraps,
+      totalFrames: frames.length,
+      frameCapacity,
+      discardedFrames,
+      completeCycles: cycles.length,
+      maxOvershootMs: metricMax(cycles.map((cycle) => cycle.overshootMs)),
+      maxReturnAbsErrorMs: metricMax(cycles.map((cycle) => cycle.returnAbsErrorMs)),
+      maxReturnSignedErrorMs: metricMax(cycles.map((cycle) => cycle.returnErrorMs)),
+      minReturnSignedErrorMs: metricMin(cycles.map((cycle) => cycle.returnErrorMs)),
+      maxEndReachErrorMs: metricMax(cycles.map((cycle) => cycle.endReachErrorMs)),
+      minEndReachErrorMs: metricMin(cycles.map((cycle) => cycle.endReachErrorMs)),
+      markerPhaseMismatches: markerPhaseMismatches.length,
+      markerPhaseNote: "Coarse 3 s visible-marker phase corroboration only; rVFC mediaTime is the frame timestamp.",
+      maxAbsClockMinusFrameMs: metricMax(cycles.map((cycle) => cycle.maxAbsClockMinusFrameMs)),
+      seekClock,
+      eventsDuringLoop,
+      boxes: { before: beforeBoxes, during: duringBoxes, after: afterBoxes },
+      boxDeltas,
+      cycles,
+    };
+    mkdirSync(join(artifacts, "screenshots"), { recursive: true });
+    await page.screenshot({ path: join(artifacts, "screenshots", "review-loop-20cycles-house.png") });
+    const evidenceJson = JSON.stringify(evidence, null, 2);
+    await Bun.write(join(artifacts, "review-loop-20cycles-house.json"), evidenceJson);
+    await Bun.write(testInfo.outputPath("review-loop-20cycles-house.json"), evidenceJson);
+
+    // Every precision metric above is retained before any assertion can fail.
+    for (const [phase, boxes] of [["during", duringBoxes], ["after", afterBoxes]] as const) {
+      for (const key of ["toolbar", "loop", "playSelection"] as const) {
+        expect(boxes[key], `${phase} ${key} box`).not.toBeNull();
+        expect(Math.abs(boxes[key]!.x - beforeBoxes[key]!.x), `${phase} ${key} x drift`).toBeLessThanOrEqual(1);
+        expect(Math.abs(boxes[key]!.y - beforeBoxes[key]!.y), `${phase} ${key} y drift`).toBeLessThanOrEqual(1);
+        expect(Math.abs(boxes[key]!.width - beforeBoxes[key]!.width), `${phase} ${key} width drift`).toBeLessThanOrEqual(1);
+        expect(Math.abs(boxes[key]!.height - beforeBoxes[key]!.height), `${phase} ${key} height drift`).toBeLessThanOrEqual(1);
+      }
+    }
+    expect(eventsDuringLoop.pause, "no in-loop pause").toBe(0);
+    expect(eventsDuringLoop.play, "one continuous bounded playback run").toBe(1);
+    expect(pausedDuringLoop, "video stayed playing during bounded loop").toBe(false);
+    expect(pauseButtonVisibleDuringLoop, "Pause control visible while looping").toBe(true);
+    expect(videoCountDuringLoop, "one source video element during loop").toBe(1);
+    expect(playButtonVisibleAfterPause, "Play control visible after toolbar pause").toBe(true);
+    expect(discardedFrames, "presented-frame probe retained every callback frame (no capacity drops)").toBe(0);
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.length).toBeLessThanOrEqual(frameCapacity);
+    expect(cycles.length, "at least 20 complete measured return cycles").toBeGreaterThanOrEqual(20);
+    expect(markerPhaseMismatches,
+      "coarse visible-marker phase corroborates rVFC mediaTime for every presented frame").toEqual([]);
+    expect(seekClock.overlappingSeekWrites, "no currentTime write while a prior seek is still seeking").toBe(0);
+    expect(seekClock.unsettledWrites, "every monitored seek write settled").toBe(0);
+    expect(seekClock.seekedEvents, "native seek settlements observed").toBeGreaterThanOrEqual(20);
+    expect(seekClock.maxAbsSeekedClockErrorMs, "seeked event clock agrees with requested target")
+      .not.toBeNull();
+    expect(seekClock.maxAbsSeekedClockErrorMs!, "native seeked clock within one source-frame grid target")
+      .toBeLessThanOrEqual(nativeSeekTargetToleranceMs);
+    expect(seekClock.maxAbsSeekedClockErrorMs!).toBeLessThanOrEqual(eventClockToleranceMs);
+    expect(presentationMetrics.expectedDisplayTimeReportCount + presentationMetrics.callbackNowReportCount,
+      "actual rVFC timing reports captured").toBeGreaterThan(0);
+    if (presentationMetrics.cadencePlausible) {
+      expect(presentationMetrics.cadenceMs, "rVFC presentation cadence evidence was collected").not.toBeNull();
+      expect(presentationMetrics.cadenceMs!).toBeGreaterThan(0);
+    } else {
+      // Bounded source-grid fallback when presentation-cadence evidence is
+      // unavailable or contradicts a plausible display cadence.
+      expect(frameReturnBudgetMs).toBe(sourceGridReturnToleranceMs);
+    }
+    expect(frameReturnBudgetMs).toBeLessThanOrEqual(COMPOSITOR_RETURN_HARD_CAP_MS);
+    for (const cycle of cycles) {
+      expect(cycle.frames, `cycle ${cycle.cycle} has presented frames`).toBeGreaterThan(0);
+      // Signed first-playing-frame return is bounded by the documented
+      // compositor presentation budget, not the 125 fps source grid alone.
+      expect(cycle.returnErrorMs, `cycle ${cycle.cycle} signed first-playing-frame return error`)
+        .toBeGreaterThanOrEqual(-frameReturnBudgetMs);
+      expect(cycle.returnErrorMs, `cycle ${cycle.cycle} signed first-playing-frame return error`)
+        .toBeLessThanOrEqual(frameReturnBudgetMs);
+      expect(cycle.returnAbsErrorMs, `cycle ${cycle.cycle} first-playing-frame return error`)
+        .toBeLessThanOrEqual(frameReturnBudgetMs);
+      // End reach must not hide an early wrap: last/max presented frame reaches
+      // at least end - source grid; signed reach reports early wrap explicitly.
+      expect(cycle.maxMediaMs, `cycle ${cycle.cycle} max frame reaches end - source grid`)
+        .toBeGreaterThanOrEqual(rightTrimMs - sourceFrames.gridMs);
+      expect(cycle.lastMediaMs, `cycle ${cycle.cycle} last frame reaches end - source grid`)
+        .toBeGreaterThanOrEqual(rightTrimMs - sourceFrames.gridMs);
+      expect(cycle.endReachErrorMs, `cycle ${cycle.cycle} signed end reach`).toBeGreaterThanOrEqual(-sourceFrames.gridMs);
+      expect(cycle.overshootMs, `cycle ${cycle.cycle} coarse overshoot bound`)
+        .toBeLessThanOrEqual(LOOP_OVERSHOOT_BOUND_MS);
+      expect(cycle.maxAbsClockMinusFrameMs, `cycle ${cycle.cycle} event clock vs frame timestamp`)
+        .toBeLessThanOrEqual(eventClockToleranceMs);
+    }
+    expect(pageErrors).toEqual([]);
+    expect(await page.evaluate(() => (window as Window & { __qaUnhandled?: string[] }).__qaUnhandled ?? []))
+      .toEqual([]);
+  } finally {
+    await seekMonitor.evaluate((handle) => handle.stop());
+    await seekMonitor.dispose();
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+});
+
 test("review initial render: reproduction intervals render visible selection treatment before any interaction", async ({ page }) => {
   const id = await initialRenderFixture(server, box.dir);
   const session = await server.api(`/sessions/${id}`);
@@ -2135,6 +3730,925 @@ test("review initial render: reproduction intervals render visible selection tre
   });
 });
 
+test("review initial render: exact 48128 ms reproduction initializes normalized drafts without writes", async ({ page }, testInfo) => {
+  const id = await reproduction48128Fixture(server, box.dir);
+  const session = await server.api(`/sessions/${id}`);
+  expect(session.state).toBe("completed");
+  expect(session.durationMs).toBe(48_128);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex);
+  const expected = [
+    {
+      labelEn: "Hello", labelNe: "नमस्ते", repetition: 1,
+      saved: [193, 4693], window: [1916, 4693], normalized: [1916, 4693],
+    },
+    {
+      labelEn: "Hello", labelNe: "नमस्ते", repetition: 2,
+      saved: [4693, 8815], window: [4694, 8815], normalized: [4694, 8815],
+    },
+    {
+      labelEn: "House", labelNe: "घर", repetition: 1,
+      saved: [8815, 13165], window: [10311, 13165], normalized: [10311, 13165],
+    },
+    {
+      labelEn: "Water", labelNe: "पानी", repetition: 1,
+      saved: [17193, 21019], window: [18779, 21019], normalized: [18779, 21019],
+    },
+  ];
+  expect(positives).toHaveLength(expected.length);
+  expect(positives.map((sample: any) => [sample.startMs, sample.endMs]))
+    .toEqual(expected.map((entry) => entry.saved));
+  const details = await Promise.all(positives.map((sample: any) => server.api(`/samples/${sample.id}`)));
+  expect(details.map((detail: any) => [detail.editWindowStartMs, detail.editWindowEndMs]))
+    .toEqual(expected.map((entry) => entry.window));
+  expect(details.map((detail: any) => [detail.attemptStartMs, detail.attemptEndMs]))
+    .toEqual([[0, 4693], [4693, 8815], [8815, 13165], [17193, 21019]]);
+  expect(details.map((detail: any) => [detail.autoStartMs, detail.autoEndMs]))
+    .toEqual(expected.map((entry) => entry.saved));
+  expect(details.map((detail: any) => [detail.state, detail.version]))
+    .toEqual(expected.map(() => ["proposed", 2]));
+
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const windowHint = page.locator(".review-window-feedback");
+  const video = page.locator("video");
+  const rows: Array<Record<string, unknown>> = [];
+  for (const [index, entry] of expected.entries()) {
+    if (index > 0) await list(page).nth(index).click();
+    await expect(list(page).nth(index)).toHaveAttribute("aria-current", "true");
+    // Wait for the authoritative detail/window response and enabled edit
+    // controls before recording steady-state diagnostics. A row's saved draft
+    // can render briefly while its detail request is still in flight.
+    await expect(start).toBeEnabled();
+    await expect(end).toBeEnabled();
+    await expect(windowHint).toContainText(`(${entry.window[0]}–${entry.window[1]} ms)`);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      element.readyState >= 1 && !element.seeking)).toBe(true);
+    await page.evaluate(() => new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+    const startValue = await start.inputValue();
+    const endValue = await end.inputValue();
+    const immovable = async (name: string) => {
+      const control = button(page, name);
+      return {
+        disabled: await control.isDisabled(),
+        ariaDisabled: await control.getAttribute("aria-disabled"),
+        title: await control.getAttribute("title"),
+        description: await control.getAttribute("aria-description"),
+      };
+    };
+    rows.push({
+      index,
+      labelEn: entry.labelEn,
+      expectedSaved: entry.saved,
+      expectedWindow: entry.window,
+      expectedNormalized: entry.normalized,
+      start: startValue,
+      end: endValue,
+      windowHint: await windowHint.textContent(),
+      selection: await page.locator(".review-source-selection").textContent(),
+      overviewDetail: await page.locator(".review-overview-detail").textContent(),
+      activeOverview: await page.locator(".review-overview-segment[data-active='true']").getAttribute("aria-label"),
+      sliderStart: await page.getByRole("slider", { name: "Selection start", exact: true }).getAttribute("aria-valuenow"),
+      sliderEnd: await page.getByRole("slider", { name: "Selection end", exact: true }).getAttribute("aria-valuenow"),
+      rowLabel: await list(page).nth(index).getAttribute("aria-label"),
+      video: {
+        currentTimeMs: await video.evaluate((element: HTMLVideoElement) => element.currentTime * 1000),
+        paused: await video.evaluate((element: HTMLVideoElement) => element.paused),
+        readyState: await video.evaluate((element: HTMLVideoElement) => element.readyState),
+        duration: await video.evaluate((element: HTMLVideoElement) => element.duration),
+      },
+      playSelection: await immovable("Play Selection"),
+      loopSelection: await immovable("Loop selection"),
+    });
+  }
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  const writesAfterOpen = [...writes];
+  const stateAfterOpen = await snapshotReviewState(id);
+  const evidence = {
+    sessionId: id,
+    durationMs: session.durationMs,
+    browser: `${testInfo.project.use.browserName ?? "chromium"}`,
+    expected,
+    persisted: details.map((detail: any) => ({
+      id: detail.id, labelOrdinal: detail.labelOrdinal, repetitionIndex: detail.repetitionIndex,
+      startMs: detail.startMs, endMs: detail.endMs, autoStartMs: detail.autoStartMs, autoEndMs: detail.autoEndMs,
+      attemptStartMs: detail.attemptStartMs, attemptEndMs: detail.attemptEndMs,
+      editWindowStartMs: detail.editWindowStartMs, editWindowEndMs: detail.editWindowEndMs,
+      editWindowSource: detail.editWindowSource, state: detail.state, version: detail.version,
+    })),
+    ui: rows,
+    writesAfterOpen,
+    baseline,
+    stateAfterOpen,
+  };
+  mkdirSync(join(artifacts, "screenshots"), { recursive: true });
+  await page.screenshot({ path: join(artifacts, "screenshots", "review-initial-normalized-48128.png") });
+  const evidenceJson = JSON.stringify(evidence, null, 2);
+  await Bun.write(join(artifacts, "review-initial-normalized-48128.json"), evidenceJson);
+  await Bun.write(testInfo.outputPath("review-initial-normalized-48128.json"), evidenceJson);
+
+  expect(rows.map((row) => [Number(row.start), Number(row.end)]), "initial editor drafts use saved/window intersections")
+    .toEqual(expected.map((entry) => entry.normalized));
+  for (const [index, entry] of expected.entries()) {
+    const row = rows[index];
+    const [normalizedStart, normalizedEnd] = entry.normalized;
+    const durationMs = normalizedEnd - normalizedStart;
+    const durationLabel = `Selection 0:${String(Math.floor(durationMs / 1000)).padStart(2, "0")}.${String(durationMs % 1000).padStart(3, "0")}`;
+    expect(row.selection, `row ${index + 1} selection duration uses normalized bounds`).toContain(durationLabel);
+    expect(row.overviewDetail, `row ${index + 1} overview detail uses normalized bounds`)
+      .toContain(`${previewTimestamp(normalizedStart)}–${previewTimestamp(normalizedEnd)}`);
+    expect(String(row.activeOverview), `row ${index + 1} active overview label uses normalized bounds`)
+      .toContain(`${previewTimestamp(normalizedStart)} to ${previewTimestamp(normalizedEnd)}`);
+    expect([Number(row.sliderStart), Number(row.sliderEnd)], `row ${index + 1} slider uses normalized bounds`)
+      .toEqual(entry.normalized);
+  }
+  expect(writesAfterOpen, "initialization must not issue API writes").toEqual([]);
+  expect(stateAfterOpen, "initialization must not save drafts or create revisions/jobs").toEqual(baseline);
+  expect(positives.map((sample: any) => [sample.startMs, sample.endMs]))
+    .toEqual(expected.map((entry) => entry.saved));
+});
+
+test("review autosave: Water Rep 1 historical bounds stay intact until an intentional normalized commit", async ({ page }, testInfo) => {
+  const id = await reproduction48128Fixture(server, box.dir);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const water = samples.find((sample: any) => sample.labelOrdinal === 3 && sample.repetitionIndex === 1);
+  const waterPath = `/samples/${water.id}`;
+  const initial = await server.api(waterPath);
+  expect(initial).toMatchObject({
+    labelOrdinal: 3, repetitionIndex: 1, state: "proposed",
+    startMs: 17193, endMs: 21019, version: 2,
+    attemptStartMs: 17193, attemptEndMs: 21019,
+    autoStartMs: 17193, autoEndMs: 21019,
+    editWindowStartMs: 18779, editWindowEndMs: 21019, editWindowSource: "attempt",
+  });
+  const versionsBefore = (await server.api(`${waterPath}/versions`)).versions;
+  expect(versionsBefore.map((version: any) => version.version)).toEqual([2, 1]);
+  expect(versionsBefore[0]).toMatchObject({
+    version: 2, startMs: 17193, endMs: 21019, state: "proposed", source: "proposal",
+  });
+  const baseline = await snapshotReviewState(id);
+  const baselineRows = (await server.api(`/samples?sessionId=${id}`)).samples as Array<Record<string, any>>;
+  const writes = trackApiWrites(page);
+  const patches: Array<Record<string, any>> = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1${waterPath}`) {
+      patches.push(request.postDataJSON());
+    }
+  });
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const duration = page.locator(".review-source-selection");
+  const video = page.locator("video");
+
+  // Water Rep 1 initializes its local draft to the trusted-window intersection
+  // [18779,21019) while the persisted annotation remains [17193,21019).
+  await list(page).nth(3).click();
+  await expect(list(page).nth(3)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [18779, 21019]);
+  await expect(start).toHaveValue("18779");
+  await expect(end).toHaveValue("21019");
+  await expect(page.getByRole("slider", { name: "Selection start", exact: true }))
+    .toHaveAttribute("aria-valuenow", "18779");
+  await expect(duration).toContainText("Selection 0:02.240");
+  await expect(page.locator(".review-overview-segment[data-active='true']"))
+    .toHaveAttribute("aria-label", /0:18\.779 to 0:21\.019/);
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    element.readyState >= 1 && !element.seeking && element.paused &&
+    Math.abs(element.currentTime * 1000 - 18779) <= 120)).toBe(true);
+  expect(writes, "selection and local normalization issue no API writes").toEqual([]);
+  expect(await server.api(waterPath), "initialization leaves historical persisted bounds intact").toMatchObject({
+    startMs: 17193, endMs: 21019, version: 2, state: "proposed",
+  });
+  expect(await snapshotReviewState(id)).toEqual(baseline);
+
+  // Click/blur unchanged initial fields must not write or persist normalization.
+  await start.click();
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await end.click();
+  await end.evaluate((element: HTMLInputElement) => element.blur());
+  await waitForSaveSettled(page);
+  expect(writes, "click/blur of unchanged normalized fields issues no write").toEqual([]);
+  expect(await snapshotReviewState(id)).toEqual(baseline);
+
+  // Selecting another Rep 2 sample, returning, and reloading still leaves
+  // Water Rep 1's persisted historical bounds and revisions untouched.
+  await list(page).nth(1).click();
+  await expect(list(page).nth(1)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [4694, 8815]);
+  await expect(start).toHaveValue("4694");
+  await expect(end).toHaveValue("8815");
+  await list(page).nth(3).click();
+  await expect(list(page).nth(3)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [18779, 21019]);
+  await expect(start).toHaveValue("18779");
+  await expect(end).toHaveValue("21019");
+  await page.reload();
+  await expect(list(page)).toHaveCount(4);
+  await waitForActiveSampleReady(page, [1916, 4693]);
+  await expect(start).toHaveValue("1916");
+  await list(page).nth(3).click();
+  await expect(list(page).nth(3)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [18779, 21019]);
+  await expect(start).toHaveValue("18779");
+  await expect(end).toHaveValue("21019");
+  await waitForSaveSettled(page);
+  expect(writes, "Rep 2 selection, return and reload issue no API writes").toEqual([]);
+  expect(await snapshotReviewState(id)).toEqual(baseline);
+  expect(await server.api(waterPath)).toMatchObject({
+    startMs: 17193, endMs: 21019, version: 2, state: "proposed",
+  });
+
+  // Intentional valid Start editing away from 18779 and back to the normalized
+  // 18779 while focused, then one blur, commits exactly one manual revision to
+  // the normalized [18779,21019) interval.
+  await start.fill("19000");
+  await expect(start).toHaveValue("19000");
+  await expect(duration).toContainText("Selection 0:02.019");
+  expect(writes, "valid local Start edit is transient before blur").toEqual([]);
+  await start.fill("18779");
+  await expect(start).toHaveValue("18779");
+  await expect(duration).toContainText("Selection 0:02.240");
+  expect(writes, "returning the focused field to normalized Start stays local before blur").toEqual([]);
+  expect(patches).toEqual([]);
+  const savedResponse = page.waitForResponse((response) =>
+    response.request().method() === "PATCH" && new URL(response.url()).pathname === `/api/v1${waterPath}`);
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  const response = await savedResponse;
+  expect(response.ok()).toBe(true);
+  await waitForSaveSettled(page);
+  await expect.poll(async () => {
+    const detail = await server.api(waterPath);
+    return { startMs: detail.startMs, endMs: detail.endMs, version: detail.version, state: detail.state };
+  }).toEqual({ startMs: 18779, endMs: 21019, version: 3, state: "proposed" });
+  const normalized = await server.api(waterPath);
+  expect(normalized).toMatchObject({
+    startMs: 18779, endMs: 21019, version: 3, state: "proposed", editSource: "manual",
+    autoStartMs: 17193, autoEndMs: 21019, attemptStartMs: 17193, attemptEndMs: 21019,
+  });
+  expect(normalized.state, "intentional bounds commit is not implicit approval").toBe("proposed");
+  expect(patches, "one intentional normalized commit sends one versioned PATCH").toEqual([
+    { expectedVersion: 2, startMs: 18779, endMs: 21019 },
+  ]);
+  expect(writes, "one intentional normalized commit writes once").toEqual([`PATCH /api/v1${waterPath}`]);
+  const finalVersions = (await server.api(`${waterPath}/versions`)).versions;
+  expect(finalVersions.map((version: any) => version.version)).toEqual([3, 2, 1]);
+  expect(finalVersions[0]).toMatchObject({
+    version: 3, startMs: 18779, endMs: 21019, state: "proposed", source: "manual",
+  });
+  expect(finalVersions[1], "prior historical revision is retained").toMatchObject({
+    version: 2, startMs: 17193, endMs: 21019, state: "proposed", source: "proposal",
+  });
+  const finalState = await snapshotReviewState(id);
+  expect(finalState.jobIds, "normalized bounds commit creates no jobs").toEqual(baseline.jobIds);
+  expect(finalState.samples.find((sample: any) => sample.id === water.id)).toMatchObject({
+    version: 3, startMs: 18779, endMs: 21019, state: "proposed",
+  });
+  const finalRows = (await server.api(`/samples?sessionId=${id}`)).samples as Array<Record<string, any>>;
+  for (const row of baselineRows.filter((entry) => entry.labelOrdinal > 0 && entry.id !== water.id)) {
+    expect(finalRows.find((entry) => entry.id === row.id), `other positive sample ${row.labelOrdinal}:${row.repetitionIndex}`)
+      .toEqual(row);
+  }
+  const evidence = {
+    sessionId: id, waterId: water.id,
+    historical: { startMs: initial.startMs, endMs: initial.endMs, version: initial.version },
+    normalizedDraft: [18779, 21019],
+    persistedAfterIntentionalCommit: {
+      startMs: normalized.startMs, endMs: normalized.endMs, version: normalized.version,
+      state: normalized.state, editSource: normalized.editSource,
+    },
+    versions: finalVersions.map((version: any) => ({
+      version: version.version, startMs: version.startMs ?? null, endMs: version.endMs ?? null,
+      state: version.state, source: version.source,
+    })),
+    patches,
+    writes,
+    jobIdsBefore: baseline.jobIds,
+    jobIdsAfter: finalState.jobIds,
+  };
+  await Bun.write(testInfo.outputPath("review-water-historical-normalized.json"), JSON.stringify(evidence, null, 2));
+});
+
+test("review autosave: real slider release persists one revision per gesture without approval or rendering", async ({ page }, testInfo) => {
+  const id = await reproduction48128Fixture(server, box.dir);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const house = samples.find((sample: any) => sample.labelOrdinal === 2 && sample.repetitionIndex === 1);
+  const housePath = `/samples/${house.id}`;
+  const beforeDetail = await server.api(housePath);
+  expect(beforeDetail).toMatchObject({ startMs: 8815, endMs: 13165, version: 2, state: "proposed" });
+  const baseline = await snapshotReviewState(id);
+  const baselineHouseVersions = (await server.api(`${housePath}/versions`)).versions.length;
+  const patches: Array<Record<string, any>> = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1${housePath}`) {
+      patches.push(request.postDataJSON());
+    }
+  });
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  await list(page).nth(2).click();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const detail = page.locator(".review-overview-detail");
+  await expect(start).toHaveValue("10311");
+  await expect(end).toHaveValue("13165");
+
+  // Drag the real start thumb and hold before release: the live draft is local.
+  const startSlider = page.getByRole("slider", { name: "Selection start", exact: true });
+  const startBox = await startSlider.boundingBox();
+  expect(startBox).not.toBeNull();
+  const initialStart = Number(await start.inputValue());
+  await page.mouse.move(startBox!.x + startBox!.width / 2, startBox!.y + startBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(startBox!.x + startBox!.width / 2 + 18, startBox!.y + startBox!.height / 2, { steps: 4 });
+  const liveStart = Number(await start.inputValue());
+  expect(liveStart).toBeGreaterThan(initialStart);
+  expect(liveStart).toBeLessThan(13165);
+  await expect(detail).toContainText(`${previewTimestamp(liveStart)}–0:13.165`);
+  await expect(page.locator(".review-source-selection")).toContainText(
+    `Selection 0:${String(Math.floor((13165 - liveStart) / 1000)).padStart(2, "0")}.${String((13165 - liveStart) % 1000).padStart(3, "0")}`,
+  );
+  expect(patches, "slider drag before release stays a transient local draft").toEqual([]);
+  expect(await server.api(housePath)).toMatchObject({ startMs: 8815, endMs: 13165, version: 2, state: "proposed" });
+  await page.mouse.up();
+  await expect.poll(async () => (await server.api(housePath)).startMs).toBe(liveStart);
+  await waitForSaveSettled(page);
+  const afterStartDrag = await server.api(housePath);
+  expect(afterStartDrag).toMatchObject({
+    startMs: liveStart, endMs: 13165, version: 3, state: "proposed",
+  });
+  expect(afterStartDrag.processingState).toBe(beforeDetail.processingState);
+  expect(patches, "one real slider release creates exactly one revision").toEqual([
+    { expectedVersion: 2, startMs: liveStart, endMs: 13165 },
+  ]);
+  expect((await server.api(`${housePath}/versions`)).versions.length).toBe(baselineHouseVersions + 1);
+  expect(writes).toEqual([`PATCH /api/v1${housePath}`]);
+
+  // Drag the real end thumb left; another single commit, no approval/job.
+  const endSlider = page.getByRole("slider", { name: "Selection end", exact: true });
+  const endBox = await endSlider.boundingBox();
+  expect(endBox).not.toBeNull();
+  const initialEnd = Number(await end.inputValue());
+  await page.mouse.move(endBox!.x + endBox!.width / 2, endBox!.y + endBox!.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(endBox!.x + endBox!.width / 2 - 18, endBox!.y + endBox!.height / 2, { steps: 4 });
+  const liveEnd = Number(await end.inputValue());
+  expect(liveEnd).toBeLessThan(initialEnd);
+  expect(liveEnd).toBeGreaterThan(liveStart);
+  expect(patches.length, "end-handle drag before release issues no second request").toBe(1);
+  expect(await server.api(housePath)).toMatchObject({
+    startMs: liveStart, endMs: 13165, version: 3, state: "proposed",
+  });
+  await page.mouse.up();
+  await expect.poll(async () => (await server.api(housePath)).endMs).toBe(liveEnd);
+  const afterEndDrag = await server.api(housePath);
+  expect(afterEndDrag).toMatchObject({
+    startMs: liveStart, endMs: liveEnd, version: 4, state: "proposed",
+  });
+  expect(afterEndDrag.processingState).toBe(beforeDetail.processingState);
+  expect(patches).toEqual([
+    { expectedVersion: 2, startMs: liveStart, endMs: 13165 },
+    { expectedVersion: 3, startMs: liveStart, endMs: liveEnd },
+  ]);
+  expect(writes).toEqual([`PATCH /api/v1${housePath}`, `PATCH /api/v1${housePath}`]);
+  const after = await snapshotReviewState(id);
+  expect(after.jobIds, "autosave does not queue rendering jobs").toEqual(baseline.jobIds);
+  expect(after.samples.find((sample: any) => sample.id === house.id)).toMatchObject({
+    startMs: liveStart, endMs: liveEnd, version: 4, state: "proposed",
+  });
+  for (const sample of baseline.samples.filter((entry: any) => entry.id !== house.id)) {
+    expect(after.samples.find((entry: any) => entry.id === sample.id)).toEqual(sample);
+  }
+  expect(after.versions.find((entry: any) => entry.id === house.id).versions.length)
+    .toBe(baselineHouseVersions + 2);
+  await waitForSaveSettled(page);
+  const evidence = {
+    sessionId: id, sampleId: house.id, liveStart, liveEnd,
+    patches, persisted: after.samples.find((sample: any) => sample.id === house.id),
+    jobIdsBefore: baseline.jobIds, jobIdsAfter: after.jobIds,
+  };
+  await Bun.write(testInfo.outputPath("review-autosave-slider.json"), JSON.stringify(evidence, null, 2));
+});
+
+test("review autosave: keyboard slider step commits one revision without approval or rendering", async ({ page }) => {
+  const id = await reproduction48128Fixture(server, box.dir);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const house = samples.find((sample: any) => sample.labelOrdinal === 2 && sample.repetitionIndex === 1);
+  const housePath = `/samples/${house.id}`;
+  const beforeDetail = await server.api(housePath);
+  expect(beforeDetail).toMatchObject({ startMs: 8815, endMs: 13165, version: 2, state: "proposed" });
+  const baseline = await snapshotReviewState(id);
+  const baselineHouseVersions = (await server.api(`${housePath}/versions`)).versions.length;
+  const patches: Array<Record<string, any>> = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1${housePath}`) {
+      patches.push(request.postDataJSON());
+    }
+  });
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  await list(page).nth(2).click();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue("10311");
+  await expect(end).toHaveValue("13165");
+
+  // Radix keyboard steps are user-initiated commits; they must persist a
+  // changed valid interval even when no pointer drag or blur occurred.
+  const slider = page.getByRole("slider", { name: "Selection start", exact: true });
+  await slider.focus();
+  await slider.press("ArrowRight");
+  const rangeStart = Number(await start.inputValue());
+  expect(rangeStart).toBeGreaterThan(10311);
+  expect(rangeStart).toBeLessThan(13165);
+  await expect.poll(async () => {
+    const detail = await server.api(housePath);
+    return { startMs: detail.startMs, endMs: detail.endMs, version: detail.version, state: detail.state };
+  }).toEqual({
+    startMs: rangeStart, endMs: 13165, version: beforeDetail.version + 1, state: "proposed",
+  });
+  await waitForSaveSettled(page);
+  const after = await server.api(housePath);
+  expect(after).toMatchObject({
+    startMs: rangeStart, endMs: 13165, version: beforeDetail.version + 1, state: "proposed",
+  });
+  expect(after.processingState).toBe(beforeDetail.processingState);
+  expect(patches, "one keyboard commit creates exactly one revision").toEqual([
+    { expectedVersion: beforeDetail.version, startMs: rangeStart, endMs: 13165 },
+  ]);
+  expect((await server.api(`${housePath}/versions`)).versions.length).toBe(baselineHouseVersions + 1);
+  expect(writes).toEqual([`PATCH /api/v1${housePath}`]);
+  const afterState = await snapshotReviewState(id);
+  expect(afterState.jobIds, "keyboard commit does not queue rendering jobs").toEqual(baseline.jobIds);
+  for (const sample of baseline.samples.filter((entry: any) => entry.id !== house.id)) {
+    expect(afterState.samples.find((entry: any) => entry.id === sample.id)).toEqual(sample);
+  }
+});
+
+test("review autosave: numeric blur saves House left trim 10371 and right trim once each", async ({ page }, testInfo) => {
+  const id = await reproduction48128Fixture(server, box.dir);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const house = samples.find((sample: any) => sample.labelOrdinal === 2 && sample.repetitionIndex === 1);
+  const housePath = `/samples/${house.id}`;
+  const beforeDetail = await server.api(housePath);
+  const baseline = await snapshotReviewState(id);
+  const baselineHouseVersions = (await server.api(`${housePath}/versions`)).versions.length;
+  const patches: Array<Record<string, any>> = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1${housePath}`) {
+      patches.push(request.postDataJSON());
+    }
+  });
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  await list(page).nth(2).click();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue("10311");
+  await expect(end).toHaveValue("13165");
+
+  await start.fill("10371");
+  await expect(start).toHaveValue("10371");
+  await expect(page.locator(".review-source-selection")).toContainText("Selection 0:02.794");
+  await expect(page.locator(".review-overview-detail")).toContainText("0:10.371–0:13.165");
+  await expect(page.locator(".review-overview-segment[data-active='true']"))
+    .toHaveAttribute("aria-label", /0:10\.371 to 0:13\.165/);
+  expect(patches, "typing a valid Start alone must not write before blur").toEqual([]);
+  expect(await server.api(housePath)).toMatchObject({ startMs: 8815, endMs: 13165, version: 2 });
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await expect.poll(async () => (await server.api(housePath)).startMs).toBe(10371);
+  await waitForSaveSettled(page);
+  const leftTrim = await server.api(housePath);
+  expect(leftTrim).toMatchObject({ startMs: 10371, endMs: 13165, version: 3, state: "proposed" });
+  expect(leftTrim.processingState).toBe(beforeDetail.processingState);
+  expect(patches).toEqual([{ expectedVersion: 2, startMs: 10371, endMs: 13165 }]);
+  expect((await server.api(`${housePath}/versions`)).versions.length).toBe(baselineHouseVersions + 1);
+
+  await end.fill("13105");
+  await expect(end).toHaveValue("13105");
+  await expect(page.locator(".review-source-selection")).toContainText("Selection 0:02.734");
+  await expect(page.locator(".review-overview-detail")).toContainText("0:10.371–0:13.105");
+  expect(patches.length, "typing the right trim does not write before blur").toBe(1);
+  expect(await server.api(housePath)).toMatchObject({
+    startMs: 10371, endMs: 13165, version: 3, state: "proposed",
+  });
+  await end.evaluate((element: HTMLInputElement) => element.blur());
+  await expect.poll(async () => (await server.api(housePath)).endMs).toBe(13105);
+  await waitForSaveSettled(page);
+  const rightTrim = await server.api(housePath);
+  expect(rightTrim).toMatchObject({ startMs: 10371, endMs: 13105, version: 4, state: "proposed" });
+  expect(rightTrim.processingState).toBe(beforeDetail.processingState);
+  expect(patches).toEqual([
+    { expectedVersion: 2, startMs: 10371, endMs: 13165 },
+    { expectedVersion: 3, startMs: 10371, endMs: 13105 },
+  ]);
+  expect((await server.api(`${housePath}/versions`)).versions.length).toBe(baselineHouseVersions + 2);
+
+  // Unchanged blurs and an invalid draft blur must not create more revisions.
+  await start.focus();
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await end.focus();
+  await end.evaluate((element: HTMLInputElement) => element.blur());
+  await end.fill("10000");
+  await expect(end).toHaveValue("10000");
+  await expect(page.locator(".review-source-selection")).toContainText("Selection 0:02.734");
+  await end.evaluate((element: HTMLInputElement) => element.blur());
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(patches.length, "invalid/unchanged blurs must not write").toBe(2);
+  expect(writes).toEqual([`PATCH /api/v1${housePath}`, `PATCH /api/v1${housePath}`]);
+  expect(await server.api(housePath)).toMatchObject({
+    startMs: 10371, endMs: 13105, version: 4, state: "proposed",
+  });
+  await end.fill("13105");
+  await expect(end).toHaveValue("13105");
+  const finalState = await snapshotReviewState(id);
+  expect(finalState.jobIds).toEqual(baseline.jobIds);
+  for (const sample of baseline.samples.filter((entry: any) => entry.id !== house.id)) {
+    expect(finalState.samples.find((entry: any) => entry.id === sample.id)).toEqual(sample);
+  }
+  await Bun.write(testInfo.outputPath("review-autosave-house-trims.json"), JSON.stringify({
+    sessionId: id, sampleId: house.id,
+    leftTrim: { ...leftTrim, requested: [10371, 13165] },
+    rightTrim: { ...rightTrim, requested: [10371, 13105] },
+    patches, finalPersisted: finalState.samples.find((sample: any) => sample.id === house.id),
+  }, null, 2));
+});
+
+test("review autosave: navigation waits for a pending save and reload keeps one committed revision", async ({ page }) => {
+  const id = await reproduction48128Fixture(server, box.dir);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const house = samples.find((sample: any) => sample.labelOrdinal === 2 && sample.repetitionIndex === 1);
+  const housePath = `/samples/${house.id}`;
+  const baseline = await snapshotReviewState(id);
+  const patches: Array<Record<string, any>> = [];
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  await list(page).nth(2).click();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  let held = false;
+  await page.route(`**/api/v1${housePath}`, async (route) => {
+    if (route.request().method() === "PATCH" && !held) {
+      held = true;
+      patches.push(route.request().postDataJSON());
+      markStarted();
+      await gate;
+    }
+    await route.continue();
+  });
+  await start.fill("10371");
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await started;
+  await list(page).nth(0).click();
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(list(page).nth(2), "navigation must wait while the autosave is pending")
+    .toHaveAttribute("aria-current", "true");
+  await expect(list(page).nth(0)).not.toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue("10371");
+  expect(await server.api(housePath), "held save has not reached the server yet").toMatchObject({
+    startMs: 8815, endMs: 13165, version: 2, state: "proposed",
+  });
+  const savedResponse = page.waitForResponse((response) =>
+    response.request().method() === "PATCH" && new URL(response.url()).pathname === `/api/v1${housePath}`);
+  release();
+  const response = await savedResponse;
+  expect(response.ok()).toBe(true);
+  await expect(list(page).nth(0), "queued navigation completes after the save").toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [1916, 4693]);
+  await expect(start).toHaveValue("1916");
+  await expect(end).toHaveValue("4693");
+  const savedHouse = await server.api(housePath);
+  expect(savedHouse).toMatchObject({ startMs: 10371, endMs: 13165, version: 3, state: "proposed" });
+  expect(patches).toEqual([{ expectedVersion: 2, startMs: 10371, endMs: 13165 }]);
+  expect(writes).toEqual([`PATCH /api/v1${housePath}`]);
+  await page.unroute(`**/api/v1${housePath}`);
+  const stateBeforeReload = await snapshotReviewState(id);
+  expect(stateBeforeReload.jobIds).toEqual(baseline.jobIds);
+
+  await page.reload();
+  await expect(list(page)).toHaveCount(4);
+  await expect(list(page).first()).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [1916, 4693]);
+  await expect(start).toHaveValue("1916");
+  await expect(end).toHaveValue("4693");
+  await list(page).nth(2).click();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  await expect(start).toHaveValue("10371");
+  await expect(end).toHaveValue("13165");
+  await waitForSaveSettled(page);
+  expect(writes, "reload and reslection must not write again").toEqual([`PATCH /api/v1${housePath}`]);
+  expect(await snapshotReviewState(id)).toEqual(stateBeforeReload);
+});
+
+test("review autosave: version conflict preserves the draft/correctable sign and creates no stale revision", async ({ page }) => {
+  const id = await reproduction48128Fixture(server, box.dir);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const house = samples.find((sample: any) => sample.labelOrdinal === 2 && sample.repetitionIndex === 1);
+  const housePath = `/samples/${house.id}`;
+  const versionsBeforeNote = (await server.api(`${housePath}/versions`)).versions;
+  expect(versionsBeforeNote.map((version: any) => version.version)).toEqual([2, 1]);
+  const patches: Array<Record<string, any>> = [];
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  await list(page).nth(2).click();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const concurrent = await server.api(housePath, json("PATCH", {
+    expectedVersion: 2, note: "synthetic concurrent autosave conflict",
+  }));
+  expect(concurrent).toMatchObject({
+    version: 3, startMs: 8815, endMs: 13165, state: "proposed",
+    note: "synthetic concurrent autosave conflict",
+  });
+  // The external note edit is the one legitimate new revision (v3). Capture
+  // the conflict baseline after it so the stale PATCH must add nothing.
+  const baselineHouseVersions = (await server.api(`${housePath}/versions`)).versions;
+  expect(baselineHouseVersions.map((version: any) => version.version)).toEqual([3, 2, 1]);
+  expect(baselineHouseVersions[0]).toMatchObject({
+    version: 3, startMs: 8815, endMs: 13165, state: "proposed",
+    note: "synthetic concurrent autosave conflict",
+  });
+  const baseline = await snapshotReviewState(id);
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  let held = false;
+  await page.route(`**/api/v1${housePath}`, async (route) => {
+    if (route.request().method() === "PATCH") {
+      patches.push(route.request().postDataJSON());
+      if (!held) {
+        held = true;
+        markStarted();
+        await gate;
+      }
+    }
+    // Forward the injected stale PATCH unchanged so the server itself returns
+    // 409 and can be checked not to create a stale revision.
+    await route.continue();
+  });
+  await start.fill("10371");
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await started;
+  await list(page).nth(0).click();
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(list(page).nth(2), "navigation waits during the pending conflicting save")
+    .toHaveAttribute("aria-current", "true");
+  const staleResponse = page.waitForResponse((response) =>
+    response.request().method() === "PATCH" && new URL(response.url()).pathname === `/api/v1${housePath}`);
+  release();
+  const stale = await staleResponse;
+  expect(stale.status()).toBe(409);
+  expect(await stale.json(), "stale expectedVersion maps to backend 409 version_conflict")
+    .toMatchObject({ error: { code: "version_conflict" } });
+  const alert = page.getByRole("alert");
+  await expect(alert).toBeVisible();
+  const reload = alert.getByRole("button", { name: "Reload", exact: true });
+  await expect(reload).toBeVisible();
+  await expect(list(page).nth(2), "failed save keeps the current sign selected")
+    .toHaveAttribute("aria-current", "true");
+  await expect(list(page).nth(0)).not.toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue("10371");
+  await expect(end).toHaveValue("13165");
+  await expect(page.locator(".review-source-selection")).toContainText("Selection 0:02.794");
+  await expect.poll(async () => (await server.api(housePath)).version).toBe(3);
+  const conflicted = await server.api(housePath);
+  expect(conflicted).toMatchObject({
+    version: 3, startMs: 8815, endMs: 13165, state: "proposed",
+  });
+  expect((await server.api(`${housePath}/versions`)).versions, "stale conflict forwards a 409 and adds no revision")
+    .toEqual(baselineHouseVersions);
+  expect(patches).toEqual([{ expectedVersion: 2, startMs: 10371, endMs: 13165 }]);
+  expect(await snapshotReviewState(id), "conflict changes no persisted bounds, revisions or jobs")
+    .toEqual(baseline);
+  const writesBeforeReload = writes.length;
+
+  const refresh = page.waitForResponse((response) =>
+    response.request().method() === "GET" && new URL(response.url()).pathname === `/api/v1${housePath}`);
+  await reload.click();
+  await refresh;
+  await expect(reload).toHaveCount(0);
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  await expect(start).toHaveValue("10311");
+  await expect(end).toHaveValue("13165");
+  expect(await server.api(housePath)).toMatchObject({
+    version: 3, startMs: 8815, endMs: 13165, state: "proposed",
+  });
+  expect(writes.length, "reload is read-only").toBe(writesBeforeReload);
+
+  await start.fill("10371");
+  await expect(start).toHaveValue("10371");
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await expect.poll(async () => (await server.api(housePath)).version).toBe(4);
+  const corrected = await server.api(housePath);
+  expect(corrected).toMatchObject({
+    startMs: 10371, endMs: 13165, version: 4, state: "proposed",
+  });
+  expect(corrected.processingState).toBe(conflicted.processingState);
+  expect(patches).toEqual([
+    { expectedVersion: 2, startMs: 10371, endMs: 13165 },
+    { expectedVersion: 3, startMs: 10371, endMs: 13165 },
+  ]);
+  expect(writes).toEqual([`PATCH /api/v1${housePath}`, `PATCH /api/v1${housePath}`]);
+  const finalState = await snapshotReviewState(id);
+  expect(finalState.jobIds).toEqual(baseline.jobIds);
+  const finalHouseVersions = (await server.api(`${housePath}/versions`)).versions;
+  expect(finalHouseVersions.map((version: any) => version.version)).toEqual([4, 3, 2, 1]);
+  expect(finalHouseVersions.length).toBe(baselineHouseVersions.length + 1);
+  await page.unroute(`**/api/v1${housePath}`);
+});
+
+test("review autosave: backend 409 conflict keeps bounds correction editable instead of sticky version conflict", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const second = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 2);
+  // Seed a legacy active overlap inside the first sample's trusted window so a
+  // real backend bounds PATCH returns 409 code "conflict" (not version_conflict).
+  seedSyntheticStoredBounds(box.dir, second.id, { startMs: 3000, endMs: 9000 });
+  const seededSecond = await server.api(`/samples/${second.id}`);
+  expect(seededSecond).toMatchObject({ startMs: 3000, endMs: 9000, state: "proposed" });
+  const samplePath = `/samples/${first.id}`;
+  const baseline = await snapshotReviewState(id);
+  const baselineVersions = (await server.api(`${samplePath}/versions`)).versions.length;
+  const writes = trackApiWrites(page);
+  const patches: Array<Record<string, any>> = [];
+  page.on("request", (request) => {
+    if (request.method() === "PATCH" && new URL(request.url()).pathname === `/api/v1${samplePath}`) {
+      patches.push(request.postDataJSON());
+    }
+  });
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(list(page).first()).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [0, 4500]);
+  await expect(start).toHaveValue("0");
+  await expect(end).toHaveValue("4500");
+
+  const conflictResponsePromise = page.waitForResponse((response) =>
+    response.request().method() === "PATCH" && new URL(response.url()).pathname === `/api/v1${samplePath}`);
+  await end.fill("4300");
+  await expect(end).toHaveValue("4300");
+  await end.evaluate((element: HTMLInputElement) => element.blur());
+  const conflictResponse = await conflictResponsePromise;
+  expect(conflictResponse.status()).toBe(409);
+  expect(await conflictResponse.json(), "overlap rejection is backend 409 code conflict")
+    .toMatchObject({ error: { code: "conflict" } });
+  await waitForSaveSettled(page);
+  const conflictAlert = page.getByRole("alert");
+  await expect(conflictAlert).toBeVisible();
+  await expect(conflictAlert).toContainText(/overlap/i);
+  await expect(start).toBeEnabled();
+  await expect(end).toBeEnabled();
+  await expect(start).toHaveValue("0");
+  await expect(end).toHaveValue("4300");
+  await expect(conflictAlert.getByRole("button", { name: "Retry", exact: true }),
+    "code conflict stays a correctable save failure (Retry), not sticky version conflict Reload")
+    .toBeVisible();
+  await expect(conflictAlert.getByRole("button", { name: "Reload", exact: true })).toHaveCount(0);
+  expect(await server.api(samplePath), "conflicting overlap writes nothing").toMatchObject({
+    startMs: first.startMs, endMs: first.endMs, version: first.version, state: "proposed",
+  });
+  expect(await snapshotReviewState(id), "rejected 409 conflict leaves persisted state at baseline")
+    .toEqual(baseline);
+
+  // Correct the local bounds without clicking Reload/Reconcile: a new explicit
+  // edit must remain editable and save against the latest persisted version.
+  await end.fill("3000");
+  await expect(end).toHaveValue("3000");
+  const correctedResponsePromise = page.waitForResponse((response) =>
+    response.request().method() === "PATCH" && new URL(response.url()).pathname === `/api/v1${samplePath}`);
+  await end.evaluate((element: HTMLInputElement) => element.blur());
+  const correctedResponse = await correctedResponsePromise;
+  expect(correctedResponse.ok()).toBe(true);
+  await waitForSaveSettled(page);
+  await expect.poll(async () => {
+    const detail = await server.api(samplePath);
+    return { startMs: detail.startMs, endMs: detail.endMs, version: detail.version, state: detail.state };
+  }).toEqual({
+    startMs: 0, endMs: 3000, version: first.version + 1, state: "proposed",
+  });
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(patches).toEqual([
+    { expectedVersion: first.version, startMs: 0, endMs: 4300 },
+    { expectedVersion: first.version, startMs: 0, endMs: 3000 },
+  ]);
+  expect(writes).toEqual([`PATCH /api/v1${samplePath}`, `PATCH /api/v1${samplePath}`]);
+  expect((await server.api(`${samplePath}/versions`)).versions.length).toBe(baselineVersions + 1);
+  const finalState = await snapshotReviewState(id);
+  expect(finalState.jobIds).toEqual(baseline.jobIds);
+  expect(finalState.samples.find((sample: any) => sample.id === first.id)).toMatchObject({
+    startMs: 0, endMs: 3000, version: first.version + 1, state: "proposed",
+  });
+  for (const sample of baseline.samples.filter((entry: any) => entry.id !== first.id)) {
+    expect(finalState.samples.find((entry: any) => entry.id === sample.id)).toEqual(sample);
+  }
+});
+
+test("review autosave: approval respects a pending save and uses the latest saved version", async ({ page }) => {
+  const id = await reproduction48128Fixture(server, box.dir);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const house = samples.find((sample: any) => sample.labelOrdinal === 2 && sample.repetitionIndex === 1);
+  const housePath = `/samples/${house.id}`;
+  const beforeDetail = await server.api(housePath);
+  const baseline = await snapshotReviewState(id);
+  const baselineHouseVersions = (await server.api(`${housePath}/versions`)).versions.length;
+  const patches: Array<Record<string, any>> = [];
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  await list(page).nth(2).click();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await waitForActiveSampleReady(page, [10311, 13165]);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const approve = button(page, "Approve & Next");
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  let held = false;
+  await page.route(`**/api/v1${housePath}`, async (route) => {
+    if (route.request().method() === "PATCH") {
+      patches.push(route.request().postDataJSON());
+      if (!held) {
+        held = true;
+        markStarted();
+        await gate;
+      }
+    }
+    await route.continue();
+  });
+  await start.fill("10371");
+  await start.evaluate((element: HTMLInputElement) => element.blur());
+  await started;
+  const clickedWhilePending = await approve.isEnabled();
+  if (clickedWhilePending) {
+    await approve.evaluate((element: HTMLButtonElement) => element.click());
+  }
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(patches.length, "approval must not issue a second write while autosave is pending").toBe(1);
+  expect(await server.api(housePath), "approval must not race the unsaved bounds").toMatchObject({
+    version: 2, startMs: 8815, endMs: 13165, state: "proposed",
+  });
+  const saveResponse = page.waitForResponse((response) =>
+    response.request().method() === "PATCH" && new URL(response.url()).pathname === `/api/v1${housePath}`);
+  release();
+  expect((await saveResponse).ok()).toBe(true);
+  if (clickedWhilePending) {
+    // The queued approval completes against the autosave version after it settles.
+    await expect.poll(async () => (await server.api(housePath)).state).toBe("reviewed");
+  } else {
+    await expect.poll(async () => {
+      const detail = await server.api(housePath);
+      return { version: detail.version, state: detail.state };
+    }).toEqual({ version: 3, state: "proposed" });
+    await waitForSaveSettled(page);
+    await expect(approve).toBeEnabled();
+    await approve.click();
+    await expect.poll(async () => (await server.api(housePath)).state).toBe("reviewed");
+  }
+  const reviewed = await server.api(housePath);
+  expect(reviewed).toMatchObject({
+    startMs: 10371, endMs: 13165, version: 4, state: "reviewed",
+  });
+  expect(reviewed.processingState).toBe(beforeDetail.processingState);
+  expect(patches.length, "one autosave revision plus one approval revision").toBe(2);
+  expect(patches[0]).toEqual({ expectedVersion: 2, startMs: 10371, endMs: 13165 });
+  expect(patches[1].expectedVersion).toBe(3);
+  expect(patches[1].state).toBe("reviewed");
+  if (patches[1].startMs !== undefined) expect(patches[1]).toMatchObject({ startMs: 10371, endMs: 13165 });
+  expect(writes).toEqual([`PATCH /api/v1${housePath}`, `PATCH /api/v1${housePath}`]);
+  const finalState = await snapshotReviewState(id);
+  expect(finalState.jobIds, "approval does not start rendering").toEqual(baseline.jobIds);
+  expect((await server.api(`${housePath}/versions`)).versions.length).toBe(baselineHouseVersions + 2);
+});
+
 test("review invalid draft resolution uses last valid bounds while preserving typed values", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   const { samples } = await server.api(`/samples?sessionId=${id}`);
@@ -2238,8 +4752,11 @@ test("review invalid draft resolution uses last valid bounds while preserving ty
     const loop = button(page, "Loop selection");
     await loop.click();
     await expect(loop).toHaveAttribute("aria-pressed", "true");
-    await start.fill("1400");
+    // Reach the invalid reversed draft through invalid intermediates so moving
+    // between fields never blurs a transient valid changed interval into a save.
+    await start.fill("1900");
     await end.fill("1000");
+    await start.fill("1400");
     await expect(start).toHaveValue("1400");
     await expect(end).toHaveValue("1000");
     const loopIndex = (await frameSnapshot(probe)).length;
@@ -2276,6 +4793,8 @@ test("review invalid draft keeps the latest unsaved Start and range bounds effec
   const active = page.locator(".review-overview-segment[data-active='true']");
   const video = page.locator("video");
   await expect(video).toHaveCount(1);
+  const baselineSample = baseline.samples.find((sample: any) => sample.id === first.id);
+  let rangeStart = Number.NaN;
   const probe = await presentedFrameProbe(page);
   try {
     // A valid unsaved Start edit becomes the fallback for an invalid Start.
@@ -2307,17 +4826,42 @@ test("review invalid draft keeps the latest unsaved Start and range bounds effec
     expect(frames.length).toBeGreaterThan(0);
     expect(frames.every((frame) => frame.mediaMs >= 650 && frame.mediaMs <= 2050)).toBe(true);
 
-    // A real range-slider edit is independently remembered before invalid input.
+    // A real pointer drag of the start thumb changes the effective interval
+    // locally; the mandatory user-initiated slider release persists exactly one
+    // versioned bounds revision without approval.
     await start.fill("600");
     await end.fill("1800");
+    await expect(start).toHaveValue("600");
+    await expect(end).toHaveValue("1800");
     const slider = page.getByRole("slider", { name: "Selection start", exact: true });
-    await slider.focus();
-    await slider.press("ArrowRight");
-    const rangeStart = Number(await start.inputValue());
+    const sliderBox = await slider.boundingBox();
+    expect(sliderBox).not.toBeNull();
+    await page.mouse.move(sliderBox!.x + sliderBox!.width / 2, sliderBox!.y + sliderBox!.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(
+      sliderBox!.x + sliderBox!.width / 2 + 24,
+      sliderBox!.y + sliderBox!.height / 2,
+      { steps: 4 },
+    );
+    rangeStart = Number(await start.inputValue());
     expect(rangeStart).toBeGreaterThan(600);
     expect(rangeStart).toBeLessThan(1800);
     const rangeDuration = 1800 - rangeStart;
     await expect(duration).toContainText(`Selection 0:${String(Math.floor(rangeDuration / 1000)).padStart(2, "0")}.${String(rangeDuration % 1000).padStart(3, "0")}`);
+    expect(writes, "slider drag stays a transient local draft until release").toEqual([]);
+    expect(await server.api(`/samples/${first.id}`), "no bounds write before slider release").toMatchObject({
+      startMs: 600, endMs: 1800, version: baselineSample.version, state: "proposed",
+    });
+    await page.mouse.up();
+    await expect.poll(async () => {
+      const detail = await server.api(`/samples/${first.id}`);
+      return {
+        startMs: detail.startMs, endMs: detail.endMs, version: detail.version, state: detail.state,
+      };
+    }).toEqual({
+      startMs: rangeStart, endMs: 1800, version: baselineSample.version + 1, state: "proposed",
+    });
+    await waitForSaveSettled(page);
     await start.fill("1900");
     await expect(start).toHaveValue("1900");
     await expect(duration).toContainText(`Selection 0:${String(Math.floor(rangeDuration / 1000)).padStart(2, "0")}.${String(rangeDuration % 1000).padStart(3, "0")}`);
@@ -2338,8 +4882,16 @@ test("review invalid draft keeps the latest unsaved Start and range bounds effec
     await probe.evaluate((handle) => handle.stop());
     await probe.dispose();
   }
-  expect(writes, "unsaved valid/invalid interval input and playback issue no API writes").toEqual([]);
-  expect(await snapshotReviewState(id), "unsaved interval edits create no revisions or jobs").toEqual(baseline);
+  expect(writes, "only the explicit slider commit writes; invalid drafts and playback do not")
+    .toEqual([`PATCH /api/v1/samples/${first.id}`]);
+  const finalState = await snapshotReviewState(id);
+  expect(finalState.jobIds, "slider commit and invalid drafts create no jobs").toEqual(baseline.jobIds);
+  expect(finalState.samples.find((sample: any) => sample.id === first.id)).toMatchObject({
+    version: baselineSample.version + 1, startMs: rangeStart, endMs: 1800, state: "proposed",
+  });
+  for (const sample of baseline.samples.filter((entry: any) => entry.id !== first.id)) {
+    expect(finalState.samples.find((entry: any) => entry.id === sample.id)).toEqual(sample);
+  }
 });
 
 test("review disabling Loop cancels a pending normal-play restart and next Play is unrestricted", async ({ page }) => {
@@ -2401,6 +4953,34 @@ test("review real interval edit pauses ordinary playback until explicit Play", a
   await expect(loop).toHaveAttribute("aria-pressed", "false");
   const baseline = await snapshotReviewState(id);
   const writes = trackApiWrites(page);
+  const firstSample = (await server.api(`/samples?sessionId=${id}`)).samples
+    .find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const baselineSample = baseline.samples.find((sample: any) => sample.id === firstSample.id);
+  const baselineVersions = (await server.api(`/samples/${firstSample.id}/versions`)).versions.length;
+  const baselineRows = (await server.api(`/samples?sessionId=${id}`)).samples as Array<Record<string, any>>;
+  const baselineIds = new Set(baselineRows.map((row) => row.id));
+  const leadingCoverage = baselineRows.find((row) =>
+    row.labelOrdinal === 0 && row.state === "proposed" && row.startMs === 0 && row.endMs === 1000);
+  const rightCoverage = baselineRows.find((row) =>
+    row.labelOrdinal === 0 && row.state === "proposed" && row.startMs === 4000 && row.endMs === 4500);
+  expect(leadingCoverage, "baseline automatic UNKNOWN coverage before the trimmed Start").toMatchObject({
+    labelOrdinal: 0, state: "proposed", startMs: 0, endMs: 1000, version: 1,
+    negativeClass: "unknown", editSource: "automatic", algorithmVersion: "negative-coverage-v1",
+    note: "automatic unrecognized coverage; review required",
+  });
+  expect(rightCoverage, "baseline automatic UNKNOWN coverage released by the trimmed End").toMatchObject({
+    labelOrdinal: 0, state: "proposed", startMs: 4000, endMs: 4500, version: 1,
+    negativeClass: "unknown", editSource: "automatic", algorithmVersion: "negative-coverage-v1",
+    note: "automatic unrecognized coverage; review required",
+  });
+  if (!leadingCoverage || !rightCoverage) throw new Error("Baseline automatic UNKNOWN coverage rows are missing");
+  let introducedCoverage: Record<string, any> | undefined;
+  const coverageHistory = async (sampleId: string) =>
+    (await server.api(`/samples/${sampleId}/versions`)).versions.map((version: any) => ({
+      version: version.version, startMs: version.startMs ?? null, endMs: version.endMs ?? null,
+      state: version.state, negativeClass: version.negativeClass ?? null,
+      source: version.source, note: version.note ?? null,
+    }));
   const probe = await presentedFrameProbe(page);
   try {
     await seekSource(page, 1500);
@@ -2417,6 +4997,18 @@ test("review real interval edit pauses ordinary playback until explicit Play", a
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
     await start.fill("1200");
     await end.fill("4500");
+    // Moving focus from Start to End is a real blur of the valid Start edit:
+    // one autosave revision commits 1200–4000, while End=4500 stays a local draft.
+    await expect.poll(async () => {
+      const detail = await server.api(`/samples/${firstSample.id}`);
+      return {
+        startMs: detail.startMs, endMs: detail.endMs, version: detail.version, state: detail.state,
+      };
+    }).toEqual({
+      startMs: 1200, endMs: 4000, version: baselineSample.version + 1, state: "proposed",
+    });
+    await waitForSaveSettled(page);
+    expect(writes).toEqual([`PATCH /api/v1/samples/${firstSample.id}`]);
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
       !element.seeking && Math.abs(element.currentTime * 1000 - 1200) < 120)).toBe(true);
@@ -2427,8 +5019,49 @@ test("review real interval edit pauses ordinary playback until explicit Play", a
     expect(Math.abs(await video.evaluate((element: HTMLVideoElement) => element.currentTime) - pausedAt)).toBeLessThan(0.04);
     expect(await owner?.evaluate((element) => document.querySelector("video") === element)).toBe(true);
     await expect(page.locator("video")).toHaveCount(1);
-    expect(writes).toEqual([]);
-    expect(await snapshotReviewState(id)).toEqual(baseline);
+    const afterFirstBlur = await snapshotReviewState(id);
+    expect(afterFirstBlur.jobIds).toEqual(baseline.jobIds);
+    expect(afterFirstBlur.samples.find((sample: any) => sample.id === firstSample.id)).toMatchObject({
+      startMs: 1200, endMs: 4000, version: baselineSample.version + 1, state: "proposed",
+    });
+    for (const sample of baseline.samples.filter((entry: any) => entry.id !== firstSample.id)) {
+      expect(afterFirstBlur.samples.find((entry: any) => entry.id === sample.id)).toEqual(sample);
+    }
+    const firstVersions = afterFirstBlur.versions.find((entry: any) => entry.id === firstSample.id).versions;
+    expect(firstVersions.length).toBe(baselineVersions + 1);
+    expect(firstVersions).toContain(baselineSample.version + 1);
+    // Shrinking Start from 1000 to 1200 legitimately creates one automatic
+    // UNKNOWN proposal covering the released [1000,1200) interval.
+    const afterFirstBlurRows = (await server.api(`/samples?sessionId=${id}`)).samples as Array<Record<string, any>>;
+    const introducedCoverageRows = afterFirstBlurRows.filter((row) => !baselineIds.has(row.id));
+    expect(introducedCoverageRows, "first blur introduces only the automatic UNKNOWN coverage row").toHaveLength(1);
+    const createdCoverage = introducedCoverageRows[0]!;
+    introducedCoverage = createdCoverage;
+    expect(createdCoverage).toMatchObject({
+      labelOrdinal: 0, state: "proposed", startMs: 1000, endMs: 1200, version: 1,
+      negativeClass: "unknown", editSource: "automatic", algorithmVersion: "negative-coverage-v1",
+      note: "automatic unrecognized coverage; review required",
+    });
+    expect(await coverageHistory(createdCoverage.id)).toEqual([
+      { version: 1, startMs: 1000, endMs: 1200, state: "proposed", negativeClass: "unknown",
+        source: "automatic", note: "automatic unrecognized coverage; review required" },
+    ]);
+    for (const row of baselineRows.filter((entry) => entry.id !== firstSample.id)) {
+      expect(afterFirstBlurRows.find((entry) => entry.id === row.id)).toEqual(row);
+    }
+    // Blurring the End draft commits the second user-initiated valid change and
+    // must leave playback paused until the explicit Play click below.
+    await end.evaluate((element: HTMLInputElement) => element.blur());
+    await expect.poll(async () => {
+      const detail = await server.api(`/samples/${firstSample.id}`);
+      return {
+        startMs: detail.startMs, endMs: detail.endMs, version: detail.version, state: detail.state,
+      };
+    }).toEqual({
+      startMs: 1200, endMs: 4500, version: baselineSample.version + 2, state: "proposed",
+    });
+    await waitForSaveSettled(page);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
     await button(page, "Play").click();
     await expect.poll(() => video.evaluate((element: HTMLVideoElement) => !element.paused)).toBe(true);
     await expect.poll(async () => {
@@ -2440,8 +5073,76 @@ test("review real interval edit pauses ordinary playback until explicit Play", a
     await probe.dispose();
     await owner?.dispose();
   }
-  expect(writes, "typing interval fields must not issue API writes").toEqual([]);
-  expect(await snapshotReviewState(id), "typing interval fields must create no revisions or jobs").toEqual(baseline);
+  expect(writes, "each real valid blur writes one revision; no approval or job is created")
+    .toEqual([`PATCH /api/v1/samples/${firstSample.id}`, `PATCH /api/v1/samples/${firstSample.id}`]);
+  const finalState = await snapshotReviewState(id);
+  expect(finalState.jobIds).toEqual(baseline.jobIds);
+  expect(finalState.samples.find((sample: any) => sample.id === firstSample.id)).toMatchObject({
+    version: baselineSample.version + 2, startMs: 1200, endMs: 4500, state: "proposed",
+  });
+  expect(introducedCoverage, "released Start coverage row was created before final reconciliation").toBeDefined();
+  const createdCoverage = introducedCoverage!;
+  const finalRows = (await server.api(`/samples?sessionId=${id}`)).samples as Array<Record<string, any>>;
+  expect(finalRows.find((row) => row.id === firstSample.id)).toMatchObject({
+    labelOrdinal: 1, repetitionIndex: 1, state: "proposed", startMs: 1200, endMs: 4500,
+    version: baselineSample.version + 2, editSource: "manual", algorithmVersion: "boundary-v1",
+  });
+  // The second blur expands End into [4000,4500): the leading automatic
+  // UNKNOWN row is reconciled to [0,1200) with its history retained, while the
+  // two now-overlapped automatic rows are invalidated (history kept). Other
+  // positives and protected/inactive coverage rows remain byte-for-byte
+  // equivalent to baseline.
+  const reconciledCoverageIds = new Set([leadingCoverage.id, rightCoverage.id]);
+  for (const row of baselineRows.filter((entry) =>
+    entry.id !== firstSample.id && !reconciledCoverageIds.has(entry.id))) {
+    expect(finalRows.find((entry) => entry.id === row.id),
+      `unchanged sample ${row.labelOrdinal}:${row.repetitionIndex} ${row.id}`).toEqual(row);
+  }
+  for (const sample of baseline.samples.filter((entry: any) =>
+    entry.id !== firstSample.id && !reconciledCoverageIds.has(entry.id))) {
+    expect(finalState.samples.find((entry: any) => entry.id === sample.id)).toEqual(sample);
+  }
+  expect(finalRows.find((row) => row.id === leadingCoverage.id)).toMatchObject({
+    labelOrdinal: 0, repetitionIndex: leadingCoverage.repetitionIndex,
+    state: "proposed", startMs: 0, endMs: 1200, version: leadingCoverage.version + 1,
+    negativeClass: "unknown", editSource: "automatic", algorithmVersion: "negative-coverage-v1",
+    note: "automatic unrecognized coverage; review required",
+  });
+  expect(await coverageHistory(leadingCoverage.id)).toEqual([
+    { version: 2, startMs: 0, endMs: 1200, state: "proposed", negativeClass: "unknown",
+      source: "automatic", note: "automatic unrecognized coverage; review required" },
+    { version: 1, startMs: 0, endMs: 1000, state: "proposed", negativeClass: "unknown",
+      source: "automatic", note: "automatic unrecognized coverage; review required" },
+  ]);
+  expect(finalRows.find((row) => row.id === rightCoverage.id)).toMatchObject({
+    labelOrdinal: 0, repetitionIndex: rightCoverage.repetitionIndex,
+    state: "invalid", startMs: 4000, endMs: 4500, version: rightCoverage.version + 1,
+    negativeClass: "unknown", editSource: "automatic", algorithmVersion: "negative-coverage-v1",
+    note: "automatic unrecognized coverage; review required",
+  });
+  expect(await coverageHistory(rightCoverage.id)).toEqual([
+    { version: 2, startMs: 4000, endMs: 4500, state: "invalid", negativeClass: "unknown",
+      source: "automatic", note: "automatic unrecognized coverage; review required" },
+    { version: 1, startMs: 4000, endMs: 4500, state: "proposed", negativeClass: "unknown",
+      source: "automatic", note: "automatic unrecognized coverage; review required" },
+  ]);
+  expect(finalRows.find((row) => row.id === createdCoverage.id)).toMatchObject({
+    labelOrdinal: 0, repetitionIndex: createdCoverage.repetitionIndex,
+    state: "invalid", startMs: 1000, endMs: 1200, version: 2,
+    negativeClass: "unknown", editSource: "automatic", algorithmVersion: "negative-coverage-v1",
+    note: "automatic unrecognized coverage; review required",
+  });
+  expect(await coverageHistory(createdCoverage.id)).toEqual([
+    { version: 2, startMs: 1000, endMs: 1200, state: "invalid", negativeClass: "unknown",
+      source: "automatic", note: "automatic unrecognized coverage; review required" },
+    { version: 1, startMs: 1000, endMs: 1200, state: "proposed", negativeClass: "unknown",
+      source: "automatic", note: "automatic unrecognized coverage; review required" },
+  ]);
+  expect(finalRows.map((row) => row.id).sort(),
+    "second blur creates no extra rows beyond the one automatic UNKNOWN row").toEqual(
+    [...baselineRows.map((row) => row.id), createdCoverage.id].sort(),
+  );
+  expect((await server.api(`/samples/${firstSample.id}/versions`)).versions.length).toBe(baselineVersions + 2);
 });
 
 test("review same-sample detail refresh preserves ordinary playback", async ({ page }) => {

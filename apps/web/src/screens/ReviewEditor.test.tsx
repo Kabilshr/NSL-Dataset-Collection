@@ -2,9 +2,12 @@ import { describe, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppProvider } from "../state/AppProvider";
 import {
+  applySliderRange,
   effectiveDraftInterval,
   endFieldEdit,
+  initialDraftForSample,
   sliderRangeEdit,
+  sliderRangeValues,
   startFieldEdit,
   type DraftEditContext,
   type DraftEditState,
@@ -20,7 +23,7 @@ function render(): string {
 }
 
 const draftContext: DraftEditContext = {
-  active: { id: "sample-a", startMs: 600, endMs: 1800 },
+  active: { id: "sample-a", labelOrdinal: 1, startMs: 600, endMs: 1800 },
   durationMs: 10_000,
   editWindow: { kind: "window", start: 0, end: 10_000, provenance: "derived", source: "capture" },
 };
@@ -47,6 +50,7 @@ describe("ReviewEditor draft interval resolution", () => {
       startMs: 700,
       endMs: 1800,
       source: "last-valid-draft",
+      editable: true,
     });
   });
 
@@ -61,6 +65,27 @@ describe("ReviewEditor draft interval resolution", () => {
       startMs: 800,
       endMs: 1700,
       source: "last-valid-draft",
+      editable: true,
+    });
+  });
+
+  it("applies keyboard slider commits that fire onValueCommit before onValueChange", () => {
+    // Radix calls onValueCommit first for Arrow/Home/End keys. The commit
+    // handler must apply [610, 1800] itself; the following onValueChange with
+    // the same values is then a no-op rather than a second edit/revision.
+    const values = sliderRangeValues([610, 1800], 600, 1800);
+    expect(values).toEqual([610, 1800]);
+    const committed = applySliderRange(initialDraft(), values, draftContext);
+    expect(committed.changed).toBe(true);
+    expect(committed.state.draft).toEqual({ start: "610", end: "1800" });
+    expect(committed.state.lastValidDraft).toEqual({
+      sampleId: "sample-a", startMs: 610, endMs: 1800,
+    });
+    const duplicateChange = applySliderRange(committed.state, values, draftContext);
+    expect(duplicateChange.changed).toBe(false);
+    expect(duplicateChange.state).toBe(committed.state);
+    expect(effectiveDraftInterval(committed.state, draftContext)).toMatchObject({
+      startMs: 610, endMs: 1800, source: "draft", editable: true,
     });
   });
 
@@ -76,7 +101,66 @@ describe("ReviewEditor draft interval resolution", () => {
       startMs: 850,
       endMs: 1750,
       source: "draft",
+      editable: true,
     });
+  });
+
+  it("initializes the exact reproduction intersections locally without changing saved bounds", () => {
+    const cases = [
+      { saved: [193, 4693], window: [1916, 4693], normalized: [1916, 4693] },
+      { saved: [4693, 8815], window: [4694, 8815], normalized: [4694, 8815] },
+      { saved: [8815, 13165], window: [10311, 13165], normalized: [10311, 13165] },
+      { saved: [17193, 21019], window: [18779, 21019], normalized: [18779, 21019] },
+    ] as const;
+    for (const entry of cases) {
+      const sample = {
+        labelOrdinal: 1,
+        startMs: entry.saved[0],
+        endMs: entry.saved[1],
+        editWindowStartMs: entry.window[0],
+        editWindowEndMs: entry.window[1],
+        editWindowSource: "attempt" as const,
+      };
+      expect(initialDraftForSample(sample, 48_128)).toEqual({
+        start: String(entry.normalized[0]),
+        end: String(entry.normalized[1]),
+      });
+      // Initialization is local only and leaves saved bounds untouched.
+      expect([sample.startMs, sample.endMs]).toEqual([entry.saved[0], entry.saved[1]]);
+    }
+  });
+
+  it("allows a trusted pending row with absent bounds to enter a first manual interval, unlike a disjoint saved interval", () => {
+    const window = { kind: "window" as const, start: 1000, end: 5000, provenance: "derived" as const, source: "attempt" };
+    const absent = initialDraftForSample({ labelOrdinal: 1 }, 10_000);
+    expect(absent).toBeNull();
+    const absentContext: DraftEditContext = {
+      active: { id: "pending", labelOrdinal: 1, startMs: undefined, endMs: undefined },
+      durationMs: 10_000,
+      editWindow: window,
+    };
+    expect(effectiveDraftInterval({ draft: { start: "", end: "" }, lastValidDraft: null }, absentContext))
+      .toBeNull();
+    const edited = startFieldEdit({ draft: { start: "", end: "" }, lastValidDraft: null }, "1200", absentContext);
+    const completed = endFieldEdit(edited, "3000", absentContext);
+    expect(effectiveDraftInterval(completed, absentContext)).toEqual({
+      startMs: 1200, endMs: 3000, source: "draft", editable: true,
+    });
+
+    const disjoint = initialDraftForSample({
+      labelOrdinal: 1, startMs: 100, endMs: 900, editWindowStartMs: 1000, editWindowEndMs: 5000,
+    }, 10_000);
+    expect(disjoint).toBeNull();
+    const disjointContext: DraftEditContext = {
+      active: { id: "disjoint", labelOrdinal: 1, startMs: 100, endMs: 900 },
+      durationMs: 10_000,
+      editWindow: window,
+    };
+    expect(effectiveDraftInterval({ draft: { start: "100", end: "900" }, lastValidDraft: null }, disjointContext))
+      .toEqual({ startMs: 100, endMs: 900, source: "persisted", editable: false });
+    expect(startFieldEdit(
+      { draft: { start: "100", end: "900" }, lastValidDraft: null }, "1200", disjointContext,
+    ).lastValidDraft).toBeNull();
   });
 });
 
@@ -118,6 +202,8 @@ describe("Essential ReviewEditor", () => {
     // Invalid and untrusted states remain visible and announced.
     expect(boundsFeedback(true, false, true)).toMatchObject({ srOnly: false });
     expect(boundsFeedback(true, false, false).text).toContain("No verified editable window");
+    expect(boundsFeedback(true, false, false, { durationTrusted: false }).text).toContain("No verified source duration");
+    expect(boundsFeedback(true, false, true, { editable: false }).text).toContain("do not intersect");
     // The playback toolbar still owns the visible duration (component test).
   });
 

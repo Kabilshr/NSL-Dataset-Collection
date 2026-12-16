@@ -1,4 +1,5 @@
 import type { Sample } from "@nsl/contracts";
+import { trustedSourceDurationMs, validSelection } from "./review-bounds";
 
 export type ManualStatus = "reviewed" | "proposed" | "skipped";
 
@@ -24,12 +25,11 @@ export function hasValidSavedBounds(
   durationMs: number,
   window?: { start: number; end: number } | null,
 ): boolean {
-  const start = sample.startMs;
-  const end = sample.endMs;
-  if (start == null || end == null || !Number.isFinite(start) || !Number.isFinite(end)) return false;
-  if (end <= start || start < 0) return false;
-  if (durationMs > 0 && end > durationMs) return false;
-  if (window && (start < window.start || end > window.end)) return false;
+  const start = sample.startMs ?? null;
+  const end = sample.endMs ?? null;
+  if (!validSelection(start, end, durationMs)) return false;
+  if (trustedSourceDurationMs(durationMs) === null) return false;
+  if (window && ((start as number) < window.start || (end as number) > window.end)) return false;
   return true;
 }
 

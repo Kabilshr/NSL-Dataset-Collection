@@ -1,4 +1,5 @@
 import type { Sample, SampleDetail } from "@nsl/contracts";
+import { trustedSourceDurationMs } from "./review-bounds";
 import { isTerminalState } from "./sample-status";
 
 /** Replace one sidebar/overview row with a freshly loaded authoritative detail. */
@@ -31,9 +32,21 @@ export function shouldApplyLoadedDraft(
   return editMarkAtRequest === currentEditMark;
 }
 
+export interface EditorCommitCapture {
+  dirty: boolean;
+  pending: boolean;
+  failed: boolean;
+}
+
+/** Bulk trim mutates server versions, so launch/refresh must wait for a clean editor. */
+export function bulkTrimAllowed(capture: EditorCommitCapture): boolean {
+  return !capture.dirty && !capture.pending && !capture.failed;
+}
+
 /**
  * After a bulk-trim list refresh, reselect the detail only when the same
- * selection, request generation and draft still own the editor.
+ * selection, request generation and draft still own the editor and no local
+ * draft, pending write or failed marker would be discarded.
  */
 export function bulkRefreshSelectionId(
   selectedId: string | null,
@@ -42,11 +55,13 @@ export function bulkRefreshSelectionId(
   currentSelectionToken: number,
   editMarkAtStart: number,
   currentEditMark: number,
+  commit?: EditorCommitCapture,
 ): string | null {
   if (!selectedId) return null;
   if (currentActiveId !== selectedId) return null;
   if (currentSelectionToken !== selectionTokenAtStart) return null;
   if (currentEditMark !== editMarkAtStart) return null;
+  if (commit && !bulkTrimAllowed(commit)) return null;
   return selectedId;
 }
 
@@ -54,6 +69,7 @@ export interface ReviewEditControls {
   editDisabled: boolean;
   sliderDisabled: boolean;
   approveDisabled: boolean;
+  hasTrustedDuration: boolean;
 }
 
 export function reviewEditControls(
@@ -64,15 +80,20 @@ export function reviewEditControls(
     hasLimits: boolean;
     selectionValid: boolean;
     durationMs: number;
+    /** Resolved editable interval; empty intersections and legacy rows are false. */
+    editable?: boolean;
   },
 ): ReviewEditControls {
   const terminal = active !== null && isTerminalState(active.state);
-  const editDisabled = !active || options.saving || terminal ||
-    !options.trustedWindow || !options.hasLimits;
+  const hasTrustedDuration = trustedSourceDurationMs(options.durationMs) !== null;
+  const editable = hasTrustedDuration && options.trustedWindow && options.hasLimits &&
+    options.editable !== false;
+  const editDisabled = !active || options.saving || terminal || !editable;
   return {
     editDisabled,
-    sliderDisabled: editDisabled || options.durationMs <= 0,
+    sliderDisabled: editDisabled,
     approveDisabled: !active || active.labelOrdinal <= 0 || options.saving || terminal ||
-      !options.selectionValid,
+      !editable || !options.selectionValid,
+    hasTrustedDuration,
   };
 }

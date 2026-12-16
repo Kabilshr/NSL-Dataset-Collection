@@ -160,6 +160,30 @@ export function generateVideo(path: string, seconds: number, moving = true, visu
   if (run.exitCode !== 0) throw new Error(`FFmpeg fixture failed: ${run.stderr}`);
 }
 
+/**
+ * Exact-duration synthetic source for timestamp-sensitive reproductions.
+ * 125 fps gives an 8 ms frame grid that ends on exact millisecond durations
+ * such as 48,128 ms; the marker blocks keep source identity decodable.
+ */
+export function generateExactVideo(path: string, durationMs: number, visualMarker = true) {
+  if (!Number.isInteger(durationMs) || durationMs < 1000 || durationMs > 3_600_000 || durationMs % 8 !== 0) {
+    throw new Error("Expected an integer millisecond duration on the 8 ms 125 fps grid");
+  }
+  const ffmpeg = findBin("ffmpeg");
+  if (!ffmpeg) throw new Error("FFmpeg is required");
+  const marker = "drawbox=x=0:y=0:w=100:h=100:color=red:t=fill:enable='lt(mod(t,3),1)',"
+    + "drawbox=x=0:y=0:w=100:h=100:color=lime:t=fill:enable='between(mod(t,3),1,2)',"
+    + "drawbox=x=0:y=0:w=100:h=100:color=blue:t=fill:enable='gte(mod(t,3),2)'";
+  const run = Bun.spawnSync([
+    ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error", "-n", "-f", "lavfi", "-i",
+    "testsrc2=size=160x120:rate=125",
+    ...(visualMarker ? ["-vf", marker] : []),
+    "-t", (durationMs / 1000).toFixed(3), "-threads", "1", "-c:v", "libvpx", "-deadline", "realtime",
+    "-g", "24", "-b:v", "100k", "-an", path,
+  ], { env: toolEnv(), timeout: 180_000 });
+  if (run.exitCode !== 0) throw new Error(`FFmpeg exact fixture failed: ${run.stderr}`);
+}
+
 export function chunk(server: Server, { id, token }: { id: string; token: string }, seq: number, body: Uint8Array<ArrayBuffer>, hash?: string, mediaMs = 0) {
   const sha = hash ?? new Bun.CryptoHasher("sha256").update(body).digest("hex");
   return server.request(`/sessions/${id}/chunks?seq=${seq}&sha256=${sha}&mediaMs=${mediaMs}&wallMs=1`, {
@@ -346,4 +370,174 @@ export async function initialRenderFixture(server: Server, dir: string) {
   }, "four initial-render proposals");
   await server.post(`/sessions/${session.id}/repair-boundaries`);
   return session.id;
+}
+
+/**
+ * Synthetic reproduction of the 48,128 ms Review Editor recording:
+ * persisted boundary-v1 proposals are [193,4693), [4693,8815),
+ * [8815,13165), [17193,21019), while event-derived trusted windows start at
+ * 1916, 4694, 10311 and 18779 ms (raw attempt starts 0, 4693, 8815, 17193).
+ * The editor's local initial draft must resolve each nonempty intersection
+ * without changing these saved bounds.
+ */
+export async function reproduction48128Fixture(server: Server, dir: string) {
+  const content = `sign_id,label_ne,label_en,repetitions\nHELLO,नमस्ते,Hello,2\nHOUSE,घर,House,1\nWATER,पानी,Water,1\n`;
+  const form = new FormData();
+  form.append("file", new Blob([content]), "synthetic-reproduction-48128.csv");
+  const imported = await server.api("/vocabulary/imports", { method: "POST", body: form });
+  await server.api("/collection/config", json("PUT", { importId: imported.id }));
+  const session = await startRecording(server, imported.id);
+  const settings = await server.api("/settings");
+  await server.api("/settings", json("PUT", { ...settings, autoProvisional: false }));
+  const path = join(dir, "reproduction-48128.webm");
+  generateExactVideo(path, 48_128, true);
+  const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+  const response = await chunk(server, session, 1, bytes, undefined, 48_128);
+  if (!response.ok) throw new Error(`48128 fixture ingest: ${response.status} ${await response.text()}`);
+  await response.body?.cancel();
+  const events = [
+    { seq: 1, clientEventId: "repro-48128-dismiss-hello", type: "label_dismissed", labelOrdinal: 1, mediaMs: 1916 },
+    { seq: 2, clientEventId: "repro-48128-hello-1", type: "next", labelOrdinal: 1, repetitionIndex: 1, mediaMs: 4693 },
+    { seq: 3, clientEventId: "repro-48128-rep-done-hello-1", type: "repetition_done", labelOrdinal: 1, repetitionIndex: 1, mediaMs: 4694 },
+    { seq: 4, clientEventId: "repro-48128-hello-2", type: "next", labelOrdinal: 1, repetitionIndex: 2, mediaMs: 8815 },
+    { seq: 5, clientEventId: "repro-48128-dismiss-house", type: "label_dismissed", labelOrdinal: 2, mediaMs: 10311 },
+    { seq: 6, clientEventId: "repro-48128-house-1", type: "next", labelOrdinal: 2, repetitionIndex: 1, mediaMs: 13165 },
+    { seq: 7, clientEventId: "repro-48128-rejected-house", type: "error", labelOrdinal: 2, mediaMs: 17193 },
+    { seq: 8, clientEventId: "repro-48128-dismiss-water", type: "label_dismissed", labelOrdinal: 3, mediaMs: 18779 },
+    { seq: 9, clientEventId: "repro-48128-water-1", type: "next", labelOrdinal: 3, repetitionIndex: 1, mediaMs: 21019 },
+  ];
+  for (const event of events) {
+    await server.post(`/sessions/${session.id}/events`, {
+      seq: event.seq, clientEventId: event.clientEventId, type: event.type,
+      labelOrdinal: event.labelOrdinal,
+      ...(event.repetitionIndex ? { repetitionIndex: event.repetitionIndex } : {}),
+      mediaMs: event.mediaMs, wallMs: 1,
+    }, { "X-NSL-Ingest": session.token });
+  }
+  await server.post(`/sessions/${session.id}/finish`);
+  await until(async () => {
+    const detail = await server.api(`/sessions/${session.id}`);
+    return detail.state === "completed" && detail.durationMs === 48_128 ? detail : undefined;
+  }, "exact 48128 ms completed session");
+  const { samples } = await server.api(`/samples?sessionId=${session.id}`);
+  const positives = samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex);
+  const seeded = [
+    { ordinal: 1, repetition: 1, start: 193, end: 4693, attemptStart: 0, attemptEnd: 4693 },
+    { ordinal: 1, repetition: 2, start: 4693, end: 8815, attemptStart: 4693, attemptEnd: 8815 },
+    { ordinal: 2, repetition: 1, start: 8815, end: 13165, attemptStart: 8815, attemptEnd: 13165 },
+    { ordinal: 3, repetition: 1, start: 17193, end: 21019, attemptStart: 17193, attemptEnd: 21019 },
+  ];
+  if (positives.length !== seeded.length) {
+    throw new Error(`48128 fixture expected ${seeded.length} positive samples, got ${positives.length}`);
+  }
+  const db = new Database(join(dir, process.env.QA_USE_START === "1" ? "nsl.db" : "synthetic.sqlite"), {
+    readwrite: true, create: false,
+  });
+  try {
+    db.exec("PRAGMA busy_timeout=3000");
+    const now = Date.now();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const target of seeded) {
+        const row = positives.find((sample: any) =>
+          sample.labelOrdinal === target.ordinal && sample.repetitionIndex === target.repetition);
+        if (!row) throw new Error(`48128 fixture missing sample ${target.ordinal}:${target.repetition}`);
+        db.run(
+          `UPDATE samples SET state='proposed', start_ms=?, end_ms=?, start_source='proposal', end_source='proposal',
+             auto_start_ms=?, auto_end_ms=?, attempt_start_ms=?, attempt_end_ms=?,
+             confidence=0.8, uncertainty_ms=200, negative_class='', edit_source='automatic',
+             algorithm_version='boundary-v1', version=2, updated_at_ms=? WHERE id=?`,
+          [target.start, target.end, target.start, target.end,
+            target.attemptStart, target.attemptEnd, now, row.id],
+        );
+        db.run("DELETE FROM sample_versions WHERE sample_id=? AND version>1", [row.id]);
+        db.run(
+          `INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, confidence, created_at_ms)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+          [`svs_${crypto.randomUUID()}`, row.id, 2, target.start, target.end, "proposed", "",
+            "automatic proposal; review required", "proposal", 0.8, now],
+        );
+      }
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
+  return session.id;
+}
+
+/**
+ * Synthetic 24 s marker source whose final accepted attempt ends exactly at the
+ * source duration, so the last sample can exercise source-end stopping/looping.
+ */
+export async function sourceEndFixture(server: Server, dir: string, importId: string) {
+  const session = await startRecording(server, importId);
+  const settings = await server.api("/settings");
+  await server.api("/settings", json("PUT", { ...settings, autoProvisional: false }));
+  const path = join(dir, "source-end-marker.webm");
+  generateExactVideo(path, 24_000, true);
+  const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+  const response = await chunk(server, session, 1, bytes, undefined, 24_000);
+  if (!response.ok) throw new Error(`Source-end fixture ingest: ${response.status} ${await response.text()}`);
+  await response.body?.cancel();
+  const events = [
+    { seq: 1, clientEventId: "src-end-dismiss-1", type: "label_dismissed", labelOrdinal: 1, mediaMs: 500 },
+    { seq: 2, clientEventId: "src-end-next-1", type: "next", labelOrdinal: 1, repetitionIndex: 1, mediaMs: 6000 },
+    { seq: 3, clientEventId: "src-end-dismiss-2", type: "label_dismissed", labelOrdinal: 1, mediaMs: 6100 },
+    { seq: 4, clientEventId: "src-end-next-2", type: "next", labelOrdinal: 1, repetitionIndex: 2, mediaMs: 12000 },
+    { seq: 5, clientEventId: "src-end-dismiss-3", type: "label_dismissed", labelOrdinal: 2, mediaMs: 12100 },
+    { seq: 6, clientEventId: "src-end-next-3", type: "next", labelOrdinal: 2, repetitionIndex: 1, mediaMs: 18000 },
+    { seq: 7, clientEventId: "src-end-dismiss-4", type: "label_dismissed", labelOrdinal: 2, mediaMs: 18100 },
+    { seq: 8, clientEventId: "src-end-next-4", type: "next", labelOrdinal: 2, repetitionIndex: 2, mediaMs: 24000 },
+  ];
+  for (const event of events) {
+    await server.post(`/sessions/${session.id}/events`, {
+      seq: event.seq, clientEventId: event.clientEventId, type: event.type,
+      labelOrdinal: event.labelOrdinal,
+      ...(event.repetitionIndex ? { repetitionIndex: event.repetitionIndex } : {}),
+      mediaMs: event.mediaMs, wallMs: 1,
+    }, { "X-NSL-Ingest": session.token });
+  }
+  await server.post(`/sessions/${session.id}/finish`);
+  await until(async () => {
+    const detail = await server.api(`/sessions/${session.id}`);
+    return detail.state === "completed" && detail.durationMs === 24_000 ? detail : undefined;
+  }, "exact 24000 ms completed session");
+  await server.post(`/sessions/${session.id}/repair-boundaries`);
+  await until(async () => {
+    const { samples } = await server.api(`/samples?sessionId=${session.id}`);
+    const positives = samples
+      .filter((sample: any) => sample.labelOrdinal > 0)
+      .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex);
+    const last = positives.at(-1);
+    return positives.length === 4 && positives.every((sample: any) => sample.state === "proposed") &&
+      last?.startMs === 18100 && last?.endMs === 24000 && last?.editWindowEndMs === 24000
+      ? positives : undefined;
+  }, "source-end proposals");
+  return session.id;
+}
+
+/** Test-only seed for a disjoint saved interval in the fixture's private DB. */
+export function seedSyntheticStoredBounds(
+  dir: string,
+  sampleId: string,
+  bounds: { startMs: number; endMs: number },
+) {
+  const db = new Database(join(dir, process.env.QA_USE_START === "1" ? "nsl.db" : "synthetic.sqlite"), {
+    readwrite: true, create: false,
+  });
+  try {
+    db.exec("PRAGMA busy_timeout=3000");
+    db.run(
+      `UPDATE samples SET start_ms=?, end_ms=?, auto_start_ms=?, auto_end_ms=?, updated_at_ms=? WHERE id=?`,
+      [bounds.startMs, bounds.endMs, bounds.startMs, bounds.endMs, Date.now(), sampleId],
+    );
+  } finally {
+    db.close();
+  }
 }

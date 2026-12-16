@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Sample, SampleDetail, SessionDetail, TimelineChunk } from "@nsl/contracts";
-import { errorMessage, isApiError } from "../api/client";
+import { errorMessage } from "../api/client";
 import { Banner } from "../components/Banner";
 import { BulkTrimPanel } from "../components/BulkTrimPanel";
 import { ExportApprovedClips } from "../components/ExportApprovedClips";
@@ -16,15 +16,26 @@ import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { Slider } from "../components/ui/slider";
 import { approveSample, ApproveSampleError, type PendingReview } from "../lib/approve-sample";
-import { parseMilliseconds, validSelection } from "../lib/review-bounds";
-import type { LastValidDraft } from "../lib/review-effective-bounds";
+import { parseMilliseconds, trustedSourceDurationMs } from "../lib/review-bounds";
 import {
-  effectiveDraftInterval,
+  resolveEffectiveInterval,
+  reviewIntervalAuthority,
+  type LastValidDraft,
+} from "../lib/review-effective-bounds";
+import {
+  applySliderRange,
   endFieldEdit,
-  sliderRangeEdit,
+  initialDraftForSample,
+  sliderRangeValues,
   startFieldEdit,
   type Draft,
 } from "../lib/review-editor-draft";
+import {
+  isVersionConflictError,
+  ReviewSaveCoordinator,
+  type BoundsCommitSnapshot,
+  type SaveOutcome,
+} from "../lib/review-save-coordinator";
 import { reviewProgress } from "../lib/review-progress";
 import type { OverviewDraftBounds } from "../lib/review-overview";
 import { initialReviewSampleId, nextReviewSampleId } from "../lib/review-selection";
@@ -42,19 +53,26 @@ import {
 } from "../lib/sample-status";
 import {
   bulkRefreshSelectionId,
+  bulkTrimAllowed,
   mergeSampleDetail,
   reviewEditControls,
   selectionStartPlan,
   shouldApplyLoadedDraft,
+  type EditorCommitCapture,
 } from "../lib/review-editor-sync";
 import { useApp } from "../state/AppProvider";
 
-type RetryAction = "load" | "select" | "approve" | null;
+type RetryAction = "load" | "select" | "approve" | "save" | null;
 
 interface MenuState {
   sampleId: string;
   x: number;
   y: number;
+}
+
+interface ConflictState {
+  sampleId: string;
+  intent: "bounds" | "approval";
 }
 
 /**
@@ -66,12 +84,25 @@ export function boundsFeedback(
   active: boolean,
   selectionValid: boolean,
   trustedWindow: boolean,
+  options: { editable?: boolean; durationTrusted?: boolean } = {},
 ): { text: string; srOnly: boolean } {
   if (!active) return { text: "Select a sample to review.", srOnly: false };
   if (selectionValid) {
     return {
       text: "Selection bounds are valid and inside the verified edit window.",
       srOnly: true,
+    };
+  }
+  if (options.durationTrusted === false) {
+    return {
+      text: "No verified source duration; bounds cannot be edited or approved.",
+      srOnly: false,
+    };
+  }
+  if (trustedWindow && options.editable === false) {
+    return {
+      text: "Saved bounds do not intersect the verified edit window. Source inspection remains available; editing and approval are disabled.",
+      srOnly: false,
     };
   }
   return {
@@ -91,18 +122,26 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const { api, notify, refreshStats } = useApp();
   const playerRef = useRef<ReviewSourcePlayerHandle | null>(null);
   const [detail, setDetail] = useState<SessionDetail | null>(null);
+  const detailRef = useRef<SessionDetail | null>(null);
   const [samples, setSamples] = useState<Sample[]>([]);
+  const samplesRef = useRef<Sample[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [loadedAnnotation, setLoadedAnnotation] = useState<SampleDetail | null>(null);
+  const activeDetailRef = useRef<SampleDetail | null>(null);
+  const [provisionalSample, setProvisionalSample] = useState<Sample | null>(null);
+  const provisionalRef = useRef<Sample | null>(null);
   const active = loadedAnnotation?.id === activeId && loadedAnnotation.sessionId === sessionId
     ? loadedAnnotation
     : null;
   const [draft, setDraft] = useState<Draft>({ start: "", end: "" });
+  const draftRef = useRef<Draft>({ start: "", end: "" });
   const [saving, setSaving] = useState(false);
+  const [pendingSaves, setPendingSaves] = useState(0);
   const [mediaDurationMs, setMediaDurationMs] = useState(0);
+  const mediaDurationRef = useRef(0);
   const [playheadMs, setPlayheadMs] = useState(0);
-  const [playing, setPlaying] = useState(false);
+  const [, setPlaying] = useState(false);
   const [chunks, setChunks] = useState<TimelineChunk[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -110,20 +149,75 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const [statusFailedId, setStatusFailedId] = useState<string | null>(null);
   const [retryAction, setRetryAction] = useState<RetryAction>(null);
   const [conflict, setConflict] = useState(false);
+  const conflictRef = useRef<ConflictState | null>(null);
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [pendingExclude, setPendingExclude] = useState<Sample | null>(null);
   const [bulkOpen, setBulkOpen] = useState(false);
   const pendingReview = useRef<PendingReview | null>(null);
   const activeThumb = useRef(0);
   const previousSlider = useRef<[number, number] | null>(null);
-  const samplesRef = useRef<Sample[]>([]);
   const listRequest = useRef(0);
   const selectionRequest = useRef(0);
   const requestedSample = useRef<string | null>(null);
   const activeIdRef = useRef<string | null>(null);
   const draftEdits = useRef(0);
   const lastValidDraft = useRef<LastValidDraft | null>(null);
+  const userEdited = useRef(false);
+  const needsInitialization = useRef(false);
   const savingRef = useRef(false);
+  const adminAction = useRef(0);
+  const navigationSeq = useRef(0);
+  const bulkLaunchCapture = useRef<EditorCommitCapture | null>(null);
+  const commitCaptureRef = useRef<EditorCommitCapture>({ dirty: false, pending: true, failed: false });
+
+  const applyDraft = useCallback((next: Draft) => {
+    draftRef.current = next;
+    setDraft(next);
+  }, []);
+
+  const setProvisional = useCallback((sample: Sample | null) => {
+    provisionalRef.current = sample;
+    setProvisionalSample(sample);
+  }, []);
+
+  const currentResolution = useCallback(() => {
+    const detailSample = activeDetailRef.current?.id === activeIdRef.current
+      ? activeDetailRef.current
+      : null;
+    const provisional = provisionalRef.current?.id === activeIdRef.current
+      ? provisionalRef.current
+      : null;
+    const sample = detailSample ?? provisional;
+    const duration = trustedSourceDurationMs(detailRef.current?.durationMs);
+    const inspectionDurationMs = trustedSourceDurationMs(mediaDurationRef.current);
+    const editWindow = sample ? sampleEditWindow(sample, duration ?? 0) : null;
+    const draftNow = draftRef.current;
+    const rawStartMs = parseMilliseconds(draftNow.start);
+    const rawEndMs = parseMilliseconds(draftNow.end);
+    const authority = reviewIntervalAuthority({
+      sample,
+      durationMs: duration ?? 0,
+      editWindow,
+      inspectionDurationMs,
+    });
+    const interval = resolveEffectiveInterval({
+      active: sample,
+      draftStartMs: rawStartMs,
+      draftEndMs: rawEndMs,
+      durationMs: duration ?? 0,
+      editWindow,
+      lastValidDraft: lastValidDraft.current,
+      inspectionDurationMs,
+    });
+    const rawDraftValid = !!detailSample && duration !== null &&
+      editWindow?.kind === "window" &&
+      selectionValidInWindow(editWindow, rawStartMs, rawEndMs, duration);
+    return {
+      sample, detailSample, duration, editWindow, draft: draftNow,
+      rawStartMs, rawEndMs, interval, rawDraftValid, authority,
+      inspectionDurationMs: authority.inspectionDurationMs,
+    };
+  }, []);
 
   const loadSamples = useCallback(async () => {
     const request = ++listRequest.current;
@@ -153,6 +247,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           effectiveLabelEn: label?.labelEn ?? row.effectiveLabelEn,
         };
       });
+      detailRef.current = session;
       setDetail(session);
       samplesRef.current = next;
       setSamples(next);
@@ -180,34 +275,108 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   }, [api, sessionId]);
 
   const mergeDetail = useCallback((next: SampleDetail) => {
-    if (requestedSample.current === next.id) setLoadedAnnotation(next);
+    if (requestedSample.current === next.id) {
+      activeDetailRef.current = next;
+      setLoadedAnnotation(next);
+    }
     const replace = (list: Sample[]) => mergeSampleDetail(list, next);
     samplesRef.current = replace(samplesRef.current);
     setSamples(replace);
   }, []);
 
+  const coordinator = useMemo(() => new ReviewSaveCoordinator(
+    { updateSample: (sampleId, patch) => api.updateSample(sampleId, patch) },
+    {
+      activeSampleId: () => activeIdRef.current,
+      latestSample: (sampleId) => {
+        const activeDetail = activeDetailRef.current;
+        if (activeDetail?.id === sampleId) return activeDetail;
+        return samplesRef.current.find((sample) => sample.id === sampleId) ?? null;
+      },
+      authoritativeDurationMs: () => trustedSourceDurationMs(detailRef.current?.durationMs),
+      currentEditMark: () => draftEdits.current,
+      currentCommit: () => {
+        const res = currentResolution();
+        if (!res.detailSample || res.sample?.id !== activeIdRef.current) return { kind: "none" };
+        if (!userEdited.current) return { kind: "none" };
+        if (res.duration === null || res.editWindow?.kind !== "window" || !res.authority.editable) {
+          return { kind: "blocked" };
+        }
+        if (!res.rawDraftValid || res.rawStartMs === null || res.rawEndMs === null) {
+          return { kind: "invalid" };
+        }
+        return {
+          kind: "snapshot",
+          snapshot: {
+            sampleId: res.sample.id,
+            startMs: res.rawStartMs,
+            endMs: res.rawEndMs,
+            editMark: draftEdits.current,
+          },
+        };
+      },
+      onPendingChange: (pending) => setPendingSaves(pending ? 1 : 0),
+      onSaved: (saved) => {
+        mergeDetail(saved);
+        conflictRef.current = null;
+        setConflict(false);
+        setSaveError(null);
+        setRetryAction((current) => current === "save" || current === "select" ? null : current);
+      },
+      onConflict: (sampleId) => {
+        conflictRef.current = { sampleId, intent: "bounds" };
+        setConflict(true);
+        setRetryAction("select");
+        setSaveError("This annotation changed elsewhere. Reload the latest version or reconcile your values.");
+      },
+      onError: (_sampleId, error) => {
+        setRetryAction("save");
+        setSaveError(`Saving bounds failed: ${errorMessage(error)}. Your draft is preserved.`);
+      },
+    },
+  ), [api, currentResolution, mergeDetail]);
+
   const selectSample = useCallback(async (id: string) => {
     const request = ++selectionRequest.current;
     const plan = selectionStartPlan(activeIdRef.current, id);
     const editMark = draftEdits.current;
+    const previousActive = activeDetailRef.current;
     activeIdRef.current = id;
     requestedSample.current = id;
     pendingReview.current = null;
     previousSlider.current = null;
     setActiveId(id);
-    // A same-id reload must not leave the prior annotation actionable while the
-    // fresh detail is in flight, nor replace the current draft until it loads.
     setLoadedAnnotation(null);
-    lastValidDraft.current = null;
-    setSaveError(null);
-    setStatusError(null);
-    setRetryAction(null);
-    setConflict(false);
+    activeDetailRef.current = null;
     if (plan.resetDraftFromRow) {
-      const row = samplesRef.current.find((sample) => sample.id === id);
+      lastValidDraft.current = null;
+      userEdited.current = false;
+      coordinator.clearConflict();
+      coordinator.clearFailure();
+      const row = samplesRef.current.find((sample) => sample.id === id) ?? null;
+      setProvisional(row);
       if (row) {
-        setDraft({ start: String(row.startMs ?? ""), end: String(row.endMs ?? "") });
+        const duration = trustedSourceDurationMs(detailRef.current?.durationMs);
+        const raw = { start: String(row.startMs ?? ""), end: String(row.endMs ?? "") };
+        const init = duration !== null ? initialDraftForSample(row, duration) : null;
+        applyDraft(init ?? raw);
+        needsInitialization.current = true;
+      } else {
+        needsInitialization.current = true;
       }
+      setSaveError(null);
+      setStatusError(null);
+      setRetryAction(null);
+      setConflict(false);
+      conflictRef.current = null;
+      setStatusFailedId(null);
+    } else {
+      // Same-id reload keeps the current draft, last-valid fallback,
+      // coordinator failure/conflict and visible error marker until fresh
+      // detail succeeds. Active is cleared above so stale bounds stay disabled
+      // (visible unavailability) while loading; provisional keeps geometry.
+      setProvisional(previousActive);
+      needsInitialization.current = false;
     }
     try {
       let sample = await api.getSample(id);
@@ -217,16 +386,48 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         if (request !== selectionRequest.current) return;
       }
       // Keep sidebar/overview geometry in sync with the authoritative detail.
+      setProvisional(null);
       mergeDetail(sample);
       if (shouldApplyLoadedDraft(editMark, draftEdits.current)) {
-        setDraft({ start: String(sample.startMs ?? ""), end: String(sample.endMs ?? "") });
+        const duration = trustedSourceDurationMs(detailRef.current?.durationMs);
+        const raw = { start: String(sample.startMs ?? ""), end: String(sample.endMs ?? "") };
+        const init = duration !== null ? initialDraftForSample(sample, duration) : null;
+        applyDraft(init ?? raw);
+        lastValidDraft.current = null;
+        userEdited.current = false;
+        needsInitialization.current = duration === null;
+      } else {
+        needsInitialization.current = false;
       }
+      // Only a successful explicit load clears prior error/failure markers.
+      coordinator.clearConflict();
+      coordinator.clearFailure();
+      conflictRef.current = null;
+      setConflict(false);
+      setSaveError(null);
+      setStatusError(null);
+      setRetryAction(null);
+      setStatusFailedId(null);
     } catch (err) {
       if (request !== selectionRequest.current) return;
-      setSaveError(`Could not load this annotation: ${errorMessage(err)}`);
+      if (plan.resetDraftFromRow) {
+        setSaveError(`Could not load this annotation: ${errorMessage(err)}`);
+      } else {
+        // A failed explicit reload restores the last authoritative detail so
+        // the retained draft remains actionable and navigation flush can save
+        // or block on it; while the reload was pending, active stayed cleared.
+        if (previousActive) {
+          activeDetailRef.current = previousActive;
+          setLoadedAnnotation(previousActive);
+          setProvisional(null);
+        }
+        setSaveError((previous) => previous
+          ? `${previous} Reload failed: ${errorMessage(err)}`
+          : `Could not load this annotation: ${errorMessage(err)}`);
+      }
       setRetryAction("select");
     }
-  }, [api, mergeDetail]);
+  }, [api, applyDraft, coordinator, mergeDetail, setProvisional]);
 
   useEffect(() => {
     if (!loaded || savingRef.current) return;
@@ -235,154 +436,398 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     if (first) void selectSample(first);
   }, [activeId, loaded, samples, selectSample]);
 
-  const durationMs = detail?.durationMs || mediaDurationMs;
-  const startMs = parseMilliseconds(draft.start);
-  const endMs = parseMilliseconds(draft.end);
-  const editWindow = useMemo(
-    () => active ? sampleEditWindow(active, durationMs) : null,
-    [active, durationMs],
-  );
+  // Local initialization waits for the authoritative duration/window to arrive
+  // in any order and never overwrites a user edit or writes to the server.
+  useEffect(() => {
+    if (!active || active.id !== activeId) return;
+    if (!needsInitialization.current) return;
+    if (userEdited.current) {
+      needsInitialization.current = false;
+      return;
+    }
+    const duration = trustedSourceDurationMs(detailRef.current?.durationMs);
+    if (duration === null) return;
+    const raw = { start: String(active.startMs ?? ""), end: String(active.endMs ?? "") };
+    const init = initialDraftForSample(active, duration);
+    const next = init ?? raw;
+    if (next.start !== draftRef.current.start || next.end !== draftRef.current.end) {
+      applyDraft(next);
+    }
+    lastValidDraft.current = null;
+    needsInitialization.current = false;
+  }, [active, activeId, detail, applyDraft]);
+
+  const resolution = currentResolution();
+  const durationMs = trustedSourceDurationMs(detail?.durationMs);
+  const editWindow = resolution.editWindow;
+  const effectiveInterval = resolution.interval;
+  const effectiveStartMs = effectiveInterval?.startMs ?? null;
+  const effectiveEndMs = effectiveInterval?.endMs ?? null;
   const trustedWindow = editWindow?.kind === "window";
   const limits = trustedWindow ? windowLimits(editWindow) : null;
-  const selectionValid = trustedWindow && editWindow
-    ? selectionValidInWindow(editWindow, startMs, endMs, durationMs)
-    : false;
+  const rawDraftValid = resolution.rawDraftValid;
+  const editableInterval = resolution.authority.editable;
+  const selectionValid = rawDraftValid && editableInterval;
   const { editDisabled, sliderDisabled, approveDisabled } = reviewEditControls(active, {
     saving,
     trustedWindow,
     hasLimits: limits !== null,
     selectionValid,
-    durationMs,
+    durationMs: durationMs ?? 0,
+    editable: editableInterval,
   });
-  const draftEditContext = { active, durationMs, editWindow };
-  const effectiveInterval = effectiveDraftInterval(
-    { draft, lastValidDraft: lastValidDraft.current },
-    draftEditContext,
-  );
-  const effectiveStartMs = effectiveInterval?.startMs ?? null;
-  const effectiveEndMs = effectiveInterval?.endMs ?? null;
   const sliderMin = limits?.start ?? 0;
-  const sliderMax = Math.max(sliderMin + 1, (limits?.end ?? durationMs) || 1);
-  const sliderStart = Math.min(Math.max(sliderMin, effectiveStartMs ?? startMs ?? sliderMin), sliderMax);
-  const sliderEnd = Math.min(Math.max(sliderStart, effectiveEndMs ?? endMs ?? sliderMin), sliderMax);
+  const sliderMax = Math.max(sliderMin + 1, limits?.end ?? durationMs ?? 0);
+  const sliderStart = Math.min(
+    Math.max(sliderMin, effectiveStartMs ?? resolution.rawStartMs ?? sliderMin),
+    sliderMax,
+  );
+  const sliderEnd = Math.min(Math.max(sliderStart, effectiveEndMs ?? resolution.rawEndMs ?? sliderMin), sliderMax);
   const progress = useMemo(() => reviewProgress(samples), [samples]);
   const nextId = useMemo(() => nextReviewSampleId(samples, activeId), [samples, activeId]);
-  const dirty = useMemo(() => {
-    if (!active) return false;
-    const savedStart = active.startMs ?? null;
-    const savedEnd = active.endMs ?? null;
-    return startMs !== savedStart || endMs !== savedEnd;
-  }, [active, startMs, endMs]);
+  const dirty = !!active && userEdited.current && (
+    resolution.rawStartMs !== (active.startMs ?? null) ||
+    resolution.rawEndMs !== (active.endMs ?? null)
+  );
+  const currentCommitCapture: EditorCommitCapture = {
+    dirty,
+    pending: !active || saving || pendingSaves > 0 || savingRef.current || coordinator.hasPending(),
+    failed: !!saveError || !!statusError || conflict ||
+      (activeId != null && coordinator.hasFailure(activeId)),
+  };
+  commitCaptureRef.current = currentCommitCapture;
   const overviewDraft = useMemo<OverviewDraftBounds | null>(() => {
-    if (!active || !activeId || active.id !== activeId) return null;
+    const displaySample = resolution.sample;
+    if (!displaySample || !activeId || displaySample.id !== activeId) return null;
     if (effectiveStartMs === null || effectiveEndMs === null) return null;
-    return { id: active.id, startMs: effectiveStartMs, endMs: effectiveEndMs };
-  }, [active, activeId, effectiveStartMs, effectiveEndMs]);
-  const feedback = boundsFeedback(!!active, selectionValid, trustedWindow);
+    return { id: displaySample.id, startMs: effectiveStartMs, endMs: effectiveEndMs };
+  }, [activeId, effectiveEndMs, effectiveStartMs, resolution.sample]);
+  const feedback = boundsFeedback(!!resolution.sample, selectionValid, trustedWindow, {
+    editable: editableInterval,
+    durationTrusted: durationMs !== null,
+  });
 
-  const approve = useCallback(async () => {
-    if (!active || active.labelOrdinal <= 0 || isTerminalState(active.state) || savingRef.current) return;
-    const start = parseMilliseconds(draft.start);
-    const end = parseMilliseconds(draft.end);
-    if (start === null || end === null || !validSelection(start, end, durationMs)) {
-      setSaveError("Enter whole-millisecond Start and End values with Start before End and End within the source duration.");
+  const buildCommitSnapshot = useCallback((): BoundsCommitSnapshot | null => {
+    const res = currentResolution();
+    if (!res.detailSample || res.sample?.id !== activeIdRef.current) return null;
+    if (res.duration === null || res.editWindow?.kind !== "window" || !res.authority.editable) return null;
+    if (!res.rawDraftValid || res.rawStartMs === null || res.rawEndMs === null) return null;
+    return {
+      sampleId: res.sample.id,
+      startMs: res.rawStartMs,
+      endMs: res.rawEndMs,
+      editMark: draftEdits.current,
+    };
+  }, [currentResolution]);
+
+  const scheduleAutoSave = useCallback((): Promise<SaveOutcome> => {
+    if (!userEdited.current) return Promise.resolve({ status: "none" });
+    if (conflictRef.current) return Promise.resolve({ status: "conflict" });
+    const snapshot = buildCommitSnapshot();
+    if (!snapshot) return Promise.resolve({ status: "blocked" });
+    // Capture the committed release snapshot now; execution resolves only the
+    // latest persisted version and never reads the next in-progress draft.
+    return coordinator.enqueueRelease(snapshot);
+  }, [buildCommitSnapshot, coordinator]);
+
+  const flushPendingUserEdit = useCallback(async (editMark: number): Promise<SaveOutcome> => {
+    if (conflictRef.current) return { status: "conflict" };
+    const outcome = await coordinator.flushPending(editMark);
+    if (outcome.status === "invalid") {
+      setSaveError("Correct the Start and End values before leaving this sign.");
+      setRetryAction(null);
+      setConflict(false);
+    } else if (outcome.status === "blocked") {
+      setSaveError("This sign cannot be saved until a verified source duration, window and valid bounds are available.");
+      setRetryAction(null);
+      setConflict(false);
+    }
+    return outcome;
+  }, [coordinator]);
+
+  const requestSelect = useCallback(async (id: string) => {
+    if (!id) return;
+    if (id === activeIdRef.current) {
+      // Re-clicking the current overview/interval seeks without reselecting or
+      // discarding the local draft; never seek from a gated reload's provisional
+      // snapshot without authoritative detail.
+      const res = currentResolution();
+      if (res.detailSample && res.interval) playerRef.current?.seekTo(res.interval.startMs);
+      return;
+    }
+    const seq = ++navigationSeq.current;
+    adminAction.current += 1;
+    const editMark = draftEdits.current;
+    const outcome = await flushPendingUserEdit(editMark);
+    if (seq !== navigationSeq.current) return;
+    if (outcome.status !== "saved" && outcome.status !== "none") return;
+    // A newer local edit owns the editor; do not discard it by navigating.
+    if (draftEdits.current !== editMark) return;
+    void selectSample(id);
+  }, [currentResolution, flushPendingUserEdit, selectSample]);
+
+  const requestBack = useCallback(async () => {
+    const seq = ++navigationSeq.current;
+    adminAction.current += 1;
+    const editMark = draftEdits.current;
+    const outcome = await flushPendingUserEdit(editMark);
+    if (seq !== navigationSeq.current) return;
+    if (outcome.status !== "saved" && outcome.status !== "none") return;
+    if (draftEdits.current !== editMark) return;
+    onBack();
+  }, [flushPendingUserEdit, onBack]);
+
+  const reloadSample = useCallback(async (id: string, preservePendingEdit: boolean) => {
+    if (!id) return;
+    if (id !== activeIdRef.current) {
+      await requestSelect(id);
+      return;
+    }
+    const seq = ++navigationSeq.current;
+    adminAction.current += 1;
+    const editMark = draftEdits.current;
+    if (preservePendingEdit) {
+      const outcome = await flushPendingUserEdit(editMark);
+      if (seq !== navigationSeq.current || activeIdRef.current !== id) return;
+      if (outcome.status !== "saved" && outcome.status !== "none") return;
+      if (draftEdits.current !== editMark) return;
+    } else {
+      // Explicit conflict reload may discard the local draft, but only after
+      // queued writes settle and no newer user edit has superseded the click.
+      await coordinator.waitForIdle();
+      if (seq !== navigationSeq.current || activeIdRef.current !== id ||
+        draftEdits.current !== editMark) return;
+    }
+    await selectSample(id);
+  }, [coordinator, flushPendingUserEdit, requestSelect, selectSample]);
+
+  const approve = useCallback(async (): Promise<void> => {
+    if (savingRef.current) return;
+    const approveSeq = ++adminAction.current;
+    const res = currentResolution();
+    const sample = res.detailSample;
+    if (!sample || sample.id !== activeIdRef.current || sample.labelOrdinal <= 0 ||
+      isTerminalState(sample.state)) return;
+    if (res.duration === null || res.editWindow?.kind !== "window" ||
+      !res.authority.editable || !res.interval) {
+      setSaveError(res.duration === null
+        ? "No verified source duration; approval is disabled."
+        : res.editWindow?.kind === "window"
+          ? "Saved bounds do not intersect the verified edit window; approval is disabled."
+          : "No verified edit window; approval cannot be confirmed.");
       setRetryAction(null);
       setConflict(false);
       return;
     }
-    if (!trustedWindow || !editWindow) {
-      setSaveError(editWindow
-        ? windowFeedback(editWindow)
-        : "No verified edit window; approval cannot be confirmed.");
+    if (!res.rawDraftValid) {
+      setSaveError("Enter whole-millisecond Start and End values inside the verified edit window before approving.");
       setRetryAction(null);
       setConflict(false);
       return;
     }
-    if (!selectionValidInWindow(editWindow, start, end, durationMs)) {
-      setSaveError(`Keep the selection inside the verified window ${editWindow.start}–${editWindow.end} ms.`);
-      setRetryAction(null);
-      setConflict(false);
-      return;
-    }
+    if (conflictRef.current?.sampleId === sample.id) return;
+    // A failed bounds save stays visible and blocks approval until corrected or
+    // retried; approval must not silently replay the same bounds write.
+    if (coordinator.hasFailure(sample.id)) return;
+    const start = res.interval.startMs;
+    const end = res.interval.endMs;
     savingRef.current = true;
     setSaving(true);
     setSaveError(null);
     setRetryAction(null);
     setConflict(false);
     try {
-      const result = await approveSample({
-        api,
-        active,
-        start,
-        end,
-        pending: pendingReview.current,
-        onBoundsSaved: (saved) => {
-          pendingReview.current = { id: saved.id, version: saved.version, start, end };
-          mergeDetail(saved);
-          if (requestedSample.current === saved.id) {
-            setDraft({ start: String(saved.startMs ?? start), end: String(saved.endMs ?? end) });
+      type ApprovalOutcome =
+        | { kind: "done"; reviewed: SampleDetail }
+        | { kind: "canceled" }
+        | { kind: "conflict" }
+        | { kind: "failed"; error: unknown };
+      const outcome = await coordinator.runExclusive(async (): Promise<ApprovalOutcome> => {
+        if (approveSeq !== adminAction.current) return { kind: "canceled" };
+        const latestRes = currentResolution();
+        const latestSample = latestRes.detailSample;
+        if (!latestSample || latestSample.id !== sample.id) return { kind: "canceled" };
+        if (conflictRef.current?.sampleId === sample.id) return { kind: "conflict" };
+        if (coordinator.hasFailure(latestSample.id)) return { kind: "canceled" };
+        if (latestRes.duration === null || latestRes.editWindow?.kind !== "window" ||
+          !latestRes.authority.editable || !latestRes.interval || !latestRes.rawDraftValid) {
+          return { kind: "canceled" };
+        }
+        const effectiveStart = latestRes.interval.startMs;
+        const effectiveEnd = latestRes.interval.endMs;
+        try {
+          const result = await approveSample({
+            api,
+            active: latestSample,
+            start: effectiveStart,
+            end: effectiveEnd,
+            pending: pendingReview.current,
+            onBoundsSaved: (saved) => {
+              pendingReview.current = {
+                id: saved.id,
+                version: saved.version,
+                start: effectiveStart,
+                end: effectiveEnd,
+              };
+              mergeDetail(saved);
+            },
+          });
+          return { kind: "done", reviewed: result.reviewed };
+        } catch (err) {
+          if (err instanceof ApproveSampleError && isVersionConflictError(err.cause)) {
+            return { kind: "conflict" };
           }
-        },
+          return { kind: "failed", error: err };
+        }
       });
+      if (outcome.kind === "canceled") return;
+      if (outcome.kind === "conflict") {
+        conflictRef.current = { sampleId: sample.id, intent: "approval" };
+        setConflict(true);
+        setRetryAction("select");
+        setSaveError("This annotation changed elsewhere. Reload the latest version or reconcile your values before approving.");
+        return;
+      }
+      if (outcome.kind === "failed") {
+        const err = outcome.error;
+        if (err instanceof ApproveSampleError) {
+          pendingReview.current = err.pending;
+          setSaveError(`${err.message}. Your draft is preserved; retry or reload.`);
+          setRetryAction("approve");
+        } else {
+          setSaveError(`Approval did not complete: ${errorMessage(err)}. Your draft is preserved; retry or reload.`);
+          setRetryAction("approve");
+        }
+        setConflict(false);
+        return;
+      }
       pendingReview.current = null;
-      mergeDetail(result.reviewed);
-      if (requestedSample.current === result.reviewed.id) {
-        setDraft({
-          start: String(result.reviewed.startMs ?? start),
-          end: String(result.reviewed.endMs ?? end),
+      mergeDetail(outcome.reviewed);
+      if (approveSeq !== adminAction.current) return;
+      if (requestedSample.current === outcome.reviewed.id) {
+        applyDraft({
+          start: String(outcome.reviewed.startMs ?? start),
+          end: String(outcome.reviewed.endMs ?? end),
         });
+        userEdited.current = false;
+        lastValidDraft.current = null;
       }
       notify("Approved", "success");
       void refreshStats();
       savingRef.current = false;
       setSaving(false);
-      const following = nextReviewSampleId(samplesRef.current, result.reviewed.id);
-      if (following && following !== result.reviewed.id) await selectSample(following);
-    } catch (err) {
-      if (err instanceof ApproveSampleError) {
-        pendingReview.current = err.pending;
-        const cause = err.cause;
-        if (isApiError(cause) && (cause.code === "version_conflict" || cause.code === "conflict")) {
-          setSaveError("This annotation changed elsewhere. Reload the latest version before approving.");
-          setRetryAction("select");
-          setConflict(true);
-        } else {
-          setSaveError(`${err.message}. Your draft is preserved; retry or reload.`);
-          setRetryAction("approve");
-          setConflict(false);
-        }
+      const following = nextReviewSampleId(samplesRef.current, outcome.reviewed.id);
+      if (following && following !== outcome.reviewed.id) await selectSample(following);
+    } finally {
+      savingRef.current = false;
+      setSaving(false);
+    }
+  }, [api, applyDraft, coordinator, currentResolution, mergeDetail, notify, refreshStats, selectSample]);
+
+  const reconcileConflict = useCallback(async () => {
+    const info = conflictRef.current;
+    if (!info || info.sampleId !== activeIdRef.current || savingRef.current) return;
+    const sampleId = info.sampleId;
+    const seq = ++adminAction.current;
+    savingRef.current = true;
+    setSaving(true);
+    setSaveError(null);
+    setRetryAction(null);
+    try {
+      await coordinator.waitForIdle();
+      if (seq !== adminAction.current || activeIdRef.current !== sampleId) return;
+      const latest = await api.getSample(sampleId);
+      if (seq !== adminAction.current || activeIdRef.current !== sampleId) return;
+      mergeDetail(latest);
+      conflictRef.current = null;
+      coordinator.clearConflict();
+      coordinator.clearFailure(sampleId);
+      setConflict(false);
+      // Preserve the draft values; validate them against the refreshed window.
+      const res = currentResolution();
+      if (!res.rawDraftValid || res.duration === null || res.editWindow?.kind !== "window" ||
+        !res.authority.editable || !res.interval) {
+        conflictRef.current = info;
+        setConflict(true);
+        setSaveError("The latest version cannot accept the local bounds. Reload to inspect it.");
+        setRetryAction("select");
+        return;
+      }
+      if (info.intent === "approval") {
+        savingRef.current = false;
+        setSaving(false);
+        await approve();
+        return;
+      }
+      const snapshot = buildCommitSnapshot();
+      if (!snapshot) {
+        setRetryAction(null);
+        return;
+      }
+      const outcome = await coordinator.enqueueRelease(snapshot);
+      if (outcome.status === "conflict") {
+        conflictRef.current = { sampleId, intent: info.intent };
+      } else if (outcome.status === "error") {
+        setRetryAction("save");
+      } else if (outcome.status === "blocked" || outcome.status === "invalid") {
+        conflictRef.current = info;
+        setConflict(true);
+        setSaveError("The latest version cannot accept the local bounds. Reload to inspect it.");
+        setRetryAction("select");
       } else {
-        setSaveError(`Approval did not complete: ${errorMessage(err)}. Your draft is preserved; retry or reload.`);
-        setRetryAction("approve");
-        setConflict(false);
+        setRetryAction(null);
+      }
+    } catch (err) {
+      if (isVersionConflictError(err)) {
+        conflictRef.current = { sampleId, intent: info.intent };
+        setConflict(true);
+        setRetryAction("select");
+        setSaveError("This annotation changed again. Reload the latest version or reconcile your values.");
+      } else {
+        setRetryAction(info.intent === "approval" ? "approve" : "save");
+        setSaveError(`Reconciliation failed: ${errorMessage(err)}. Your draft is preserved.`);
       }
     } finally {
       savingRef.current = false;
       setSaving(false);
     }
-  }, [active, api, draft, durationMs, editWindow, mergeDetail, notify, refreshStats, selectSample, trustedWindow]);
+  }, [api, approve, buildCommitSnapshot, coordinator, currentResolution, mergeDetail]);
 
   const retry = useCallback(() => {
     const action = retryAction;
+    if (action === "select" && activeId) {
+      // Explicit reload keeps the prior draft/error/failure marker visible
+      // until the refreshed detail succeeds; selection clears them on success.
+      void reloadSample(activeId, false);
+      return;
+    }
     setSaveError(null);
     setRetryAction(null);
     setConflict(false);
+    conflictRef.current = null;
     if (action === "approve") void approve();
-    else if (action === "select" && activeId) void selectSample(activeId);
-    else void loadSamples();
-  }, [activeId, approve, loadSamples, retryAction, selectSample]);
+    else if (action === "save") {
+      if (activeIdRef.current) coordinator.clearFailure(activeIdRef.current);
+      void scheduleAutoSave();
+    } else {
+      void loadSamples();
+    }
+  }, [activeId, approve, coordinator, loadSamples, reloadSample, retryAction, scheduleAutoSave]);
 
   const applyStatus = useCallback(async (sample: Sample, state: ManualStatus) => {
-    if (savingRef.current) return;
-    const persisted = active?.id === sample.id
-      ? active
+    if (savingRef.current || coordinator.hasPending()) return;
+    const persisted = activeDetailRef.current?.id === sample.id
+      ? activeDetailRef.current
       : samplesRef.current.find((candidate) => candidate.id === sample.id) ?? sample;
+    const duration = trustedSourceDurationMs(detailRef.current?.durationMs) ?? 0;
     if (state === "reviewed") {
-      const window = sampleEditWindow(persisted, durationMs);
-      if (window.kind !== "window" || !hasValidSavedBounds(persisted, durationMs, windowLimits(window))) {
+      const window = sampleEditWindow(persisted, duration);
+      if (window.kind !== "window" || !hasValidSavedBounds(persisted, duration, windowLimits(window))) {
         setStatusError(window.kind === "window"
           ? "The saved bounds are not a valid interval inside the verified window."
-          : "No verified edit window; this sample cannot be marked reviewed.");
+          : window.kind === "unavailable" && duration <= 0
+            ? "No verified source duration; this sample cannot be marked reviewed."
+            : "No verified edit window; this sample cannot be marked reviewed.");
         return;
       }
     }
@@ -391,20 +836,26 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     setStatusError(null);
     setStatusFailedId(null);
     setMenu(null);
+    const statusSeq = ++adminAction.current;
     try {
-      const updated = await api.updateSample(persisted.id, {
-        expectedVersion: persisted.version,
-        state,
+      const updated = await coordinator.runExclusive(async () => {
+        if (statusSeq !== adminAction.current) return null;
+        const current = activeDetailRef.current?.id === sample.id
+          ? activeDetailRef.current
+          : samplesRef.current.find((candidate) => candidate.id === sample.id) ?? persisted;
+        return api.updateSample(current.id, {
+          expectedVersion: current.version,
+          state,
+        });
       });
+      if (!updated) return;
+      // Status changes never reset or discard the current local draft.
       mergeDetail(updated);
-      if (active?.id === updated.id) {
-        setDraft({ start: String(updated.startMs ?? ""), end: String(updated.endMs ?? "") });
-      }
       notify(state === "reviewed" ? "Marked reviewed" : state === "skipped" ? "Excluded" : "Approval removed", "success");
       void refreshStats();
     } catch (err) {
       setStatusFailedId(persisted.id);
-      if (isApiError(err) && (err.code === "version_conflict" || err.code === "conflict")) {
+      if (isVersionConflictError(err)) {
         setStatusError("This sample changed elsewhere. Reload it before changing its status.");
       } else {
         setStatusError(`Status change failed: ${errorMessage(err)}`);
@@ -413,17 +864,18 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       savingRef.current = false;
       setSaving(false);
     }
-  }, [active, api, durationMs, mergeDetail, notify, refreshStats]);
+  }, [api, coordinator, mergeDetail, notify, refreshStats]);
 
   const menuSample = menu ? samples.find((sample) => sample.id === menu.sampleId) ?? null : null;
   const menuActions = useMemo<AnnotationMenuAction[]>(() => {
     if (!menuSample) return [];
     const isActive = active?.id === menuSample.id;
-    const window = sampleEditWindow(isActive ? active ?? menuSample : menuSample, durationMs);
+    const current = isActive ? activeDetailRef.current ?? menuSample : menuSample;
+    const window = sampleEditWindow(current, durationMs ?? 0);
     return statusActions(isActive ? active ?? menuSample : menuSample, {
       dirty: isActive && dirty,
-      saving,
-      durationMs,
+      saving: saving || pendingSaves > 0,
+      durationMs: durationMs ?? 0,
       window: windowLimits(window),
       windowTrusted: window.kind === "window",
     }).map((action) => ({
@@ -432,54 +884,116 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       unavailable: action.disabledReason,
       run: () => {
         if (action.key === "terminal") return;
-        if (action.state === "skipped") setPendingExclude(isActive ? active ?? menuSample : menuSample);
+        if (action.state === "skipped") setPendingExclude(isActive ? activeDetailRef.current ?? menuSample : menuSample);
         else if (action.state) void applyStatus(menuSample, action.state);
       },
     }));
-  }, [active, applyStatus, dirty, durationMs, menuSample, saving]);
+  }, [active, applyStatus, dirty, durationMs, menuSample, pendingSaves, saving]);
 
   function openMenu(sample: Sample, anchor: DOMRect) {
     setMenu({ sampleId: sample.id, x: anchor.left, y: anchor.bottom });
   }
 
-  function onSliderChange(values: number[]) {
-    const next: [number, number] = [Math.round(values[0] ?? sliderMin), Math.round(values[1] ?? sliderEnd)];
+  function recordUserEdit(markDraft: () => void) {
+    userEdited.current = true;
+    adminAction.current += 1;
+    draftEdits.current += 1;
+    if (activeIdRef.current) coordinator.clearFailureForEdit(activeIdRef.current, draftEdits.current);
+    markDraft();
+  }
+
+  function applySliderValues(values: number[]): void {
+    const next = sliderRangeValues(values, sliderMin, sliderEnd);
+    const res = currentResolution();
+    const edited = applySliderRange(
+      { draft: draftRef.current, lastValidDraft: lastValidDraft.current },
+      next,
+      {
+        active: res.detailSample ?? res.sample,
+        durationMs: res.duration ?? 0,
+        editWindow: res.editWindow,
+      },
+    );
+    if (!edited.changed) return;
     const previous = previousSlider.current ?? [sliderStart, sliderEnd];
     const startDelta = Math.abs(next[0] - previous[0]);
     const endDelta = Math.abs(next[1] - previous[1]);
     if (endDelta > startDelta) activeThumb.current = 1;
     else if (startDelta > endDelta) activeThumb.current = 0;
     previousSlider.current = next;
-    draftEdits.current += 1;
-    const edited = sliderRangeEdit(
-      { draft, lastValidDraft: lastValidDraft.current },
-      next,
-      draftEditContext,
-    );
-    lastValidDraft.current = edited.lastValidDraft;
-    setDraft(edited.draft);
+    recordUserEdit(() => {
+      lastValidDraft.current = edited.state.lastValidDraft;
+      applyDraft(edited.state.draft);
+    });
+  }
+
+  function onSliderChange(values: number[]) {
+    applySliderValues(values);
   }
 
   function onSliderCommit(values: number[]) {
+    // Radix fires onValueCommit before onValueChange for keyboard commits
+    // (step keys, Home/End): apply the committed values before snapshotting.
+    applySliderValues(values);
     const index = activeThumb.current;
     const target = Math.round(values[index] ?? values[0] ?? sliderMin);
     if (Number.isSafeInteger(target)) playerRef.current?.seekTo(target);
+    // Slider release persists a changed valid user interval without approval.
+    if (currentResolution().rawDraftValid && userEdited.current) void scheduleAutoSave();
   }
+
+  function onFieldBlur(which: "start" | "end") {
+    const res = currentResolution();
+    if (res.interval) {
+      const target = which === "start" ? res.interval.startMs : res.interval.endMs;
+      playerRef.current?.seekTo(target);
+    }
+    // A valid blur saves a changed user interval; invalid raw input remains
+    // available for correction and never writes or seeks with the raw value.
+    if (res.rawDraftValid && userEdited.current) void scheduleAutoSave();
+  }
+
+  function handleOverviewSelect(id: string) {
+    if (savingRef.current) return;
+    if (id === activeIdRef.current) {
+      void requestSelect(id);
+      return;
+    }
+    void requestSelect(id);
+  }
+
+  const savingIndicator = saving || pendingSaves > 0;
+  const canReconcile = conflict && conflictRef.current?.intent != null;
 
   return (
     <div className="editor review-editor">
       <h1 className="sr-only">Review {detail?.participantCode ?? sessionId.slice(0, 10)}</h1>
       <header className="editor-header review-editor-header">
         <div className="row" style={{ gap: 8 }}>
-          <Button size="sm" onClick={onBack}>← Recordings</Button>
+          <Button size="sm" onClick={() => void requestBack()}>← Recordings</Button>
           <strong>{detail?.participantCode ?? sessionId.slice(0, 10)}</strong>
           <span className="review-progress" role="status" aria-label="Review progress">
             {progress.positive.reviewed} of {progress.positive.total} approved
           </span>
-          <span className={`editor-save editor-save-${saving ? "saving" : saveError || statusError ? "failed" : "idle"}`}>
-            {saving ? "Saving…" : saveError || statusError ? "Action failed" : ""}
+          <span className={`editor-save editor-save-${savingIndicator ? "saving" : saveError || statusError ? "failed" : "idle"}`}>
+            {savingIndicator ? "Saving…" : saveError || statusError ? "Action failed" : ""}
           </span>
-          <Button size="sm" onClick={() => setBulkOpen(true)} disabled={!loaded}>
+          <Button
+            size="sm"
+            onClick={() => {
+              const liveCapture: EditorCommitCapture = {
+                ...commitCaptureRef.current,
+                pending: commitCaptureRef.current.pending || coordinator.hasPending() || savingRef.current,
+              };
+              if (!bulkTrimAllowed(liveCapture)) return;
+              bulkLaunchCapture.current = liveCapture;
+              setBulkOpen(true);
+            }}
+            disabled={!loaded || !bulkTrimAllowed(currentCommitCapture)}
+            title={bulkTrimAllowed(currentCommitCapture)
+              ? undefined
+              : "Resolve the current draft, pending save or failed action before bulk trimming."}
+          >
             Bulk trim…
           </Button>
         </div>
@@ -508,7 +1022,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               detail={detail}
               activeId={activeId}
               onSelect={(id) => {
-                if (!savingRef.current && id !== activeIdRef.current) void selectSample(id);
+                if (!savingRef.current && id !== activeIdRef.current) void requestSelect(id);
               }}
               onOpenMenu={openMenu}
               menuOpenId={menu?.sampleId ?? null}
@@ -524,29 +1038,35 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               sampleId={activeId}
               startMs={effectiveStartMs}
               endMs={effectiveEndMs}
+              sampleReady={!!active}
               boundsEditVersion={draftEdits.current}
-              durationHintMs={detail?.durationMs ?? 0}
-              onDurationChange={setMediaDurationMs}
+              durationHintMs={durationMs ?? 0}
+              onDurationChange={(ms) => {
+                const normalized = Number.isFinite(ms) && ms > 0 ? Math.round(ms) : 0;
+                mediaDurationRef.current = normalized;
+                setMediaDurationMs(normalized);
+              }}
               onPositionChange={setPlayheadMs}
               onPlayingChange={setPlaying}
               onNext={nextId && nextId !== activeId
-                ? () => { if (!savingRef.current) void selectSample(nextId); }
+                ? () => { if (!savingRef.current) void requestSelect(nextId); }
                 : undefined}
               nextDisabled={saving}
             />
           </div>
 
           <ReviewOverview
-            durationMs={durationMs}
+            durationMs={resolution.inspectionDurationMs ?? trustedSourceDurationMs(mediaDurationMs) ?? 0}
             samples={samples}
             activeId={activeId}
             draftBounds={overviewDraft}
             chunks={chunks}
             playheadMs={playheadMs}
-            onSelect={(id) => {
-              if (!savingRef.current && id !== activeIdRef.current) void selectSample(id);
+            onSelect={handleOverviewSelect}
+            onSeek={(ms) => {
+              // Overview inspection is read-only and never saves.
+              playerRef.current?.seekTo(ms);
             }}
-            onSeek={(ms) => playerRef.current?.seekTo(ms)}
           />
 
           <section className="review-edit" aria-label="Selection bounds">
@@ -560,18 +1080,24 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                   inputMode="numeric"
                   value={draft.start}
                   onChange={(event) => {
-                    draftEdits.current += 1;
-                    const edited = startFieldEdit(
-                      { draft, lastValidDraft: lastValidDraft.current },
-                      event.target.value,
-                      draftEditContext,
-                    );
-                    lastValidDraft.current = edited.lastValidDraft;
-                    setDraft(edited.draft);
+                    const raw = event.target.value;
+                    if (raw === draftRef.current.start) return;
+                    recordUserEdit(() => {
+                      const res = currentResolution();
+                      const edited = startFieldEdit(
+                        { draft: draftRef.current, lastValidDraft: lastValidDraft.current },
+                        raw,
+                        {
+                          active: res.detailSample ?? res.sample,
+                          durationMs: res.duration ?? 0,
+                          editWindow: res.editWindow,
+                        },
+                      );
+                      lastValidDraft.current = edited.lastValidDraft;
+                      applyDraft(edited.draft);
+                    });
                   }}
-                  onBlur={() => {
-                    if (effectiveStartMs !== null) playerRef.current?.seekTo(effectiveStartMs);
-                  }}
+                  onBlur={() => onFieldBlur("start")}
                   disabled={editDisabled}
                 />
               </label>
@@ -584,18 +1110,24 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                   inputMode="numeric"
                   value={draft.end}
                   onChange={(event) => {
-                    draftEdits.current += 1;
-                    const edited = endFieldEdit(
-                      { draft, lastValidDraft: lastValidDraft.current },
-                      event.target.value,
-                      draftEditContext,
-                    );
-                    lastValidDraft.current = edited.lastValidDraft;
-                    setDraft(edited.draft);
+                    const raw = event.target.value;
+                    if (raw === draftRef.current.end) return;
+                    recordUserEdit(() => {
+                      const res = currentResolution();
+                      const edited = endFieldEdit(
+                        { draft: draftRef.current, lastValidDraft: lastValidDraft.current },
+                        raw,
+                        {
+                          active: res.detailSample ?? res.sample,
+                          durationMs: res.duration ?? 0,
+                          editWindow: res.editWindow,
+                        },
+                      );
+                      lastValidDraft.current = edited.lastValidDraft;
+                      applyDraft(edited.draft);
+                    });
                   }}
-                  onBlur={() => {
-                    if (effectiveEndMs !== null) playerRef.current?.seekTo(effectiveEndMs);
-                  }}
+                  onBlur={() => onFieldBlur("end")}
                   disabled={editDisabled}
                 />
               </label>
@@ -623,9 +1155,16 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               <Banner
                 tone="error"
                 title="Review action failed"
-                action={retryAction
-                  ? <Button size="sm" onClick={retry}>{conflict ? "Reload" : "Retry"}</Button>
-                  : undefined}
+                action={(retryAction || canReconcile) ? (
+                  <div className="row" style={{ gap: 6 }}>
+                    {retryAction ? (
+                      <Button size="sm" onClick={retry}>{conflict ? "Reload" : "Retry"}</Button>
+                    ) : null}
+                    {canReconcile ? (
+                      <Button size="sm" onClick={() => void reconcileConflict()}>Reconcile</Button>
+                    ) : null}
+                  </div>
+                ) : undefined}
               >
                 {saveError}
               </Banner>
@@ -634,7 +1173,19 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               <Banner
                 tone="error"
                 title="Status change failed"
-                action={statusFailedId ? <Button size="sm" onClick={() => void selectSample(statusFailedId)}>Reload</Button> : undefined}
+                action={statusFailedId ? (
+                  <Button
+                    size="sm"
+                    disabled={saving || pendingSaves > 0}
+                    onClick={() => {
+                      if (!statusFailedId || savingRef.current) return;
+                      if (statusFailedId === activeIdRef.current) void reloadSample(statusFailedId, true);
+                      else void requestSelect(statusFailedId);
+                    }}
+                  >
+                    Reload
+                  </Button>
+                ) : undefined}
               >
                 {statusError}
               </Banner>
@@ -688,13 +1239,21 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           samples={samples}
           onApplied={(affectedIds) => {
             setBulkOpen(false);
+            const launchCapture = bulkLaunchCapture.current;
+            bulkLaunchCapture.current = null;
+            const applyCapture = commitCaptureRef.current;
+            const guard: EditorCommitCapture = {
+              dirty: launchCapture?.dirty === true || applyCapture.dirty,
+              pending: launchCapture?.pending === true || applyCapture.pending || coordinator.hasPending(),
+              failed: launchCapture?.failed === true || applyCapture.failed ||
+                (activeIdRef.current != null && coordinator.hasFailure(activeIdRef.current)),
+            };
             notify(`Bulk trim applied to ${affectedIds.length} sample${affectedIds.length === 1 ? "" : "s"}`, "success");
             const selectedId = activeIdRef.current;
             const selectionToken = selectionRequest.current;
             const editMark = draftEdits.current;
             void loadSamples().then(() => {
-              // A newer selection, or edits made while the list refreshed, own
-              // the current detail; an old captured selection must not override them.
+              const afterCapture = commitCaptureRef.current;
               const target = bulkRefreshSelectionId(
                 selectedId,
                 activeIdRef.current,
@@ -702,11 +1261,22 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                 selectionRequest.current,
                 editMark,
                 draftEdits.current,
+                {
+                  dirty: guard.dirty || afterCapture.dirty,
+                  pending: guard.pending || afterCapture.pending || coordinator.hasPending(),
+                  failed: guard.failed || afterCapture.failed ||
+                    (selectedId != null && coordinator.hasFailure(selectedId)),
+                },
               );
+              // A clean same-id selection reloads authoritative detail without
+              // writing; any local draft/pending/failed state stays untouched.
               if (target) void selectSample(target);
             });
           }}
-          onClose={() => setBulkOpen(false)}
+          onClose={() => {
+            bulkLaunchCapture.current = null;
+            setBulkOpen(false);
+          }}
         />
       ) : null}
     </div>

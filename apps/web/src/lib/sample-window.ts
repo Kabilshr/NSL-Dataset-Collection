@@ -1,5 +1,5 @@
 import type { Sample } from "@nsl/contracts";
-import { validSelection } from "./review-bounds";
+import { trustedSourceDurationMs, validSelection } from "./review-bounds";
 
 export type EditWindow =
   | { kind: "window"; start: number; end: number; provenance: "derived"; source?: string }
@@ -16,11 +16,25 @@ const finiteInterval = (start: number | null | undefined, end: number | null | u
  * attempt is malformed or disjoint from the verified capture timeline. Without
  * the derived fields an existing saved range is inspectable but not editable or
  * approvable (`fixed`); no saved range is `unavailable`.
+ *
+ * A derived window is only trusted with a valid authoritative source duration.
+ * The window is clamped to the source only when that duration is valid.
  */
-export function sampleEditWindow(sample: Sample, durationMs: number): EditWindow {
+export type EditWindowSample = Pick<Sample, "labelOrdinal" | "startMs" | "endMs"> &
+  Partial<Pick<Sample, "id" | "editWindowStartMs" | "editWindowEndMs" | "editWindowSource">>;
+
+export function sampleEditWindow(sample: EditWindowSample, durationMs: number): EditWindow {
+  const duration = trustedSourceDurationMs(durationMs);
+  if (duration === null) {
+    return {
+      kind: "unavailable",
+      reason: "No verified source duration; bounds cannot be edited or approved.",
+    };
+  }
   const clamp = (start: number, end: number): { start: number; end: number } | null => {
+    if (!Number.isFinite(start) || !Number.isFinite(end)) return null;
     const boundedStart = Math.max(0, start);
-    const boundedEnd = durationMs > 0 ? Math.min(durationMs, end) : end;
+    const boundedEnd = Math.min(duration, end);
     return boundedEnd > boundedStart ? { start: boundedStart, end: boundedEnd } : null;
   };
 
@@ -69,17 +83,15 @@ export function selectionValidInWindow(
 }
 
 export function windowFeedback(window: EditWindow): string {
-  if (window.kind === "window") {
-    const source = window.source ?? window.provenance;
-    const label = source === "capture"
-      ? "verified capture provenance"
-      : source === "attempt"
-        ? "the recorded attempt"
-        : source === "proposal"
-          ? "the automatic proposal"
-          : "verified provenance";
-    return `Editable window from ${label} (${window.start}–${window.end} ms).`;
-  }
+  if (window.kind === "unavailable") return window.reason;
   if (window.kind === "fixed") return `${window.reason} It stays ${window.start}–${window.end} ms.`;
-  return window.reason;
+  const source = window.source ?? window.provenance;
+  const label = source === "capture"
+    ? "verified capture provenance"
+    : source === "attempt"
+      ? "the recorded attempt"
+      : source === "proposal"
+        ? "the automatic proposal"
+        : "verified provenance";
+  return `Editable window from ${label} (${window.start}–${window.end} ms).`;
 }

@@ -36,6 +36,13 @@ describe("ReviewSourcePlayer toolbar", () => {
     expect(html).toContain("Next sample");
   });
 
+  it("reserves the wider Pause label in the Play/Pause toggle for stable toolbar geometry", () => {
+    const html = render();
+    expect(html).toMatch(/<button[^>]*class="[^"]*review-source-toggle[^"]*"[^>]*aria-label="Play"/);
+    expect(html).toContain('<span class="review-source-toggle-sizer" aria-hidden="true">Pause</span>');
+    expect(html).toMatch(/<span>Play<\/span><\/button>/);
+  });
+
   it("disables selection playback without a positive interval and disables next without a target", () => {
     const html = render({ startMs: 3000, endMs: 3000, onNext: undefined });
     expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Play Selection<\/button>/);
@@ -53,6 +60,14 @@ describe("ReviewSourcePlayer toolbar", () => {
     expect(html).toContain('title="Loop normal Play and Play Selection to the selected interval"');
     expect(html).toContain('aria-description="Loop normal Play and Play Selection to the selected interval"');
     expect(html).not.toMatch(/<button[^>]*aria-label="Loop selection"[^>]*disabled/);
+  });
+
+
+  it("keeps selection playback gated until authoritative sample detail is ready", () => {
+    const html = render({ sampleReady: false });
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Play Selection<\/button>/);
+    const loop = html.match(/<button[^>]*aria-label="Loop selection"[^>]*>Loop<\/button>/)?.[0] ?? "";
+    expect(loop).toContain('disabled=""');
   });
 
   it("disables Loop with an explanation when no valid effective interval exists", () => {

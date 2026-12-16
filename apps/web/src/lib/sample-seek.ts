@@ -22,8 +22,10 @@ export function sampleSeekTarget(
   startMs: number | null,
   mediaReady: boolean,
   readyState: number,
+  sampleReady = true,
 ): number | null {
   if (!pendingSampleId || pendingSampleId !== sampleId) return null;
+  if (!sampleReady) return null;
   if (startMs === null || !Number.isFinite(startMs) || startMs < 0) return null;
   if (!mediaReady || readyState < 1) return null;
   return startMs;

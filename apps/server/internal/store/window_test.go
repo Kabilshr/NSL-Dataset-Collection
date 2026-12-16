@@ -325,6 +325,37 @@ func TestExportExcludesUntrustedOrOverlappingReviewed(t *testing.T) {
 	}
 }
 
+func TestExportExcludesMalformedAndOutOfSourceIntervals(t *testing.T) {
+	st, sess := fixture(t)
+	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/x/source/source.webm", DurationMs: ptrInt64(9000),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inverted := insertSampleWithNoWindow(t, st, sess.ID, 1, 1, "reviewed", 3000, 2000)
+	if _, err := st.DB().ExecContext(ctx,
+		`UPDATE samples SET attempt_start_ms=1000, attempt_end_ms=4000 WHERE id=?`, inverted); err != nil {
+		t.Fatal(err)
+	}
+	outOfSource := insertSampleWithNoWindow(t, st, sess.ID, 0, 1, "reviewed", 5000, 9001)
+
+	rows, excluded, err := st.ExportCandidates(ctx, store.ExportFilters{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 0 {
+		t.Fatalf("malformed source intervals were export candidates: %+v", rows)
+	}
+	reasons := make(map[string]string, len(excluded))
+	for _, item := range excluded {
+		reasons[item.SampleID] = item.Reason
+	}
+	if reasons[inverted] != "invalid boundary interval" || reasons[outOfSource] != "boundary outside source duration" {
+		t.Fatalf("malformed intervals need explicit exclusion reasons: %+v", excluded)
+	}
+}
+
 func TestResetFailsWhenProposalOutsideWindow(t *testing.T) {
 	st, sample := editorFixture(t)
 	ctx := context.Background()
@@ -338,6 +369,86 @@ func TestResetFailsWhenProposalOutsideWindow(t *testing.T) {
 	after, _ := st.GetSample(ctx, sample.ID)
 	if after.Version != sample.Version || *after.StartMs != 1000 || *after.EndMs != 4000 {
 		t.Fatalf("reset mutated the sample: %+v", after.Sample)
+	}
+}
+
+func TestAnchorWindowsExcludeNegativeTimelineTimestamps(t *testing.T) {
+	st, sessionID := blankSessionFixture(t)
+	ctx := context.Background()
+	label, rep1, rep2 := 1, 1, 2
+	negative := int64(-50)
+	negativeEvent, _, err := st.AppendEvent(ctx, store.Event{
+		SessionID: sessionID, Seq: 1, ClientEventID: "neg-1", Type: "next",
+		ClientWallMs: 1, LabelOrdinal: &label, RepetitionIndex: &rep1, ClientMediaMs: &negative,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	positive := int64(8815)
+	positiveEvent, _, err := st.AppendEvent(ctx, store.Event{
+		SessionID: sessionID, Seq: 2, ClientEventID: "pos-2", Type: "next",
+		ClientWallMs: 1, LabelOrdinal: &label, RepetitionIndex: &rep2, ClientMediaMs: &positive,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	windows, err := st.AnchorWindows(ctx, sessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := windows[negativeEvent.ID]; ok {
+		t.Fatalf("negative anchor timestamp entered proposal anchoring: %+v", windows)
+	}
+	got, ok := windows[positiveEvent.ID]
+	if !ok || got.Start != 0 || got.End != positive {
+		t.Fatalf("positive anchor window = %+v (ok=%v), want 0-%d", got, ok, positive)
+	}
+}
+
+func TestRepairBoundariesUsesCanonicalCompletionBoundary(t *testing.T) {
+	st, sessionID := blankSessionFixture(t)
+	ctx := context.Background()
+	dur := int64(22000)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sessionID, Kind: "source", RelPath: "sessions/x/source/source.webm",
+		DurationMs: &dur, Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	label, rep1, rep2 := 1, 1, 2
+	firstEnd, completion, secondEnd := int64(4693), int64(4694), int64(8815)
+	events := []store.Event{
+		{SessionID: sessionID, Seq: 1, ClientEventID: "e1", Type: "next", ClientWallMs: 1, LabelOrdinal: &label, RepetitionIndex: &rep1, ClientMediaMs: &firstEnd},
+		{SessionID: sessionID, Seq: 2, ClientEventID: "e2", Type: "repetition_done", ClientWallMs: 1, LabelOrdinal: &label, RepetitionIndex: &rep1, ClientMediaMs: &completion},
+		{SessionID: sessionID, Seq: 3, ClientEventID: "e3", Type: "next", ClientWallMs: 1, LabelOrdinal: &label, RepetitionIndex: &rep2, ClientMediaMs: &secondEnd},
+	}
+	for _, ev := range events {
+		if _, _, err := st.AppendEvent(ctx, ev); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := st.RepairBoundaries(ctx, sessionID); err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := st.ListSamples(ctx, sessionID, "", "", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRep := map[int]store.Sample{}
+	for _, s := range list {
+		byRep[s.RepetitionIndex] = s
+	}
+	first, second := byRep[1], byRep[2]
+	if first.StartMs == nil || first.EndMs == nil || *first.StartMs != 0 || *first.EndMs != firstEnd {
+		t.Fatalf("first repaired interval = %+v, want 0-%d", first, firstEnd)
+	}
+	if second.StartMs == nil || second.EndMs == nil || *second.StartMs != completion || *second.EndMs != secondEnd {
+		t.Fatalf("second repaired interval = %+v, want %d-%d", second, completion, secondEnd)
+	}
+	if second.AttemptStartMs == nil || *second.AttemptStartMs != completion ||
+		second.EditWindowStartMs == nil || *second.EditWindowStartMs != completion ||
+		second.EditWindowEndMs == nil || *second.EditWindowEndMs != secondEnd {
+		t.Fatalf("second repaired windows = %+v, want %d-%d", second, completion, secondEnd)
 	}
 }
 

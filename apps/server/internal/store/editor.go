@@ -619,7 +619,7 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 				`UPDATE samples SET start_ms=?, end_ms=?, state=?, negative_class=?, note=?, corrected_label=?,
 				 auto_start_ms=?, auto_end_ms=?, attempt_start_ms=?, attempt_end_ms=?,
 				 start_source=?, end_source=?, processing_state=?,
-				 edit_source=COALESCE(NULLIF(?,''), edit_source), version=version+1, updated_at_ms=? WHERE id=?`,
+				 edit_source=COALESCE(NULLIF(?,''), edit_source), updated_at_ms=? WHERE id=?`,
 				ns, ne, st, neg, note, lbl,
 				nullAny(entryNullInt(e, "autoStart", curAutoStart)), nullAny(entryNullInt(e, "autoEnd", curAutoEnd)),
 				nullAny(entryNullInt(e, "attemptStart", curAttemptStart)), nullAny(entryNullInt(e, "attemptEnd", curAttemptEnd)),
@@ -945,7 +945,7 @@ func (s *Store) validateHistoryEntriesTx(ctx context.Context, tx *sql.Tx, sessio
 				return sourceErr
 			}
 		}
-		if restoreActive || c.restoreReviewed {
+		if restoreActive || c.restoreReviewed || (historyActiveState(c.targetState) && c.boundsChanged) {
 			anyRestore = true
 		}
 		checks = append(checks, c)
@@ -1016,7 +1016,30 @@ func (s *Store) validateHistoryEntriesTx(ctx context.Context, tx *sql.Tx, sessio
 
 	for _, c := range checks {
 		restoreActive := historyActiveState(c.targetState) && !historyActiveState(c.currentState)
-		if !restoreActive && !c.restoreReviewed {
+		if !restoreActive && !c.restoreReviewed && !(historyActiveState(c.targetState) && c.boundsChanged) {
+			continue
+		}
+		// History can restore older, unbounded or out-of-window legacy values,
+		// including undoing an explicit repair. Preserve those audited states,
+		// but never let a bounded active interval claim protected footage.
+		if !restoreActive && !c.restoreReviewed && c.boundsChanged {
+			if !c.ns.Valid || !c.ne.Valid {
+				continue
+			}
+			proj, err := loadProjection(c.sessionID)
+			if err != nil {
+				return err
+			}
+			if historyProjectionOverlaps(proj, c.id, c.ns.Int64, c.ne.Int64) {
+				return fmt.Errorf("%w: active samples must not overlap", ErrAnnotationConflict)
+			}
+			rejected, err := overlapsRejectedAttempt(ctx, tx, c.sessionID, c.ns.Int64, c.ne.Int64)
+			if err != nil {
+				return err
+			}
+			if rejected {
+				return fmt.Errorf("%w: interval overlaps a protected rejected attempt", ErrAnnotationConflict)
+			}
 			continue
 		}
 		if !c.ns.Valid || !c.ne.Valid {

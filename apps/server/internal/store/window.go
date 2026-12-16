@@ -47,7 +47,49 @@ type sessionTimeline struct {
 	anchorMs   map[string]int64
 }
 
-const timelineBoundaryTypes = `'next','repeat','skip','repetition_done','error','label_dismissed'`
+func timelineAnchorType(typ string) bool {
+	switch typ {
+	case "next", "repeat", "skip":
+		return true
+	default:
+		return false
+	}
+}
+
+func timelineBoundaryType(typ string) bool {
+	switch typ {
+	case "next", "repeat", "skip", "repetition_done", "error", "label_dismissed":
+		return true
+	default:
+		return false
+	}
+}
+
+// AnchorWindow is the canonical preceding-boundary interval for an accepted
+// anchor event. Bounds are half-open [Start, End) in the event capture clock.
+type AnchorWindow struct {
+	Start int64
+	End   int64
+}
+
+// AnchorWindows derives canonical capture predecessor bounds for every anchor
+// event in one session, keyed by event id. It uses the same media-time
+// ordering, boundary event types and strictly preceding half-open rule as
+// trusted edit windows so new proposals and persisted attempt bounds cannot
+// drift outside video that can belong to the repetition.
+func (s *Store) AnchorWindows(ctx context.Context, sessionID string) (map[string]AnchorWindow, error) {
+	tl, err := loadSessionTimeline(ctx, s.db, sessionID)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]AnchorWindow, len(tl.anchorMs))
+	for id := range tl.anchorMs {
+		if start, end, ok := tl.anchorBounds(id); ok {
+			out[id] = AnchorWindow{Start: start, End: end}
+		}
+	}
+	return out, nil
+}
 
 func loadSessionTimeline(ctx context.Context, q queryer, sessionID string) (*sessionTimeline, error) {
 	rows, err := q.QueryContext(ctx,
@@ -66,16 +108,17 @@ func loadSessionTimeline(ctx context.Context, q queryer, sessionID string) (*ses
 		if err := rows.Scan(&id, &typ, &ms); err != nil {
 			return nil, err
 		}
-		switch typ {
-		case "next", "repeat", "skip":
+		if ms < 0 {
+			// A negative capture-clock timestamp is not a valid source-axis
+			// anchor or boundary predecessor.
+			continue
+		}
+		if timelineAnchorType(typ) {
 			tl.anchorMs[id] = ms
 		}
-		switch typ {
-		case "next", "repeat", "skip", "repetition_done", "error", "label_dismissed":
-			if !seen[ms] {
-				seen[ms] = true
-				tl.boundaries = append(tl.boundaries, ms)
-			}
+		if timelineBoundaryType(typ) && !seen[ms] {
+			seen[ms] = true
+			tl.boundaries = append(tl.boundaries, ms)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -85,10 +128,10 @@ func loadSessionTimeline(ctx context.Context, q queryer, sessionID string) (*ses
 	return tl, nil
 }
 
-// captureWindow returns the timeline interval for the sample's accepted anchor:
-// the nearest preceding timeline boundary up to the anchor event. It mirrors
-// boundary repair/proposal semantics and refuses implausibly short windows.
-func (t *sessionTimeline) captureWindow(anchorEventID string) (int64, int64, bool) {
+// anchorBounds returns the nearest timeline boundary strictly preceding the
+// anchor event's positive capture time, plus the anchor time. Equal-time
+// completion events share one boundary instant after deduplication.
+func (t *sessionTimeline) anchorBounds(anchorEventID string) (int64, int64, bool) {
 	if t == nil || anchorEventID == "" {
 		return 0, 0, false
 	}
@@ -101,7 +144,15 @@ func (t *sessionTimeline) captureWindow(anchorEventID string) (int64, int64, boo
 	if idx > 0 {
 		prev = t.boundaries[idx-1]
 	}
-	if prev >= anchor || anchor-prev < 200 {
+	return prev, anchor, true
+}
+
+// captureWindow returns the timeline interval for the sample's accepted anchor:
+// the nearest preceding timeline boundary up to the anchor event. It mirrors
+// boundary repair/proposal semantics and refuses implausibly short windows.
+func (t *sessionTimeline) captureWindow(anchorEventID string) (int64, int64, bool) {
+	prev, anchor, ok := t.anchorBounds(anchorEventID)
+	if !ok || prev >= anchor || anchor-prev < 200 {
 		return 0, 0, false
 	}
 	return prev, anchor, true

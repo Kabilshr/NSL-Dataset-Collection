@@ -4,6 +4,33 @@ Accepted: React/Vite/Bun, Go, SQLite, FFmpeg, on-demand Python/uv/MediaPipe; loc
 configurable external storage; three parallel development subagents by default; one
 processing worker by default; no fixed trimming.
 
+## Review interval initialization and trim saves (2026-12-17)
+
+- Keep integer, half-open source intervals. A 1 ms difference between two
+  recorded events is represented as recorded; no boundary tolerance or
+  artificial offset is applied. Proposal generation must respect the same
+  verified capture bounds as annotation validation.
+- A valid intersection of stored positive bounds and a verified edit window
+  initializes only the editor draft. The store keeps the original saved and
+  automatic boundaries until an explicit approval or actual user trim.
+- Slider release and numeric blur save changed valid user bounds through the
+  existing optimistic revision API. Navigation and approval respect pending
+  saves. Autosave neither approves nor starts rendering.
+- Status actions are disabled while any save or serialized status write is
+  pending, and the handler checks the same guard before issuing a mutation.
+- Undo/Redo revalidates active boundary restores against current active
+  intervals and rejected attempts, including bounds changes that leave the
+  sample active; legacy unbounded repair history remains inspectable.
+- Loop-on playback requires a valid resolved interval at every play entry
+  point, including the browser's native controls.
+- Export and explicit processing eligibility validate canonical source bounds,
+  trusted windows, active overlap and rejected-attempt protection. Processing
+  also requires active training and retention consent; it must not enqueue a
+  clip for a row that export would reject on integrity or consent grounds.
+- Active automatic UNKNOWN coverage is excluded from interval-overlap
+  comparisons; manual negatives remain source-, overlap- and rejection-
+  constrained. Undo appends exactly one new shared annotation revision.
+
 ## Recording pause and quality monitoring (2026-12-16)
 
 - Preserve a single recorder/container across native pause, resume and

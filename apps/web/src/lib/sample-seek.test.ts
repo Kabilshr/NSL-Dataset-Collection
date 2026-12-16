@@ -18,6 +18,8 @@ describe("selected sample seek coordination", () => {
     expect(sampleSeekTarget("a", "a", 1200, true, 0)).toBeNull();
     expect(sampleSeekTarget(null, "a", 1200, true, 1)).toBeNull();
     expect(sampleSeekTarget("a", "a", Number.NaN, true, 1)).toBeNull();
+    expect(sampleSeekTarget("a", "a", 1200, true, 1, false)).toBeNull();
+    expect(sampleSeekTarget("a", "a", 1200, true, 1, true)).toBe(1200);
   });
 
   it("does not fabricate a target for missing bounds", () => {

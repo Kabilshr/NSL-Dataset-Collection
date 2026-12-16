@@ -96,6 +96,17 @@ describe("derived edit window", () => {
       .toBe("fixed");
   });
 
+  it("fails closed on 0/null/NaN source duration even with derived fields", () => {
+    for (const duration of [0, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const window = sampleEditWindow(sample({
+        editWindowStartMs: 0, editWindowEndMs: 4000, editWindowSource: "attempt",
+      }), duration);
+      expect(window.kind).toBe("unavailable");
+      expect(windowLimits(window)).toBeNull();
+      expect(windowFeedback(window)).toContain("No verified source duration");
+    }
+  });
+
   it("keeps selection validation and window membership in one decision", () => {
     const window = sampleEditWindow(sample({
       editWindowStartMs: 500, editWindowEndMs: 2500, editWindowSource: "attempt",
@@ -104,6 +115,8 @@ describe("derived edit window", () => {
     expect(selectionValidInWindow(window, 400, 2400, 10_000)).toBe(false);
     expect(selectionValidInWindow(window, 600, 2600, 10_000)).toBe(false);
     expect(selectionValidInWindow(window, 600, 2400, 2000)).toBe(false);
+    expect(selectionValidInWindow(window, 600, 2400, 0)).toBe(false);
+    expect(selectionValidInWindow(window, 600, 2400, Number.NaN)).toBe(false);
     expect(selectionValidInWindow(sampleEditWindow(sample({ startMs: undefined, endMs: undefined }), 10_000), 0, 1, 10_000))
       .toBe(false);
   });

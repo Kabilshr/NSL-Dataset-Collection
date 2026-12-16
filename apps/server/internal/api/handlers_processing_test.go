@@ -100,6 +100,10 @@ func countJobs(t *testing.T, h *harness, kind string) int {
 func TestProcessCoversAllSamplesBeyondPageLimit(t *testing.T) {
 	h := newHarness(t)
 	sess := newSyntheticSession(t, h, "sign_id,label_ne\nS1,क\n", 1)
+	if _, err := h.st.DB().ExecContext(context.Background(),
+		`UPDATE media_assets SET duration_ms=501000 WHERE session_id=? AND kind='source'`, sess.ID); err != nil {
+		t.Fatal(err)
+	}
 	const total = 501
 	for i := 0; i < total; i++ {
 		insertSample(t, h, sess.ID, i+1, 1, "reviewed", int64(i*1000), int64(i*1000+500), "")
@@ -147,6 +151,42 @@ func TestProcessRequeuesStaleProcessingState(t *testing.T) {
 	}
 	if got := countJobs(t, h, "export_sample_clip"); got != 1 {
 		t.Fatalf("clip jobs = %d, want 1", got)
+	}
+}
+
+func TestProcessExcludesMalformedSourceIntervals(t *testing.T) {
+	h := newHarness(t)
+	sess := newSyntheticSession(t, h, "sign_id,label_ne\nS1,क\n", 1)
+	inverted := insertSample(t, h, sess.ID, 1, 1, "reviewed", 4000, 3000, "")
+	if _, err := h.st.DB().ExecContext(context.Background(),
+		`UPDATE samples SET attempt_start_ms=2500, attempt_end_ms=5000 WHERE id=?`, inverted); err != nil {
+		t.Fatal(err)
+	}
+	outOfSource := insertSample(t, h, sess.ID, 0, 1, "reviewed", 9000, 11000, "idle")
+
+	_, response := processResponse(t, h, sess.ID, map[string]any{
+		"scope": "approved", "includeNegative": true,
+	})
+	if response["eligible"] != float64(0) || response["queued"] != float64(0) {
+		t.Fatalf("malformed intervals were processed: %+v", response)
+	}
+	if got := countJobs(t, h, "export_sample_clip"); got != 0 {
+		t.Fatalf("malformed intervals enqueued %d clip jobs", got)
+	}
+	excluded, ok := response["excluded"].([]any)
+	if !ok || len(excluded) != 2 {
+		t.Fatalf("expected both malformed samples to be excluded: %+v", response)
+	}
+	gotIDs := map[string]bool{}
+	for _, item := range excluded {
+		entry, ok := item.(map[string]any)
+		if !ok || entry["reason"] == "" {
+			t.Fatalf("missing integrity exclusion reason: %+v", item)
+		}
+		gotIDs[entry["id"].(string)] = true
+	}
+	if !gotIDs[inverted] || !gotIDs[outOfSource] {
+		t.Fatalf("unexpected excluded samples: %+v", excluded)
 	}
 }
 

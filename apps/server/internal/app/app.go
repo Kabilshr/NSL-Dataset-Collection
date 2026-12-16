@@ -285,31 +285,27 @@ func (a *App) proposeBoundaries(ctx context.Context, j store.Job) error {
 		}
 		return nil
 	}
-	events, err := a.Store.ListEvents(ctx, p.SessionID)
+	anchorWindows, err := a.Store.AnchorWindows(ctx, p.SessionID)
 	if err != nil {
 		return err
 	}
-	byKey := map[string]store.Sample{}
-	for _, s := range pending {
-		byKey[fmt.Sprintf("%d:%d", s.LabelOrdinal, s.RepetitionIndex)] = s
-	}
 	anchors := []boundary.Anchor{}
 	anchorSample := []string{}
-	prevMs := int64(0)
-	for _, e := range events {
-		if e.Type == "error" && e.LabelOrdinal != nil && e.ClientMediaMs != nil {
-			// A rejected attempt is its own interval; the next accepted anchor
-			// must start after it, never at the beginning of the session.
-			prevMs = *e.ClientMediaMs
+	for _, s := range pending {
+		if s.LabelOrdinal <= 0 || s.AnchorEventID == "" {
+			continue
 		}
-		if (e.Type == "next" || e.Type == "repeat") && e.LabelOrdinal != nil && e.RepetitionIndex != nil && e.ClientMediaMs != nil {
-			key := fmt.Sprintf("%d:%d", *e.LabelOrdinal, *e.RepetitionIndex)
-			if s, ok := byKey[key]; ok {
-				anchors = append(anchors, boundary.Anchor{TMs: *e.ClientMediaMs, Type: e.Type, StartMs: prevMs})
-				anchorSample = append(anchorSample, s.ID)
-			}
-			prevMs = *e.ClientMediaMs
+		// Bind each proposal to the sample's persisted anchor event. Duplicate
+		// same-key next/repeat events do not create new rows (ON CONFLICT DO
+		// NOTHING keeps the first anchor_event_id), so matching by label and
+		// repetition could propose a different interval than the row's verified
+		// window. Anchorless or non-positive anchors stay pending.
+		window, ok := anchorWindows[s.AnchorEventID]
+		if !ok {
+			continue
 		}
+		anchors = append(anchors, boundary.Anchor{TMs: window.End, StartMs: window.Start})
+		anchorSample = append(anchorSample, s.ID)
 	}
 	if _, featuresErr := a.Store.Asset(ctx, p.SessionID, "features", ""); featuresErr != nil && a.Vision.Available() && a.Vision.ModelsPresent() {
 		// Defer to the worker; extraction re-enqueues proposal analysis.

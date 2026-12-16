@@ -69,6 +69,26 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 		mapStoreError(w, err)
 		return
 	}
+	// Processing is an explicit operation, but it must not make malformed or
+	// out-of-source reviewed rows look ready or enqueue cuts for invalid bounds.
+	// Reuse export's boundary/window/overlap/rejected-attempt and active
+	// training/retention consent validation.
+	validated, integrityExcluded, err := s.App.Store.ExportCandidates(ctx, store.ExportFilters{
+		SessionIDs:    []string{sessionID},
+		IncludeStates: []string{"reviewed"},
+	})
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	validatedIDs := make(map[string]bool, len(validated))
+	for _, candidate := range validated {
+		validatedIDs[candidate.ID] = true
+	}
+	integrityReasons := make(map[string]string, len(integrityExcluded))
+	for _, item := range integrityExcluded {
+		integrityReasons[item.SampleID] = item.Reason
+	}
 	activeClips, activeLandmarks, err := s.App.Store.ActiveProcessingSampleIDs(ctx)
 	if err != nil {
 		mapStoreError(w, err)
@@ -95,6 +115,14 @@ func (s *Server) handleProcess(w http.ResponseWriter, r *http.Request) {
 		}
 		if smp.StartMs == nil || smp.EndMs == nil {
 			excluded = append(excluded, map[string]any{"id": smp.ID, "reason": "missing boundary"})
+			continue
+		}
+		if !validatedIDs[smp.ID] {
+			reason := integrityReasons[smp.ID]
+			if reason == "" {
+				reason = "annotation failed integrity checks"
+			}
+			excluded = append(excluded, map[string]any{"id": smp.ID, "reason": reason})
 			continue
 		}
 		eligible++

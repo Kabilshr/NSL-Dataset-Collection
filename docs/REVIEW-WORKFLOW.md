@@ -16,21 +16,25 @@ approves a sample.
 ## Reviewing a sample
 
 1. In Review, open a completed recording and select the sign repetition.
-   Automatic boundaries populate the start and end when available.
+   When saved bounds cross a verified window edge, Start and End initially show
+   their intersection with that window. Opening or selecting a sample does not
+   save this adjustment or approve the sample.
 2. Adjust either handle or enter precise **Start (ms)** and **End (ms)**.
    These values are absolute source timestamps. End must be greater than start
    and remain inside the sample's verified edit window and recording. The
-   selected duration is end minus start. If the provenance window is missing or
-   invalid, boundary expansion and approval are unavailable.
+   selected duration is end minus start. Release the slider or leave a numeric
+   field to save a valid changed interval. If the provenance window is missing
+   or invalid, eligible saved footage remains available for inspection, but
+   editing and approval are unavailable.
 3. Use the source controls to inspect the recording or **Play Selection** to
    seek to the start and play the chosen interval. **Loop** repeats only that
    interval. Check the hands, face and shoulders; the end of hand motion does
    not always end the sign. The segmented overview is for navigation and
    inspection only; the range control is the only boundary gesture.
-4. Click **Approve & Next**. The editor saves changed boundaries, approves
-   the resulting version, and opens the next unapproved repetition. Approved
-   signs remain selectable for correction. A failed save or approval leaves
-   the current sign selected and shows the error.
+4. Click **Approve & Next**. The editor waits for a pending save, approves the
+   displayed interval at the resulting version, and opens the next unapproved
+   repetition. Approved signs remain selectable for correction. A failed save
+   or approval leaves the current sign selected and shows the error.
 
 Writes are optimistic: the client sends `expectedVersion`. A stale review receives
 `409 version_conflict` and must reload; nothing is silently overwritten.
@@ -111,7 +115,10 @@ its own transaction. Nothing is approved and no media is processed.
 ## Uncertainty
 
 Every proposal stores `confidence` (0–1), `uncertaintyMs`, `algorithmVersion`
-and the anchor event ID. This provenance remains in the existing records.
+and the anchor event ID. New proposals use the stored anchor and the same
+preceding capture event as the verified edit window. Source time uses integer
+milliseconds and half-open intervals, so adjacent intervals can share an
+endpoint. This provenance remains in the existing records.
 Without features, proposals are anchor-only at confidence ≤ 0.3. Always
 preview before approving.
 

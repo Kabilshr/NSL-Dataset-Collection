@@ -1391,6 +1391,18 @@ td { padding: 8px; border-bottom: 1px solid var(--border); vertical-align: top; 
   padding-inline: 8px;
   font-size: 12px;
 }
+/* Reserve the wider Pause label in both states so Play/Pause never reflows
+   the playback toolbar (documented Play/Pause width contract). */
+.review-source-toggle {
+  display: inline-grid;
+  place-items: center;
+}
+.review-source-toggle > span {
+  grid-area: 1 / 1;
+}
+.review-source-toggle-sizer {
+  visibility: hidden;
+}
 .review-source-selection { white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 .review-overview {

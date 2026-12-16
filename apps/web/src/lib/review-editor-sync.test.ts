@@ -2,6 +2,7 @@ import { describe, expect, it } from "bun:test";
 import type { Sample, SampleDetail } from "@nsl/contracts";
 import {
   bulkRefreshSelectionId,
+  bulkTrimAllowed,
   mergeSampleDetail,
   reviewEditControls,
   selectionStartPlan,
@@ -88,6 +89,19 @@ describe("bulk refresh selection guard", () => {
     expect(bulkRefreshSelectionId("a", "a", 7, 8, 2, 2)).toBeNull();
     expect(bulkRefreshSelectionId("a", "a", 7, 7, 2, 3)).toBeNull();
   });
+
+  it("guards bulk launch and same-id refresh against dirty, pending or failed editor state", () => {
+    expect(bulkTrimAllowed({ dirty: false, pending: false, failed: false })).toBe(true);
+    expect(bulkTrimAllowed({ dirty: true, pending: false, failed: false })).toBe(false);
+    expect(bulkTrimAllowed({ dirty: false, pending: true, failed: false })).toBe(false);
+    expect(bulkTrimAllowed({ dirty: false, pending: false, failed: true })).toBe(false);
+
+    const clean = { dirty: false, pending: false, failed: false };
+    expect(bulkRefreshSelectionId("a", "a", 7, 7, 2, 2, clean)).toBe("a");
+    expect(bulkRefreshSelectionId("a", "a", 7, 7, 2, 2, { ...clean, dirty: true })).toBeNull();
+    expect(bulkRefreshSelectionId("a", "a", 7, 7, 2, 2, { ...clean, pending: true })).toBeNull();
+    expect(bulkRefreshSelectionId("a", "a", 7, 7, 2, 2, { ...clean, failed: true })).toBeNull();
+  });
 });
 
 describe("terminal sample editing controls", () => {
@@ -104,6 +118,7 @@ describe("terminal sample editing controls", () => {
         editDisabled: true,
         sliderDisabled: true,
         approveDisabled: true,
+        hasTrustedDuration: true,
       });
     });
   }
@@ -119,6 +134,7 @@ describe("terminal sample editing controls", () => {
       editDisabled: false,
       sliderDisabled: false,
       approveDisabled: false,
+      hasTrustedDuration: true,
     });
   });
 
@@ -133,6 +149,39 @@ describe("terminal sample editing controls", () => {
       editDisabled: true,
       sliderDisabled: true,
       approveDisabled: true,
+      hasTrustedDuration: false,
+    });
+  });
+
+  it("disables interval editing and approval without trusted duration or an editable intersection", () => {
+    for (const durationMs of [0, Number.NaN]) {
+      const controls = reviewEditControls(sample("a"), {
+        saving: false,
+        trustedWindow: true,
+        hasLimits: true,
+        selectionValid: true,
+        durationMs,
+        editable: true,
+      });
+      expect(controls).toEqual({
+        editDisabled: true,
+        sliderDisabled: true,
+        approveDisabled: true,
+        hasTrustedDuration: false,
+      });
+    }
+    expect(reviewEditControls(sample("a"), {
+      saving: false,
+      trustedWindow: true,
+      hasLimits: true,
+      selectionValid: false,
+      durationMs: 10_000,
+      editable: false,
+    })).toEqual({
+      editDisabled: true,
+      sliderDisabled: true,
+      approveDisabled: true,
+      hasTrustedDuration: true,
     });
   });
 });

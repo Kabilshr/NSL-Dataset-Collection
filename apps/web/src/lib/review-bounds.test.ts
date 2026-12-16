@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { parseMilliseconds, validSelection } from "./review-bounds";
+import { parseMilliseconds, trustedSourceDurationMs, validSelection } from "./review-bounds";
 
 describe("review bounds parsing", () => {
   it("accepts whole non-negative safe integers", () => {
@@ -16,14 +16,23 @@ describe("review bounds parsing", () => {
     expect(parseMilliseconds(String(Number.MAX_SAFE_INTEGER + 1))).toBeNull();
   });
 
-  it("requires a start before an end within the known source duration", () => {
+  it("trusts only a stable positive integer source duration", () => {
+    expect(trustedSourceDurationMs(48_128)).toBe(48_128);
+    for (const value of [0, -1, null, undefined, Number.NaN, Number.POSITIVE_INFINITY, 1.5, "48000"]) {
+      expect(trustedSourceDurationMs(value)).toBeNull();
+    }
+  });
+
+  it("requires a start before an end within a trusted source duration", () => {
     expect(validSelection(0, 4500, 24_000)).toBe(true);
     expect(validSelection(600, 7500, 24_000)).toBe(true);
-    expect(validSelection(0, 4500, 0)).toBe(true);
     expect(validSelection(4500, 4500, 24_000)).toBe(false);
     expect(validSelection(5000, 4500, 24_000)).toBe(false);
     expect(validSelection(0, 25_000, 24_000)).toBe(false);
     expect(validSelection(null, 4500, 24_000)).toBe(false);
     expect(validSelection(0, null, 24_000)).toBe(false);
+    for (const duration of [0, null, undefined, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(validSelection(0, 4500, duration as number)).toBe(false);
+    }
   });
 });

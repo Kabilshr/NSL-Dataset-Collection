@@ -1,5 +1,242 @@
 # Project state
 
+## Review interval initialization, playback and trim persistence (2026-12-17)
+
+- The researcher reports that manual Review Editor testing now works in Google
+  Chrome. This is user-reported acceptance, distinct from the synthetic browser
+  and backend verification below. After the interrupted session, the current
+  working tree remains uncommitted; verification is being resumed without a
+  playback rewrite. The pre-existing `opencode.jsonc` remains outside scope.
+- The resumed read-only audit confirmed local `main` at `26877c8`, no staged
+  changes, 34 modified files and four untracked source/test files; `opencode.jsonc`
+  is the pre-existing protected edit. The 2026-12-17 diff is the Review Editor
+  repair summarized below. `git diff --check` passes. No research data was
+  accessed in this phase.
+- Focused backend subagent verification reports sequential passing store tests
+  for canonical proposals/repair, provenance, overlap/rejection and history,
+  app proposal tests, plus export/consistency/Explorer API tests. These are
+  agent-reported results, not a coordinator rerun. Focused Google Chrome flows
+  have now passed initial selection 4/4, playback/looping 16/16 (excluding the
+  precision case), and trimming/autosave 13/13. The unchanged 20-cycle
+  color-phase case failed 1/1 with 7 sampled marker mismatches, 15 ms maximum
+  end overshoot and no reported seeking frames. A fresh full direct Chrome
+  run completed 65/67 in 8.5 minutes. The MVP export color and corrected
+  same-segment overview cases passed. Failures: strict packet-PTS monotonicity
+  in actual-camera one-pause continuity and the unchanged marker-phase
+  assertion (15 ms maximum loop overshoot). An earlier attempt reached 33/67
+  before the outer 300 s shell watchdog terminated it; no Playwright timeout
+  or assertion was changed. Full served Chrome completed 66/67 in 7.5 minutes;
+  only the same marker-phase assertion failed (red pixels at rVFC 11976–11984
+  ms when the oracle expects blue). Its other cases passed, including the
+  one-pause continuity case. The direct-only packet-PTS failure remains
+  unclassified; no product defect was reproduced from it.
+- The independent read-only reviewer identified four integrity risks. Synthetic
+  Go tests reproduced three: export accepted an inverted positive and an
+  out-of-source negative; processing enqueued both malformed samples; Undo
+  advanced the annotation version from 3 to 5 instead of the next version 4.
+  Export and processing now exclude malformed/source-out-of-range intervals
+  with reasons, and Undo appends one contiguous revision. The focused regressions
+  pass. Processing reuses export integrity validation, including active
+  training/retention consent checks, without changing export policy.
+- A focused served-Chrome regression confirms the status-reload race is guarded:
+  Reload remains disabled while a trim autosave is pending and becomes available
+  after the write settles; the refreshed editor displays the saved 1100 ms
+  boundary. Its first attempt used stale `apps/web/dist` and was not valid
+  product evidence; after rebuilding the current UI bundle, the corrected
+  regression passed 1/1. The code/test/docs changes remain uncommitted.
+- The first integrated `bun run test` after these fixes found an export-path
+  overlap false positive: it treated automatic UNKNOWN coverage as a conflicting
+  annotation, so a synthetic approved clip remained unqueued. The shared
+  exclusion check now ignores only active automatic UNKNOWN coverage (matching
+  the editor overlap rule), while preserving manual-negative checks. The
+  synthetic export test passed in isolation (3.15 s); legacy missing-duration
+  and malformed-boundary store tests also passed. The first full rerun exposed
+  that consent revocation must be applied after local processing for its
+  export-revocation assertion; the fixture now processes while consent is
+   active, then revokes before export. A follow-up assertion now also verifies
+   processing excludes this sample after revocation; focused
+   `TestExportExcludesAfterConsentRevocation` passed (1.42 s).
+- Final-tree sequential verification passed `bun run test` (contracts,
+  typecheck, all Go tests, vet, 510 web tests / 3222 assertions),
+  `bun run build` (with the existing Vite chunking warning), and
+  `bun run qa:recovery` (13/13 / 78 assertions). Four focused Google Chrome
+  tests for pending status/reload, navigation flush and version-conflict
+  correction passed (4/4). Final-tree direct Google Chrome completed 67/68 in
+  5.0 minutes; only the unchanged precision marker-phase assertion failed,
+  again sampling a red marker at rVFC media time 11984 ms where the oracle
+  expects blue. The direct one-pause continuity case passed, so its earlier
+   direct-only failure remains unclassified. Final-tree served Chrome
+   completed 67/68 in 5.5 minutes; the same sole precision assertion failed
+   with red marker pixels at rVFC 11984 ms. Its other 67 cases passed,
+   including the status-reload race test.
+- The first resumed `bun run test` passed contracts, typecheck, vet and 510 web
+  tests (3222 assertions), but Go failed
+  `TestExportRoundTripWithExactCutAndPrivacy`: the synthetic export remained
+  queued when the test's shared 25-second deadline expired. Backend focused
+  verification was running concurrently, so resource contention is possible
+  but unproven. Build and recovery did not run in that chained invocation.
+- The failed export test passed alone (`go test ./internal/api -run
+  '^TestExportRoundTripWithExactCutAndPrivacy$' -count=1 -v`, 1.84 s). A
+  subsequent sequential `bun run test`, `bun run build`, and
+  `bun run qa:recovery` passed: 510 web tests / 3222 assertions, Go tests,
+  vet, contracts, typecheck, and 13 recovery tests / 78 assertions. The
+  previous export timeout's cause is still unproven. The subsequent direct
+  Chrome suite completed; its failures are detailed below.
+- The resumed full direct Google Chrome suite finished 63/66. Exact initial
+  intervals, intentional Water trim persistence/reload, pointer and keyboard
+  autosave, stale-version and overlap conflict handling, source-end looping,
+  and sample switching while looping passed. Failures were the MVP exported
+  clip color assertion, same-current overview no-write assertion, and the
+  20-cycle marker-phase assertion (five red pixel reads against 11,984 ms
+  frame timestamps immediately before the 12,000 ms color transition).
+  The MVP color assertion did not reproduce in served Chrome and is unclassified;
+  the no-write setup was corrected and passed focused served Chrome. The marker
+  assertion remains unclassified and unchanged.
+- Final independent review identified potential history-validation and
+  status-action/autosave races that could affect annotation integrity. Focused
+  synthetic reproductions have been requested before any product changes.
+- Served Chrome completed 64/66. The same-segment no-write test inadvertently
+  blurred a valid changed End field while moving focus to Start; that blur
+  legitimately autosaves. Its setup now passes through invalid values before
+  forming the same last-valid unsaved interval, retaining all no-write checks.
+  The 20-cycle marker phase check also failed near the 12,000 ms color
+  transition; no playback code was changed or result reclassified.
+- A synthetic Go regression reproduced active-boundary Undo restoring an
+  overlap (the old code returned success). History validation now refuses
+  bounded active-state restores that overlap another active annotation or a
+  rejected attempt. `go test ./internal/store -count=1` passed after the change;
+  undo of legacy unbounded/out-of-window repair remains supported and is not
+  claimed to enforce a trusted window for those historic values.
+- A focused served Chrome regression reproduced the status race: after a
+  pending trim save and a draft revert, “Mark reviewed” remained enabled.
+  Status actions now remain unavailable while an autosave is pending, with
+  a matching synchronous guard. The regression passed after the change.
+  The 20-cycle phase assertion remains unresolved. At the time of that entry,
+  full browser gates had not yet been rerun after the fixes; a fresh direct run
+  is underway in the resumed session.
+- After the reproduced history and status fixes, `bun run test` passed (510
+  web tests / 3222 assertions, all Go tests, vet, contracts and typecheck),
+  `bun run build` passed with the existing Vite chunking warning, and
+  `bun run qa:recovery` passed 13/13 / 78 assertions. The same-segment
+   no-write regression passed in focused served Chrome after correcting its
+   setup. At that checkpoint, the full direct/served results predated the final
+   fixes and remained red; the per-frame marker-phase assertion was not
+   weakened.
+- The resumed independent review identified four integrity risks; synthetic
+  tests reproduced and fixed interval export/processing eligibility, Undo
+  revision gaps, and pending status-reload behavior (details above). Potential
+  back-navigation and initial-play races, direct Redo overlap coverage, and
+  exported-state coverage hypotheses remain unconfirmed; no changes were made
+  for them.
+- The running service's health endpoint reports backend commit `26877c8`
+  (build time `2026-12-16T18:07:52.960Z`) and dynamically served frontend
+  `assets/index-CUFvW5rL.js`; it was not restarted. This is not an integrated
+  deployment of the uncommitted backend. The latest saved synthetic 20-cycle
+  artifact reports maximum end overshoot 15 ms, first-playing-frame return
+  error +21 to +45 ms, five color-phase mismatches and maximum native seek
+  settlement error 39.5 ms; the marker assertion failed and these numbers do
+  not establish physical playback acceptance.
+- Started on local `main` at `26877c8`; `opencode.jsonc` is the pre-existing
+  unstaged change. The running local API reports `26877c8`; no restart or
+  research writes were performed.
+- A narrow SQLite read-only metadata lookup matched one session and all four
+  reported intervals. Saved boundaries match the automatic `boundary-v1`
+  proposals (version 2). The raw attempt starts are 0, 4693, 8815, and 17193
+  ms. Derived window starts are 1916, 4694, 10311, and 18779 ms. Three derive
+  from label dismissal and one uses the prior `repetition_done` event at 4694
+  ms following the `next` event at 4693 ms. No historical metadata was changed.
+- Read-only sample API responses independently matched all four saved, automatic,
+  attempt, and edit-window pairs. Each history contains only the unbounded
+  `event_anchor` revision and the `proposal` revision with the current saved
+  bounds. Those histories do not attribute the discrepancy to a manual edit or
+  boundary repair. Current proposal generation considers previous `next`,
+  `repeat`, and qualified `error` events, whereas validation also uses
+  `label_dismissed` and `repetition_done` as timeline boundaries.
+- Located the supplied 101.665-second screen recording locally. At that point,
+  the next gates were:
+  reproduce on baseline synthetic browser fixtures, verify upstream timestamp
+  semantics, integrate interval resolution, playback and optimistic trim
+  persistence, then run the sequential acceptance suites.
+- Local OCR of the on-screen controls corroborates a 2.794 s House selection
+  near 53 s and a 14.857 s source clock with no selection duration at 60 s.
+  A screen capture of the clock does not independently establish the source's
+  presented media timestamps or internal playback ownership.
+- Backend owner reproduced both proposal errors on a synthetic Go test before
+  the generation change: dismissal allowed 193–4693 instead of 1916–4693,
+  and a distinct completion allowed 4693–8815 instead of 4694–8815. The
+  equal-time completion case passed on baseline. The implementation reuses
+  the verified capture timeline for generation and repair. Frontend
+  initialization and browser evidence were pending at that phase and are
+  recorded in the later entries below.
+- Coordinator independently reran focused app/store proposal, boundary and
+  repair checks after binding proposals to the sample's persisted anchor ID:
+  all passed, including exact adjacency, distinct 1 ms event timestamps,
+  duplicate/missing anchors, and short positive anchors.
+- Playwright Firefox launch failed because the pinned Firefox executable
+  (`firefox-1572`) is not installed. Browser availability is recorded separately
+  from the Chromium checks.
+- Baseline exact 48,128 ms served Chromium regression failed as intended
+  (1 failed, exit 1) before frontend production changes. It confirmed the four
+  raw field/overview values and unavailable selection duration with no opening
+  writes, revisions or jobs. The first two slider diagnostics showed the
+  clamped range; the House and Water diagnostics were sampled before detail
+  settled and showed the transient raw range. The baseline screenshot and
+  state are in `dev-artifacts/qa/playwright-48128-red/`.
+- The independent backend review found two existing gaps in paths touched by
+  this repair: a proposal/repair could cross an equal-time rejected attempt,
+  and repeated explicit repair could add revisions when preserved legacy
+  automatic bounds differed from the repaired current bounds. Both are fixed
+  with red/green synthetic regressions and independently rerun focused Go
+  tests. A disallowed proposal stays pending, repair does not overwrite a
+  protected rejection, and repeated repair preserves automatic provenance
+  without appending redundant revisions. No research repair was run.
+- First integrated run: `bun run test` passed contracts, typecheck, all Go
+  tests/vet and 503 web tests (3168 assertions). `bun run build` passed with
+  the existing Vite import-chunking warning. `bun run qa:recovery` passed
+  13/13 (78 assertions). The shell's 240-second combined-command watchdog
+  interrupted `qa:browser` after its first three cases passed; this produced
+  no complete browser result and never reached `qa:browser:served`. The
+  direct suite was started separately with sufficient shell execution time,
+  using its unchanged Playwright timeouts.
+- The first complete direct browser run finished 54/61. Exact initialization,
+  ordinary/Loop/native playback, slider and blur saves, navigation/reload,
+  source end, and approval-after-save passed. Failures: two capture finalization
+  checks still in `finalizing`, a continuity assertion expecting a pre-change
+  attempt start of zero, Play/Pause width moving the precision test's toolbar
+  controls, and three autosave assertions (stale revision, keyboard commit,
+  and coverage reconciliation). The two finalization cases are under a
+  targeted comparison against a source archive of `26877c8`, with a separate
+  synthetic build and data directory; their cause is not yet classified.
+  Both passed when run as a focused pair on the archived baseline (2/2,
+  11.5 s) and on the first integrated build (2/2, 15.8 s). Neither focused
+  run explains the two full-suite finalization timeouts.
+- The frontend follow-up reserves the wider Play/Pause label, handles Radix
+  keyboard commit-before-change ordering, blocks approval after a queued
+  autosave fails, and cancels a pending normal Loop start when Loop is
+  disabled. The fresh `bun run test` passed (506 web tests, 3191 assertions,
+  all Go tests/vet, contracts and typecheck); `bun run build` and
+  `bun run qa:recovery` also passed (13/13, 78 assertions). The six focused
+  browser cases covering failed paths and exact initialization are running
+  before the final full-browser gates.
+- Focused direct Chromium passed 5/6. Exact initialization, canonical
+  capture-window continuity, real trim pause/coverage, keyboard persistence,
+  and stale-version correction passed. The repeat test halted after 7 returns
+  with Loop pressed and the native player paused near 10,496 ms. Failure
+  artifacts motivated native seek-event tracing; the failure is unresolved.
+- A separate instrumented direct run did reach 21 wraps (20 complete
+  cycles) with no toolbar geometry change, maximum observed end overshoot
+  15 ms, native seek settlement error at most 4.3 ms, and zero coarse-marker
+  mismatches. The first playing frame callbacks reported 29–45 ms after the
+  target and failed the experimental ±16 ms return assertion. Seek-target
+  error and first presentation error are distinct; the test must measure
+  presentation cadence as well as the source frame grid. The earlier
+  premature pause is not explained by this run.
+- Independent integrated review also found two backend P1 cases (automatic
+  proposal overwriting human bounds on a pending row; repair making valid
+  short intervals terminal) and editor navigation/refresh and 409
+  classification gaps. Owners are addressing those with focused regressions
+  before final verification.
+
 ## Review Editor reliability repair (2026-12-16)
 
 - Phase 0 verified the original checkout is `main` at `80bfab5`; the only

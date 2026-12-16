@@ -1192,6 +1192,257 @@ func TestUndoOlderOperationPreservesUnmentionedSnapshotFields(t *testing.T) {
 	assertVersionInvariant(t, st)
 }
 
+func TestApplyProposalSkipsEqualTimeRejectedAttempt(t *testing.T) {
+	st, sessionID := blankSessionFixture(t)
+	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{SessionID: sessionID, Kind: "source", RelPath: "sessions/x/source/source.webm", DurationMs: ptrInt64(9000)}); err != nil {
+		t.Fatal(err)
+	}
+	label, rep := 1, 1
+	media := int64(4000)
+	if _, _, err := st.AppendEvent(ctx, store.Event{SessionID: sessionID, Seq: 1, ClientEventID: "next-eq", Type: "next", ClientWallMs: 1,
+		LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media}); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := st.AppendEvent(ctx, store.Event{SessionID: sessionID, Seq: 2, ClientEventID: "error-eq", Type: "error", ClientWallMs: 1,
+		LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media}); err != nil {
+		t.Fatal(err)
+	}
+	list, _, err := st.ListSamples(ctx, sessionID, "", "", 10, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 1 {
+		t.Fatalf("fixture requires one sample, got %d", len(list))
+	}
+	sample := list[0]
+	before, _ := st.GetSample(ctx, sample.ID)
+	if err := st.ApplyProposal(ctx, sample.ID, 0, 4000, 0, 4000, 0.8, 100, "", "test-proposal"); !errors.Is(err, store.ErrProposalSkipped) {
+		t.Fatalf("proposal over equal-time rejected attempt err=%v, want ErrProposalSkipped", err)
+	}
+	after, _ := st.GetSample(ctx, sample.ID)
+	if after.State != "pending" || after.Version != before.Version ||
+		after.StartMs != nil || after.EndMs != nil ||
+		after.AutoStartMs != nil || after.AutoEndMs != nil ||
+		after.AttemptStartMs != nil || after.AttemptEndMs != nil {
+		t.Fatalf("skipped proposal changed the sample: before=%+v after=%+v", before.Sample, after.Sample)
+	}
+	assertVersionInvariant(t, st)
+}
+
+func TestRepairBoundariesDoesNotWriteOverRejectedAttempt(t *testing.T) {
+	ctx := context.Background()
+	const duration = int64(9000)
+	newEqualTimeFixture := func(t *testing.T) (*store.Store, string, store.Sample) {
+		t.Helper()
+		st, sessionID := blankSessionFixture(t)
+		if err := st.InsertAsset(ctx, store.MediaAsset{SessionID: sessionID, Kind: "source", RelPath: "sessions/x/source/source.webm", DurationMs: ptrInt64(duration)}); err != nil {
+			t.Fatal(err)
+		}
+		label, rep := 1, 1
+		media := int64(4000)
+		if _, _, err := st.AppendEvent(ctx, store.Event{SessionID: sessionID, Seq: 1, ClientEventID: "next-eq", Type: "next", ClientWallMs: 1,
+			LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media}); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := st.AppendEvent(ctx, store.Event{SessionID: sessionID, Seq: 2, ClientEventID: "error-eq", Type: "error", ClientWallMs: 1,
+			LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media}); err != nil {
+			t.Fatal(err)
+		}
+		list, _, err := st.ListSamples(ctx, sessionID, "", "", 10, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(list) != 1 {
+			t.Fatalf("fixture requires one sample, got %d", len(list))
+		}
+		return st, sessionID, list[0]
+	}
+
+	t.Run("pending stays pending", func(t *testing.T) {
+		st, sessionID, sample := newEqualTimeFixture(t)
+		before, _ := st.GetSample(ctx, sample.ID)
+		for i := 0; i < 2; i++ {
+			repaired, err := st.RepairBoundaries(ctx, sessionID)
+			if err != nil {
+				t.Fatalf("repair over rejected attempt: %v", err)
+			}
+			if repaired != 0 {
+				t.Fatalf("repair %d wrote rejected-overlapping target: repaired=%d", i+1, repaired)
+			}
+		}
+		after, _ := st.GetSample(ctx, sample.ID)
+		if after.State != "pending" || after.Version != before.Version ||
+			after.StartMs != nil || after.EndMs != nil ||
+			after.AutoStartMs != nil || after.AutoEndMs != nil ||
+			after.AttemptStartMs != nil || after.AttemptEndMs != nil {
+			t.Fatalf("pending sample changed: before=%+v after=%+v", before.Sample, after.Sample)
+		}
+		assertVersionInvariant(t, st)
+	})
+
+	t.Run("existing nonconflicting positive preserved", func(t *testing.T) {
+		st, sessionID, sample := newEqualTimeFixture(t)
+		if _, err := st.DB().ExecContext(ctx,
+			`UPDATE samples SET state='proposed', start_ms=4000, end_ms=5000,
+			 start_source='event_anchor', end_source='event_anchor' WHERE id=?`, sample.ID); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := st.GetSample(ctx, sample.ID)
+		repaired, err := st.RepairBoundaries(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("repair over rejected attempt with safe current row: %v", err)
+		}
+		if repaired != 0 {
+			t.Fatalf("repair rewrote safe current row: repaired=%d", repaired)
+		}
+		after, _ := st.GetSample(ctx, sample.ID)
+		if after.State != "proposed" || after.Version != before.Version ||
+			after.StartMs == nil || *after.StartMs != 4000 || after.EndMs == nil || *after.EndMs != 5000 {
+			t.Fatalf("existing nonconflicting positive changed: before=%+v after=%+v", before.Sample, after.Sample)
+		}
+	})
+
+	t.Run("existing active overlap conflicts", func(t *testing.T) {
+		st, sessionID := blankSessionFixture(t)
+		if err := st.InsertAsset(ctx, store.MediaAsset{SessionID: sessionID, Kind: "source", RelPath: "sessions/x/source/source.webm", DurationMs: ptrInt64(duration)}); err != nil {
+			t.Fatal(err)
+		}
+		label, rep := 1, 1
+		media := int64(4000)
+		if _, _, err := st.AppendEvent(ctx, store.Event{SessionID: sessionID, Seq: 1, ClientEventID: "next-only", Type: "next", ClientWallMs: 1,
+			LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.RepairBoundaries(ctx, sessionID); err != nil {
+			t.Fatal(err)
+		}
+		list, _, err := st.ListSamples(ctx, sessionID, "", "", 10, 0)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("setup repair samples=%d err=%v", len(list), err)
+		}
+		if _, _, err := st.AppendEvent(ctx, store.Event{SessionID: sessionID, Seq: 2, ClientEventID: "error-eq", Type: "error", ClientWallMs: 1,
+			LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media}); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := st.GetSample(ctx, list[0].ID)
+		if _, err := st.RepairBoundaries(ctx, sessionID); !errors.Is(err, store.ErrRepairConflict) {
+			t.Fatalf("existing active overlap with rejected attempt err=%v, want ErrRepairConflict", err)
+		}
+		after, _ := st.GetSample(ctx, list[0].ID)
+		if after.State != before.State || after.Version != before.Version ||
+			after.StartMs == nil || before.StartMs == nil || *after.StartMs != *before.StartMs ||
+			after.EndMs == nil || before.EndMs == nil || *after.EndMs != *before.EndMs {
+			t.Fatalf("conflicting repair changed the sample: before=%+v after=%+v", before.Sample, after.Sample)
+		}
+		assertVersionInvariant(t, st)
+	})
+}
+
+func TestRepairBoundariesIdempotentWithPreservedAutomaticBounds(t *testing.T) {
+	ctx := context.Background()
+	setup := func(t *testing.T) (*store.Store, string, string) {
+		t.Helper()
+		st, sessionID := blankSessionFixture(t)
+		if err := st.InsertAsset(ctx, store.MediaAsset{SessionID: sessionID, Kind: "source", RelPath: "sessions/x/source/source.webm", DurationMs: ptrInt64(9000)}); err != nil {
+			t.Fatal(err)
+		}
+		label, rep := 1, 1
+		media := int64(4000)
+		if _, _, err := st.AppendEvent(ctx, store.Event{SessionID: sessionID, Seq: 1, ClientEventID: "next-1", Type: "next", ClientWallMs: 1,
+			LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media}); err != nil {
+			t.Fatal(err)
+		}
+		list, _, err := st.ListSamples(ctx, sessionID, "", "", 10, 0)
+		if err != nil || len(list) != 1 {
+			t.Fatalf("fixture samples=%d err=%v", len(list), err)
+		}
+		return st, sessionID, list[0].ID
+	}
+	revisionCount := func(t *testing.T, st *store.Store, sampleID string) int {
+		t.Helper()
+		var n int
+		if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sample_versions WHERE sample_id=?`, sampleID).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	t.Run("existing automatic bounds differ from canonical", func(t *testing.T) {
+		st, sessionID, sampleID := setup(t)
+		if _, err := st.DB().ExecContext(ctx,
+			`UPDATE samples SET auto_start_ms=1200, auto_end_ms=3500 WHERE id=?`, sampleID); err != nil {
+			t.Fatal(err)
+		}
+		repaired, err := st.RepairBoundaries(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repaired != 1 {
+			t.Fatalf("first repair repaired=%d, want 1", repaired)
+		}
+		first, _ := st.GetSample(ctx, sampleID)
+		if first.State != "proposed" ||
+			first.StartMs == nil || *first.StartMs != 0 || first.EndMs == nil || *first.EndMs != 4000 ||
+			first.AttemptStartMs == nil || *first.AttemptStartMs != 0 || first.AttemptEndMs == nil || *first.AttemptEndMs != 4000 ||
+			first.AutoStartMs == nil || *first.AutoStartMs != 1200 || first.AutoEndMs == nil || *first.AutoEndMs != 3500 {
+			t.Fatalf("first repair state wrong: %+v", first.Sample)
+		}
+		firstRevisions := revisionCount(t, st, sampleID)
+		for i := 0; i < 2; i++ {
+			repaired, err = st.RepairBoundaries(ctx, sessionID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if repaired != 0 {
+				t.Fatalf("re-repair %d repaired=%d, want idempotent 0", i+1, repaired)
+			}
+		}
+		after, _ := st.GetSample(ctx, sampleID)
+		if after.Version != first.Version || revisionCount(t, st, sampleID) != firstRevisions ||
+			after.AutoStartMs == nil || *after.AutoStartMs != 1200 || after.AutoEndMs == nil || *after.AutoEndMs != 3500 {
+			t.Fatalf("re-repair added revisions or replaced automatic bounds: first=%+v after=%+v revisions=%d->%d",
+				first.Sample, after.Sample, firstRevisions, revisionCount(t, st, sampleID))
+		}
+		assertVersionInvariant(t, st)
+	})
+
+	t.Run("existing attempt bounds differ from canonical", func(t *testing.T) {
+		st, sessionID, sampleID := setup(t)
+		if _, err := st.DB().ExecContext(ctx,
+			`UPDATE samples SET state='proposed', start_ms=0, end_ms=4000,
+			 auto_start_ms=0, auto_end_ms=4000, attempt_start_ms=500, attempt_end_ms=3500 WHERE id=?`, sampleID); err != nil {
+			t.Fatal(err)
+		}
+		before, _ := st.GetSample(ctx, sampleID)
+		repaired, err := st.RepairBoundaries(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repaired != 1 {
+			t.Fatalf("attempt mismatch repair repaired=%d, want 1", repaired)
+		}
+		first, _ := st.GetSample(ctx, sampleID)
+		if first.Version == before.Version ||
+			first.AttemptStartMs == nil || *first.AttemptStartMs != 0 ||
+			first.AttemptEndMs == nil || *first.AttemptEndMs != 4000 ||
+			first.StartMs == nil || *first.StartMs != 0 || first.EndMs == nil || *first.EndMs != 4000 ||
+			first.AutoStartMs == nil || *first.AutoStartMs != 0 || first.AutoEndMs == nil || *first.AutoEndMs != 4000 {
+			t.Fatalf("attempt mismatch repair wrong: before=%+v after=%+v", before.Sample, first.Sample)
+		}
+		firstRevisions := revisionCount(t, st, sampleID)
+		repaired, err = st.RepairBoundaries(ctx, sessionID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if repaired != 0 || revisionCount(t, st, sampleID) != firstRevisions {
+			t.Fatalf("second repair not idempotent: repaired=%d revisions=%d->%d",
+				repaired, firstRevisions, revisionCount(t, st, sampleID))
+		}
+		assertVersionInvariant(t, st)
+	})
+}
+
 func TestNegativeCoverageRejectsUnknownClassWithoutWrites(t *testing.T) {
 	st, sample := editorFixture(t)
 	ctx := context.Background()

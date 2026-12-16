@@ -33,8 +33,12 @@ Recording, annotation, and export integrity safeguards carry over. See
    Manual negatives remain source-, overlap- and rejected-attempt-constrained.
    Rejection (`error`) intervals may not be captured into active samples;
    adjacent sharing of one endpoint is allowed; active positive samples may not
-   overlap. State-only approval and export eligibility apply the same integrity
-   checks. Invalid legacy records cannot become valid via ordinary trims.
+    overlap. State-only approval and export eligibility apply the same integrity
+    checks. Explicit processing also requires active training and retention
+    consent and excludes reviewed rows that fail source, trusted-window,
+    overlap or rejected-attempt validation. Active automatic UNKNOWN coverage
+    is not an overlap blocker; manual negatives remain constrained. Invalid
+    legacy records cannot become valid via ordinary trims.
 3. Minimum-duration is a configurable warning (default 0 ms), not a hard cutoff.
 4. Label correction selects an existing vocabulary item and preserves the
    original expected label in the version record.
@@ -49,9 +53,14 @@ Recording, annotation, and export integrity safeguards carry over. See
    transactionally, and is undoable. Approved, individually edited, negative,
    rejected/invalid and proposals lacking boundaries are protected or skipped
    with reasons.
-6. Undo/redo = session-scoped operation history stored as new audited revisions;
-   refresh-safe; redo invalidated by new edits; optimistic concurrency via
-   `expectedVersion` (already implemented).
+ 6. Undo/redo = session-scoped operation history stored as new audited revisions;
+    refresh-safe; redo invalidated by new edits; optimistic concurrency via
+    `expectedVersion` (already implemented). Reactivating an inactive annotation
+    or restoring reviewed status revalidates current duration, trusted window
+    where applicable, overlap and rejected-attempt constraints. Undo/Redo that
+    changes bounds on an already-active sample must also reject overlap with
+    another active interval or a protected rejected attempt; legacy unbounded
+    repair history remains available for inspection.
 
 ## Editor contract (frontend)
 - One `<video>` element streaming `GET /sessions/{id}/source` with native HTTP
@@ -66,18 +75,28 @@ Recording, annotation, and export integrity safeguards carry over. See
   Loop preference; the next Play with Loop on returns to the selected start.
   Disabling Loop during a pending normal-loop restart cancels the restart seek
   at the selected end; the following ordinary Play is unrestricted.
+  A failed bounded request with Loop on cannot fall through to ordinary Play.
   Preview stop precision is limited by browser frame/event scheduling.
 - The interval uses one simple range and editable integer millisecond fields.
   A valid draft inside source bounds and a trusted edit window is the effective
-  interval for preview, overview, slider and duration; absent drafts use the
-  persisted interval. Every valid field or range edit becomes the last-valid
+  interval for preview, overview, slider and duration. Initialize a positive
+  sample with valid source duration and a trusted window to the nonempty
+  intersection of its saved bounds and that window. Initialization is local
+  and leaves saved bounds intact. An empty intersection has no editable
+  interval; legitimate source-bounded saved footage remains inspectable.
+  Every valid field or range edit becomes the last-valid
   draft for that sample. Invalid input stays in the fields for correction but
   keeps that immediately preceding valid interval visible and playable. Valid
   blur seeks use the effective interval, never an invalid raw field value.
-  legacy persisted bounds remain visible/playable without an edit window, but
-  cannot be mutated or approved until validation metadata is available. The
-  draft is local until **Approve & Next**. Validation, version conflicts and
-  approval errors must leave the current sign accessible for correction.
+  Legacy persisted bounds remain visible/playable without an edit window, but
+  cannot be mutated or approved until validation metadata is available.
+  A valid user-initiated slider release or input blur persists a changed
+  interval through the versioned annotation endpoint without approval.
+  Navigation waits for a valid pending user edit; a failed save leaves it
+  available for correction. Approval uses the effective interval and the
+  latest successful save's version. Initialization, selection and unchanged
+  inputs do not write. Validation, version conflicts and approval errors must
+  leave the current sign accessible for correction.
   Beginning any trim edit pauses current playback and it remains paused until
   explicit Play. On initial selection and a real sample change, seek the same
   source element to the resolved effective
@@ -88,7 +107,8 @@ Recording, annotation, and export integrity safeguards carry over. See
   new approval. A failed approval never advances the selection.
 - Status actions use only existing states: mark reviewed, return to proposed,
   or exclude (`skipped`). They use persisted bounds/version and never save or
-  discard a dirty local draft implicitly. `invalid` and `skipped` remain
+  discard a dirty local draft implicitly. They are unavailable while a trim
+  save or serialized status mutation is pending. `invalid` and `skipped` remain
   terminal in this editor. Menu actions do not change the active sample.
 - Playback controls coordinate through the single source player. Bounded
   selection playback waits for native seek settlement and uses the latest
