@@ -287,6 +287,10 @@
   paused, timestamp checks, playback/seek and approved export. The real camera,
   Firefox/Safari, external-volume runtime behavior and target-device endurance
   remain unverified. Build retains its pre-existing Vite import warning.
+- Implementation committed as `23a2e9b8e482508d3011da6f46c44716fd970c70`
+  (`fix: preserve recording timeline across pauses`); staged source/test/docs
+  inspection found no participant media, identifiers, generated datasets or
+  secrets. The pre-existing `opencode.jsonc` change remains unstaged. No push.
 - Fresh worker-inclusive build passed. Focused browser gate passed one-pause and
   two-pause (the latter including real model samples, playback and export), but
   failed uninterrupted and finish-while-paused at finalization deadline.
