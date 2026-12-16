@@ -4,9 +4,9 @@
 
 - The researcher reports that manual Review Editor testing now works in Google
   Chrome. This is user-reported acceptance, distinct from the synthetic browser
-  and backend verification below. After the interrupted session, the current
-  working tree remains uncommitted; verification is being resumed without a
-  playback rewrite. The pre-existing `opencode.jsonc` remains outside scope.
+  and backend verification below. The resumed work was committed locally as
+  `446333e` after verification, without pushing. The pre-existing
+  `opencode.jsonc` remains outside scope and unstaged.
 - The resumed read-only audit confirmed local `main` at `26877c8`, no staged
   changes, 34 modified files and four untracked source/test files; `opencode.jsonc`
   is the pre-existing protected edit. The 2026-12-17 diff is the Review Editor
@@ -43,7 +43,8 @@
   after the write settles; the refreshed editor displays the saved 1100 ms
   boundary. Its first attempt used stale `apps/web/dist` and was not valid
   product evidence; after rebuilding the current UI bundle, the corrected
-  regression passed 1/1. The code/test/docs changes remain uncommitted.
+  regression passed 1/1. At that point, the code/test/docs changes were still
+  uncommitted.
 - The first integrated `bun run test` after these fixes found an export-path
   overlap false positive: it treated automatic UNKNOWN coverage as a conflicting
   annotation, so a synthetic approved clip remained unqueued. The shared
@@ -53,9 +54,9 @@
   and malformed-boundary store tests also passed. The first full rerun exposed
   that consent revocation must be applied after local processing for its
   export-revocation assertion; the fixture now processes while consent is
-   active, then revokes before export. A follow-up assertion now also verifies
-   processing excludes this sample after revocation; focused
-   `TestExportExcludesAfterConsentRevocation` passed (1.42 s).
+  active, then revokes before export. A follow-up assertion now also verifies
+  processing excludes this sample after revocation; focused
+  `TestExportExcludesAfterConsentRevocation` passed (1.42 s).
 - Final-tree sequential verification passed `bun run test` (contracts,
   typecheck, all Go tests, vet, 510 web tests / 3222 assertions),
   `bun run build` (with the existing Vite chunking warning), and
