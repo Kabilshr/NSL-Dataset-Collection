@@ -206,14 +206,12 @@ func (s *Store) ApplyProposal(ctx context.Context, id string, start, end, attemp
 		if curState != "pending" && curState != "provisional" {
 			return nil
 		}
-		var source sql.NullInt64
-		_ = tx.QueryRowContext(ctx,
-			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-			sessionID).Scan(&source)
-		attemptStart = max(0, attemptStart)
-		if source.Valid && source.Int64 > 0 {
-			attemptEnd = min(attemptEnd, source.Int64)
+		sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
+		if err != nil {
+			return err
 		}
+		attemptStart = max(0, attemptStart)
+		attemptEnd = min(attemptEnd, sourceMs)
 		start, end = max(start, attemptStart), min(end, attemptEnd)
 		if end <= start {
 			return fmt.Errorf("%w: interval is empty or inverted", ErrProposalSkipped)
@@ -242,7 +240,7 @@ func (s *Store) ApplyProposal(ctx context.Context, id string, start, end, attemp
 			ids.New("svs"), id, ver, start, end, negativeClass, conf, now); err != nil {
 			return err
 		}
-		if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) {
+		if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) && !errors.Is(cerr, ErrSourceDurationUnavailable) {
 			return cerr
 		}
 		return nil
@@ -253,6 +251,13 @@ func (s *Store) ApplyProposal(ctx context.Context, id string, start, end, attemp
 func (s *Store) CreateNegativeCandidate(ctx context.Context, sessionID string, start, end int64, class string, conf float64, uncertainty int64, algorithm string) (string, error) {
 	var id string
 	err := s.tx(ctx, func(tx *sql.Tx) error {
+		sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if err := validateInterval(start, end, sourceMs); err != nil {
+			return err
+		}
 		var idx int
 		if err := tx.QueryRowContext(ctx,
 			`SELECT COALESCE(MAX(repetition_index),0)+1 FROM samples WHERE session_id=? AND label_ordinal=0`, sessionID).Scan(&idx); err != nil {
@@ -267,7 +272,7 @@ func (s *Store) CreateNegativeCandidate(ctx context.Context, sessionID string, s
 			id, sessionID, idx, start, end, conf, uncertainty, class, algorithm, now, now); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx,
+		_, err = tx.ExecContext(ctx,
 			`INSERT INTO sample_versions(id, sample_id, version, start_ms, end_ms, state, negative_class, note, source, confidence, created_at_ms)
 			 VALUES(?,?,1,?,?,'proposed',?,'negative candidate; review required','proposal',?,?)`,
 			ids.New("svs"), id, start, end, class, conf, now)
@@ -324,6 +329,7 @@ func (s *Store) resolveEffective(ctx context.Context, row *ExportRow) error {
 type exportSessionCheck struct {
 	timeline *sessionTimeline
 	sourceMs int64
+	sourceOK bool
 	active   []exportInterval
 	rejected []interval
 }
@@ -339,11 +345,11 @@ func (s *Store) loadExportSessionCheck(ctx context.Context, sessionID string) (*
 	if err != nil {
 		return nil, err
 	}
-	source, err := sourceDurationMs(ctx, s.db, sessionID)
-	if err != nil {
-		return nil, err
+	source, sourceErr := sourceDurationMs(ctx, s.db, sessionID)
+	if sourceErr != nil && !errors.Is(sourceErr, ErrSourceDurationUnavailable) {
+		return nil, sourceErr
 	}
-	chk := &exportSessionCheck{timeline: tl, sourceMs: source}
+	chk := &exportSessionCheck{timeline: tl, sourceMs: source, sourceOK: sourceErr == nil}
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT id, start_ms, end_ms FROM samples
 		 WHERE session_id=? AND state IN ('pending','provisional','proposed','reviewed','exported')
@@ -404,6 +410,8 @@ func (chk *exportSessionCheck) exclusionReason(row ExportRow) string {
 		if *row.StartMs < w.Start || *row.EndMs > w.End {
 			return "boundary outside trusted edit window"
 		}
+	} else if !chk.sourceOK {
+		return "source duration unavailable"
 	}
 	for _, other := range chk.active {
 		if other.id == row.ID {
@@ -562,10 +570,10 @@ func nullAny(v sql.NullInt64) any {
 func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, error) {
 	repaired := 0
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var sourceMs int64
-		_ = tx.QueryRowContext(ctx,
-			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-			sessionID).Scan(&sourceMs)
+		sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
 		var undoEntries, redoEntries []any
 		var changedIDs []string
 
@@ -780,7 +788,7 @@ func (s *Store) RepairBoundaries(ctx context.Context, sessionID string) (int, er
 		}
 		if coverageRows > 0 {
 			_, covUndo, covRedo, err := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{})
-			if err != nil && !errors.Is(err, ErrNotFound) {
+			if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrSourceDurationUnavailable) {
 				return err
 			}
 			undoEntries = append(undoEntries, covUndo...)

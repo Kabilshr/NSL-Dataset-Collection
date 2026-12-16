@@ -1,6 +1,14 @@
 import { describe, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AppProvider } from "../state/AppProvider";
+import {
+  effectiveDraftInterval,
+  endFieldEdit,
+  sliderRangeEdit,
+  startFieldEdit,
+  type DraftEditContext,
+  type DraftEditState,
+} from "../lib/review-editor-draft";
 import { boundsFeedback, ReviewEditor } from "./ReviewEditor";
 
 function render(): string {
@@ -10,6 +18,67 @@ function render(): string {
     </AppProvider>,
   );
 }
+
+const draftContext: DraftEditContext = {
+  active: { id: "sample-a", startMs: 600, endMs: 1800 },
+  durationMs: 10_000,
+  editWindow: { kind: "window", start: 0, end: 10_000, provenance: "derived", source: "capture" },
+};
+
+function initialDraft(): DraftEditState {
+  return {
+    draft: { start: "600", end: "1800" },
+    lastValidDraft: null,
+  };
+}
+
+describe("ReviewEditor draft interval resolution", () => {
+  it("keeps an unsaved valid Start edit effective when a later Start value is invalid", () => {
+    let state = startFieldEdit(initialDraft(), "700", draftContext);
+    expect(state.draft).toEqual({ start: "700", end: "1800" });
+    expect(state.lastValidDraft).toEqual({ sampleId: "sample-a", startMs: 700, endMs: 1800 });
+
+    // The invalid raw input stays in the field for correction, while the
+    // immediately preceding valid Start edit remains the effective interval.
+    state = startFieldEdit(state, "2500", draftContext);
+    expect(state.draft).toEqual({ start: "2500", end: "1800" });
+    expect(state.lastValidDraft).toEqual({ sampleId: "sample-a", startMs: 700, endMs: 1800 });
+    expect(effectiveDraftInterval(state, draftContext)).toEqual({
+      startMs: 700,
+      endMs: 1800,
+      source: "last-valid-draft",
+    });
+  });
+
+  it("keeps an unsaved valid range-slider edit effective when a later Start value is invalid", () => {
+    let state = sliderRangeEdit(initialDraft(), [800, 1700], draftContext);
+    expect(state.draft).toEqual({ start: "800", end: "1700" });
+    expect(state.lastValidDraft).toEqual({ sampleId: "sample-a", startMs: 800, endMs: 1700 });
+
+    state = startFieldEdit(state, "2500", draftContext);
+    expect(state.draft).toEqual({ start: "2500", end: "1700" });
+    expect(effectiveDraftInterval(state, draftContext)).toEqual({
+      startMs: 800,
+      endMs: 1700,
+      source: "last-valid-draft",
+    });
+  });
+
+  it("updates the last valid draft from every valid Start, End and slider edit", () => {
+    let state = initialDraft();
+    state = startFieldEdit(state, "700", draftContext);
+    expect(state.lastValidDraft).toEqual({ sampleId: "sample-a", startMs: 700, endMs: 1800 });
+    state = endFieldEdit(state, "1900", draftContext);
+    expect(state.lastValidDraft).toEqual({ sampleId: "sample-a", startMs: 700, endMs: 1900 });
+    state = sliderRangeEdit(state, [850, 1750], draftContext);
+    expect(state.lastValidDraft).toEqual({ sampleId: "sample-a", startMs: 850, endMs: 1750 });
+    expect(effectiveDraftInterval(state, draftContext)).toEqual({
+      startMs: 850,
+      endMs: 1750,
+      source: "draft",
+    });
+  });
+});
 
 describe("Essential ReviewEditor", () => {
   it("renders one native source player with the compact review toolbar", () => {

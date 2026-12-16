@@ -43,6 +43,12 @@ func editorFixture(t *testing.T) (*store.Store, store.SampleDetail) {
 	mk(1, "label_dismissed", 1, 0, 1000)
 	mk(2, "next", 1, 1, 4000)
 	mk(3, "next", 1, 2, 7000)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: d.ID, Kind: "source", RelPath: "sessions/" + d.ID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.RepairBoundaries(ctx, d.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -515,6 +521,12 @@ func TestStage7PersistenceAcrossReopen(t *testing.T) {
 		st.AppendEvent(ctx, ev)
 	}
 	_ = m
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: d.ID, Kind: "source", RelPath: "sessions/" + d.ID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	st.RepairBoundaries(ctx, d.ID)
 	samples, _, _ := st.ListSamples(ctx, d.ID, "", "", 10, 0)
 	id := samples[0].ID

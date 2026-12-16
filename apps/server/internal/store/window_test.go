@@ -69,20 +69,98 @@ func TestTrustedWindowIntersectionNeverBroadens(t *testing.T) {
 	if *got.EditWindowStartMs != 3000 || *got.EditWindowEndMs != 4000 {
 		t.Fatalf("narrow attempt window not used: %+v", got.Sample)
 	}
-	// Disjoint attempt bounds fall back to the capture window only.
+	// Disjoint attempt bounds contradict the verified capture window: no
+	// trusted window, no fallback to the broader capture range, no edit or
+	// approval.
 	if _, err := st.DB().ExecContext(ctx,
 		`UPDATE samples SET attempt_start_ms=5000, attempt_end_ms=6000 WHERE id=?`, sample.ID); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = st.GetSample(ctx, sample.ID)
-	if got.EditWindowSource != "capture" || *got.EditWindowStartMs != 1000 || *got.EditWindowEndMs != 4000 {
-		t.Fatalf("disjoint attempt must fall back to capture: %+v", got.Sample)
+	if got.EditWindowSource != "" || got.EditWindowStartMs != nil || got.EditWindowEndMs != nil {
+		t.Fatalf("disjoint attempt must not expose a window: %+v", got.Sample)
+	}
+	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{
+		ExpectedVersion: got.Version, StartMs: ptrInt64(1000), EndMs: ptrInt64(3900),
+	}); !errors.Is(err, store.ErrWindowUnavailable) {
+		t.Fatalf("disjoint attempt edit err = %v, want ErrWindowUnavailable", err)
+	}
+	reviewed := "reviewed"
+	if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{
+		ExpectedVersion: got.Version, State: &reviewed,
+	}); !errors.Is(err, store.ErrWindowUnavailable) {
+		t.Fatalf("disjoint attempt approval err = %v, want ErrWindowUnavailable", err)
+	}
+	assertNoRevision(t, st, sample.ID, got.Version, got.State)
+}
+
+func TestTrustedWindowMalformedAttemptNeverFallsBack(t *testing.T) {
+	st, sample := editorFixture(t)
+	ctx := context.Background()
+
+	cases := []struct {
+		name       string
+		start, end any
+	}{
+		{"partial start only", int64(2000), nil},
+		{"partial end only", nil, int64(4000)},
+		{"inverted", int64(3000), int64(2000)},
+		{"negative start", int64(-100), int64(2000)},
+		{"beyond source", int64(2000), int64(9500)},
+		{"zero-length", int64(2000), int64(2000)},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := st.DB().ExecContext(ctx,
+				`UPDATE samples SET attempt_start_ms=?, attempt_end_ms=? WHERE id=?`, tc.start, tc.end, sample.ID); err != nil {
+				t.Fatal(err)
+			}
+			got, err := st.GetSample(ctx, sample.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.EditWindowSource != "" || got.EditWindowStartMs != nil || got.EditWindowEndMs != nil {
+				t.Fatalf("malformed attempt must not expose a window: %+v", got.Sample)
+			}
+			reviewed := "reviewed"
+			if _, err := st.UpdateSample(ctx, sample.ID, store.SampleUpdate{
+				ExpectedVersion: got.Version, State: &reviewed,
+			}); !errors.Is(err, store.ErrWindowUnavailable) {
+				t.Fatalf("approval err = %v, want ErrWindowUnavailable", err)
+			}
+		})
+	}
+
+	// Truly absent attempt bounds still fall back to verified capture metadata
+	// and, without capture, to the stored automatic proposal.
+	if _, err := st.DB().ExecContext(ctx,
+		`UPDATE samples SET attempt_start_ms=NULL, attempt_end_ms=NULL WHERE id=?`, sample.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := st.GetSample(ctx, sample.ID)
+	if got.EditWindowSource != "capture" || got.EditWindowStartMs == nil || *got.EditWindowStartMs != 1000 ||
+		got.EditWindowEndMs == nil || *got.EditWindowEndMs != 4000 {
+		t.Fatalf("absent attempt must fall back to capture: %+v", got.Sample)
+	}
+	if _, err := st.DB().ExecContext(ctx, `UPDATE samples SET anchor_event_id='' WHERE id=?`, sample.ID); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = st.GetSample(ctx, sample.ID)
+	if got.EditWindowSource != "proposal" || got.EditWindowStartMs == nil || *got.EditWindowStartMs != 1000 ||
+		got.EditWindowEndMs == nil || *got.EditWindowEndMs != 4000 {
+		t.Fatalf("absent attempt and capture must fall back to proposal: %+v", got.Sample)
 	}
 }
 
 func TestBoundaryEditRequiresTrustedWindow(t *testing.T) {
 	st, sess := fixture(t)
 	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	id := insertSampleWithNoWindow(t, st, sess.ID, 1, 1, "proposed", 100, 900)
 	if _, err := st.UpdateSample(ctx, id, store.SampleUpdate{
 		ExpectedVersion: 1, StartMs: ptrInt64(200), EndMs: ptrInt64(800),
@@ -99,6 +177,12 @@ func TestBoundaryEditRequiresTrustedWindow(t *testing.T) {
 func TestStateOnlyReviewRequiresTrustedBounds(t *testing.T) {
 	st, sess := fixture(t)
 	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	reviewed := "reviewed"
 
 	noWindow := insertSampleWithNoWindow(t, st, sess.ID, 1, 1, "proposed", 100, 900)
@@ -169,6 +253,12 @@ func TestReviewedNoOpDoesNotCreateRevision(t *testing.T) {
 func TestStateOnlyReviewRejectsOverlap(t *testing.T) {
 	st, sess := fixture(t)
 	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	id := insertSampleWithNoWindow(t, st, sess.ID, 1, 3, "proposed", 3000, 5000)
 	if _, err := st.DB().ExecContext(ctx,
 		`UPDATE samples SET attempt_start_ms=3000, attempt_end_ms=5000 WHERE id=?`, id); err != nil {

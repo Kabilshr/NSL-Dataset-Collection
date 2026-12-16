@@ -161,19 +161,10 @@ func (s *Store) reconcileCoverageTx(ctx context.Context, tx *sql.Tx, sessionID s
 	if opts.MinDurationMs <= 0 {
 		opts.MinDurationMs = defaultCoverageMinGapMs
 	}
-	var source sql.NullInt64
-	if err := tx.QueryRowContext(ctx,
-		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-		sessionID).Scan(&source); err != nil {
-		if err == sql.ErrNoRows {
-			return res, nil, nil, ErrNotFound
-		}
+	sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
+	if err != nil {
 		return res, nil, nil, err
 	}
-	if !source.Valid || source.Int64 <= 0 {
-		return res, nil, nil, ErrNotFound
-	}
-	sourceMs := source.Int64
 
 	rows, err := tx.QueryContext(ctx,
 		`SELECT id, label_ordinal, repetition_index, state, start_ms, end_ms,

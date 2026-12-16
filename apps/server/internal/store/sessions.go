@@ -140,17 +140,20 @@ func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	var v Session
 	var profileJSON string
 	var started, ended, mediaDur sql.NullInt64
+	var sourcePresent int
 	err := sc.Scan(&v.ID, &v.ParticipantID, &v.ParticipantCode, &v.VocabularyImportID, &v.VolumeID,
-		&v.State, &v.TargetRepetitions, &v.CreatedAtMs, &started, &ended, &v.LastSeq, &v.LastEventSeq, &profileJSON, &v.Notes, &v.FailureReason, &v.IngestTokenHash, &mediaDur)
+		&v.State, &v.TargetRepetitions, &v.CreatedAtMs, &started, &ended, &v.LastSeq, &v.LastEventSeq, &profileJSON, &v.Notes, &v.FailureReason, &v.IngestTokenHash, &mediaDur, &sourcePresent)
 	if err != nil {
 		return v, err
 	}
 	v.StartedAtMs = toNullInt64(started)
 	v.EndedAtMs = toNullInt64(ended)
-	if mediaDur.Valid {
-		// Verified/estimated media duration; wall-clock spans are only a fallback.
+	if mediaDur.Valid && mediaDur.Int64 > 0 {
+		// Latest authoritative source duration. A present source row with a
+		// NULL or nonpositive duration is unavailable, not a wall-clock span.
 		v.DurationMs = toNullInt64(mediaDur)
-	} else if started.Valid && ended.Valid && ended.Int64 >= started.Int64 {
+	} else if sourcePresent == 0 && started.Valid && ended.Valid && ended.Int64 >= started.Int64 {
+		// Compatibility fallback only when no source asset exists at all.
 		ms := ended.Int64 - started.Int64
 		v.DurationMs = &ms
 	}
@@ -161,7 +164,8 @@ func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 const sessionSelect = `SELECT s.id, s.participant_id, p.code, s.vocabulary_import_id, s.volume_id,
 	s.state, s.target_repetitions, s.created_at_ms, s.started_at_ms, s.ended_at_ms,
 	s.last_seq, s.last_event_seq, s.profile_json, s.notes, s.failure_reason, s.ingest_token_hash,
-	(SELECT ma.duration_ms FROM media_assets ma WHERE ma.session_id=s.id AND ma.kind='source' ORDER BY ma.created_at_ms DESC LIMIT 1)
+	(SELECT ma.duration_ms FROM media_assets ma WHERE ma.session_id=s.id AND ma.kind='source' ORDER BY ma.created_at_ms DESC, ma.rowid DESC LIMIT 1),
+	EXISTS(SELECT 1 FROM media_assets ma WHERE ma.session_id=s.id AND ma.kind='source')
 	FROM sessions s JOIN participants p ON p.id = s.participant_id`
 
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
@@ -232,18 +236,8 @@ func (s *Store) SessionDetail(ctx context.Context, id string) (SessionDetail, er
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM samples WHERE session_id=?`, id).Scan(&d.Counts.Samples)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM samples WHERE session_id=? AND state='reviewed'`, id).Scan(&d.Counts.Reviewed)
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chunks WHERE session_id=?`, id).Scan(&d.Counts.Chunks)
-	// Duration is media-derived when known. Wall-clock spans include idle time
-	// before a delayed finalize (observed 13 h on a failed session), so they are
-	// only a fallback for sessions with no source asset.
-	var mediaMs sql.NullInt64
-	if err := s.db.QueryRowContext(ctx,
-		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-		id).Scan(&mediaMs); err == nil && mediaMs.Valid {
-		d.DurationMs = toNullInt64(mediaMs)
-	} else if sess.EndedAtMs != nil && sess.StartedAtMs != nil {
-		ms := *sess.EndedAtMs - *sess.StartedAtMs
-		d.DurationMs = &ms
-	}
+	// Duration already comes from GetSession's single authoritative source-row
+	// selection and never re-derives a wall-clock span here.
 	return d, nil
 }
 

@@ -110,7 +110,7 @@ func (s *Store) CurrentSampleAsset(ctx context.Context, sessionID, sampleID, kin
 // SetAssetDuration stores probed duration for the newest asset of a kind.
 func (s *Store) SetAssetDuration(ctx context.Context, sessionID, kind string, durationMs int64) error {
 	_, err := s.db.ExecContext(ctx,
-		`UPDATE media_assets SET duration_ms=? WHERE id=(SELECT id FROM media_assets WHERE session_id=? AND kind=? ORDER BY created_at_ms DESC LIMIT 1)`,
+		`UPDATE media_assets SET duration_ms=? WHERE id=(SELECT id FROM media_assets WHERE session_id=? AND kind=? ORDER BY created_at_ms DESC, rowid DESC LIMIT 1)`,
 		durationMs, sessionID, kind)
 	return err
 }

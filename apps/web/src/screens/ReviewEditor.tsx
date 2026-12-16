@@ -17,6 +17,14 @@ import { Input } from "../components/ui/input";
 import { Slider } from "../components/ui/slider";
 import { approveSample, ApproveSampleError, type PendingReview } from "../lib/approve-sample";
 import { parseMilliseconds, validSelection } from "../lib/review-bounds";
+import type { LastValidDraft } from "../lib/review-effective-bounds";
+import {
+  effectiveDraftInterval,
+  endFieldEdit,
+  sliderRangeEdit,
+  startFieldEdit,
+  type Draft,
+} from "../lib/review-editor-draft";
 import { reviewProgress } from "../lib/review-progress";
 import type { OverviewDraftBounds } from "../lib/review-overview";
 import { initialReviewSampleId, nextReviewSampleId } from "../lib/review-selection";
@@ -26,15 +34,22 @@ import {
   windowFeedback,
   windowLimits,
 } from "../lib/sample-window";
-import { hasValidSavedBounds, statusActions, type ManualStatus } from "../lib/sample-status";
+import {
+  hasValidSavedBounds,
+  isTerminalState,
+  statusActions,
+  type ManualStatus,
+} from "../lib/sample-status";
+import {
+  bulkRefreshSelectionId,
+  mergeSampleDetail,
+  reviewEditControls,
+  selectionStartPlan,
+  shouldApplyLoadedDraft,
+} from "../lib/review-editor-sync";
 import { useApp } from "../state/AppProvider";
 
 type RetryAction = "load" | "select" | "approve" | null;
-
-interface Draft {
-  start: string;
-  end: string;
-}
 
 interface MenuState {
   sampleId: string;
@@ -84,7 +99,6 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     ? loadedAnnotation
     : null;
   const [draft, setDraft] = useState<Draft>({ start: "", end: "" });
-  const [draftPreview, setDraftPreview] = useState(false);
   const [saving, setSaving] = useState(false);
   const [mediaDurationMs, setMediaDurationMs] = useState(0);
   const [playheadMs, setPlayheadMs] = useState(0);
@@ -106,6 +120,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const listRequest = useRef(0);
   const selectionRequest = useRef(0);
   const requestedSample = useRef<string | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  const draftEdits = useRef(0);
+  const lastValidDraft = useRef<LastValidDraft | null>(null);
   const savingRef = useRef(false);
 
   const loadSamples = useCallback(async () => {
@@ -162,20 +179,35 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     return () => { cancelled = true; };
   }, [api, sessionId]);
 
+  const mergeDetail = useCallback((next: SampleDetail) => {
+    if (requestedSample.current === next.id) setLoadedAnnotation(next);
+    const replace = (list: Sample[]) => mergeSampleDetail(list, next);
+    samplesRef.current = replace(samplesRef.current);
+    setSamples(replace);
+  }, []);
+
   const selectSample = useCallback(async (id: string) => {
     const request = ++selectionRequest.current;
+    const plan = selectionStartPlan(activeIdRef.current, id);
+    const editMark = draftEdits.current;
+    activeIdRef.current = id;
     requestedSample.current = id;
     pendingReview.current = null;
     previousSlider.current = null;
     setActiveId(id);
-    setDraftPreview(false);
+    // A same-id reload must not leave the prior annotation actionable while the
+    // fresh detail is in flight, nor replace the current draft until it loads.
+    setLoadedAnnotation(null);
+    lastValidDraft.current = null;
     setSaveError(null);
     setStatusError(null);
     setRetryAction(null);
     setConflict(false);
-    const row = samplesRef.current.find((sample) => sample.id === id);
-    if (row) {
-      setDraft({ start: String(row.startMs ?? ""), end: String(row.endMs ?? "") });
+    if (plan.resetDraftFromRow) {
+      const row = samplesRef.current.find((sample) => sample.id === id);
+      if (row) {
+        setDraft({ start: String(row.startMs ?? ""), end: String(row.endMs ?? "") });
+      }
     }
     try {
       let sample = await api.getSample(id);
@@ -184,21 +216,17 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         sample = await api.getSample(id);
         if (request !== selectionRequest.current) return;
       }
-      setLoadedAnnotation(sample);
-      setDraft({ start: String(sample.startMs ?? ""), end: String(sample.endMs ?? "") });
+      // Keep sidebar/overview geometry in sync with the authoritative detail.
+      mergeDetail(sample);
+      if (shouldApplyLoadedDraft(editMark, draftEdits.current)) {
+        setDraft({ start: String(sample.startMs ?? ""), end: String(sample.endMs ?? "") });
+      }
     } catch (err) {
       if (request !== selectionRequest.current) return;
       setSaveError(`Could not load this annotation: ${errorMessage(err)}`);
       setRetryAction("select");
     }
-  }, [api]);
-
-  const mergeDetail = useCallback((next: SampleDetail) => {
-    if (requestedSample.current === next.id) setLoadedAnnotation(next);
-    const replace = (list: Sample[]) => list.map((sample) => (sample.id === next.id ? next : sample));
-    samplesRef.current = replace(samplesRef.current);
-    setSamples(replace);
-  }, []);
+  }, [api, mergeDetail]);
 
   useEffect(() => {
     if (!loaded || savingRef.current) return;
@@ -219,10 +247,24 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
   const selectionValid = trustedWindow && editWindow
     ? selectionValidInWindow(editWindow, startMs, endMs, durationMs)
     : false;
+  const { editDisabled, sliderDisabled, approveDisabled } = reviewEditControls(active, {
+    saving,
+    trustedWindow,
+    hasLimits: limits !== null,
+    selectionValid,
+    durationMs,
+  });
+  const draftEditContext = { active, durationMs, editWindow };
+  const effectiveInterval = effectiveDraftInterval(
+    { draft, lastValidDraft: lastValidDraft.current },
+    draftEditContext,
+  );
+  const effectiveStartMs = effectiveInterval?.startMs ?? null;
+  const effectiveEndMs = effectiveInterval?.endMs ?? null;
   const sliderMin = limits?.start ?? 0;
   const sliderMax = Math.max(sliderMin + 1, (limits?.end ?? durationMs) || 1);
-  const sliderStart = Math.min(Math.max(sliderMin, startMs ?? sliderMin), sliderMax);
-  const sliderEnd = Math.min(Math.max(sliderStart, endMs ?? sliderMin), sliderMax);
+  const sliderStart = Math.min(Math.max(sliderMin, effectiveStartMs ?? startMs ?? sliderMin), sliderMax);
+  const sliderEnd = Math.min(Math.max(sliderStart, effectiveEndMs ?? endMs ?? sliderMin), sliderMax);
   const progress = useMemo(() => reviewProgress(samples), [samples]);
   const nextId = useMemo(() => nextReviewSampleId(samples, activeId), [samples, activeId]);
   const dirty = useMemo(() => {
@@ -232,25 +274,23 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     return startMs !== savedStart || endMs !== savedEnd;
   }, [active, startMs, endMs]);
   const overviewDraft = useMemo<OverviewDraftBounds | null>(() => {
-    if (!draftPreview || !active || !activeId || active.id !== activeId) return null;
-    if (startMs === null || endMs === null) return null;
-    return { id: active.id, startMs, endMs };
-  }, [draftPreview, active, activeId, startMs, endMs]);
+    if (!active || !activeId || active.id !== activeId) return null;
+    if (effectiveStartMs === null || effectiveEndMs === null) return null;
+    return { id: active.id, startMs: effectiveStartMs, endMs: effectiveEndMs };
+  }, [active, activeId, effectiveStartMs, effectiveEndMs]);
   const feedback = boundsFeedback(!!active, selectionValid, trustedWindow);
 
   const approve = useCallback(async () => {
-    if (!active || active.labelOrdinal <= 0 || savingRef.current) return;
+    if (!active || active.labelOrdinal <= 0 || isTerminalState(active.state) || savingRef.current) return;
     const start = parseMilliseconds(draft.start);
     const end = parseMilliseconds(draft.end);
     if (start === null || end === null || !validSelection(start, end, durationMs)) {
-      setDraftPreview(false);
       setSaveError("Enter whole-millisecond Start and End values with Start before End and End within the source duration.");
       setRetryAction(null);
       setConflict(false);
       return;
     }
     if (!trustedWindow || !editWindow) {
-      setDraftPreview(false);
       setSaveError(editWindow
         ? windowFeedback(editWindow)
         : "No verified edit window; approval cannot be confirmed.");
@@ -259,7 +299,6 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       return;
     }
     if (!selectionValidInWindow(editWindow, start, end, durationMs)) {
-      setDraftPreview(false);
       setSaveError(`Keep the selection inside the verified window ${editWindow.start}–${editWindow.end} ms.`);
       setRetryAction(null);
       setConflict(false);
@@ -282,7 +321,6 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           mergeDetail(saved);
           if (requestedSample.current === saved.id) {
             setDraft({ start: String(saved.startMs ?? start), end: String(saved.endMs ?? end) });
-            setDraftPreview(false);
           }
         },
       });
@@ -293,7 +331,6 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           start: String(result.reviewed.startMs ?? start),
           end: String(result.reviewed.endMs ?? end),
         });
-        setDraftPreview(false);
       }
       notify("Approved", "success");
       void refreshStats();
@@ -302,7 +339,6 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
       const following = nextReviewSampleId(samplesRef.current, result.reviewed.id);
       if (following && following !== result.reviewed.id) await selectSample(following);
     } catch (err) {
-      setDraftPreview(false);
       if (err instanceof ApproveSampleError) {
         pendingReview.current = err.pending;
         const cause = err.cause;
@@ -414,8 +450,14 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
     if (endDelta > startDelta) activeThumb.current = 1;
     else if (startDelta > endDelta) activeThumb.current = 0;
     previousSlider.current = next;
-    setDraft({ start: String(next[0]), end: String(next[1]) });
-    setDraftPreview(true);
+    draftEdits.current += 1;
+    const edited = sliderRangeEdit(
+      { draft, lastValidDraft: lastValidDraft.current },
+      next,
+      draftEditContext,
+    );
+    lastValidDraft.current = edited.lastValidDraft;
+    setDraft(edited.draft);
   }
 
   function onSliderCommit(values: number[]) {
@@ -465,7 +507,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               samples={samples}
               detail={detail}
               activeId={activeId}
-              onSelect={(id) => { if (!savingRef.current) void selectSample(id); }}
+              onSelect={(id) => {
+                if (!savingRef.current && id !== activeIdRef.current) void selectSample(id);
+              }}
               onOpenMenu={openMenu}
               menuOpenId={menu?.sampleId ?? null}
             />
@@ -478,13 +522,16 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               ref={playerRef}
               src={api.sourceUrl(sessionId)}
               sampleId={activeId}
-              startMs={startMs}
-              endMs={endMs}
+              startMs={effectiveStartMs}
+              endMs={effectiveEndMs}
+              boundsEditVersion={draftEdits.current}
               durationHintMs={detail?.durationMs ?? 0}
               onDurationChange={setMediaDurationMs}
               onPositionChange={setPlayheadMs}
               onPlayingChange={setPlaying}
-              onNext={nextId ? () => { if (!savingRef.current) void selectSample(nextId); } : undefined}
+              onNext={nextId && nextId !== activeId
+                ? () => { if (!savingRef.current) void selectSample(nextId); }
+                : undefined}
               nextDisabled={saving}
             />
           </div>
@@ -496,7 +543,9 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
             draftBounds={overviewDraft}
             chunks={chunks}
             playheadMs={playheadMs}
-            onSelect={(id) => { if (!savingRef.current) void selectSample(id); }}
+            onSelect={(id) => {
+              if (!savingRef.current && id !== activeIdRef.current) void selectSample(id);
+            }}
             onSeek={(ms) => playerRef.current?.seekTo(ms)}
           />
 
@@ -511,14 +560,19 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                   inputMode="numeric"
                   value={draft.start}
                   onChange={(event) => {
-                    setDraft((current) => ({ ...current, start: event.target.value }));
-                    setDraftPreview(true);
+                    draftEdits.current += 1;
+                    const edited = startFieldEdit(
+                      { draft, lastValidDraft: lastValidDraft.current },
+                      event.target.value,
+                      draftEditContext,
+                    );
+                    lastValidDraft.current = edited.lastValidDraft;
+                    setDraft(edited.draft);
                   }}
                   onBlur={() => {
-                    const start = parseMilliseconds(draft.start);
-                    if (start !== null) playerRef.current?.seekTo(start);
+                    if (effectiveStartMs !== null) playerRef.current?.seekTo(effectiveStartMs);
                   }}
-                  disabled={!active || saving || !trustedWindow || !limits}
+                  disabled={editDisabled}
                 />
               </label>
               <label className="field">
@@ -530,14 +584,19 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
                   inputMode="numeric"
                   value={draft.end}
                   onChange={(event) => {
-                    setDraft((current) => ({ ...current, end: event.target.value }));
-                    setDraftPreview(true);
+                    draftEdits.current += 1;
+                    const edited = endFieldEdit(
+                      { draft, lastValidDraft: lastValidDraft.current },
+                      event.target.value,
+                      draftEditContext,
+                    );
+                    lastValidDraft.current = edited.lastValidDraft;
+                    setDraft(edited.draft);
                   }}
                   onBlur={() => {
-                    const end = parseMilliseconds(draft.end);
-                    if (end !== null) playerRef.current?.seekTo(end);
+                    if (effectiveEndMs !== null) playerRef.current?.seekTo(effectiveEndMs);
                   }}
-                  disabled={!active || saving || !trustedWindow || !limits}
+                  disabled={editDisabled}
                 />
               </label>
               <span className={feedback.srOnly ? "sr-only" : "form-error"} role={feedback.srOnly ? undefined : "status"}>
@@ -550,7 +609,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
               max={sliderMax}
               step={10}
               value={[sliderStart, sliderEnd]}
-              disabled={!active || !trustedWindow || !limits || durationMs <= 0 || saving}
+              disabled={sliderDisabled}
               aria-label="Selection bounds"
               thumbAriaLabel={(index) => index === 0 ? "Selection start" : "Selection end"}
               thumbAriaText={(_index, value) => `${value} milliseconds`}
@@ -588,7 +647,7 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
         <Button
           variant="primary"
           aria-busy={saving}
-          disabled={!active || active.labelOrdinal <= 0 || saving || !selectionValid}
+          disabled={approveDisabled}
           onClick={() => void approve()}
         >
           Approve &amp; Next
@@ -630,8 +689,21 @@ export function ReviewEditor({ sessionId, onBack }: { sessionId: string; onBack:
           onApplied={(affectedIds) => {
             setBulkOpen(false);
             notify(`Bulk trim applied to ${affectedIds.length} sample${affectedIds.length === 1 ? "" : "s"}`, "success");
+            const selectedId = activeIdRef.current;
+            const selectionToken = selectionRequest.current;
+            const editMark = draftEdits.current;
             void loadSamples().then(() => {
-              if (activeId) void selectSample(activeId);
+              // A newer selection, or edits made while the list refreshed, own
+              // the current detail; an old captured selection must not override them.
+              const target = bulkRefreshSelectionId(
+                selectedId,
+                activeIdRef.current,
+                selectionToken,
+                selectionRequest.current,
+                editMark,
+                draftEdits.current,
+              );
+              if (target) void selectSample(target);
             });
           }}
           onClose={() => setBulkOpen(false)}

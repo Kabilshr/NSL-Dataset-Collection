@@ -305,3 +305,45 @@ export async function reviewFixture(
   }
   return session.id;
 }
+
+/**
+ * Synthetic reproduction of the initial Review render: a ~48 s source with
+ * Hello Rep 1/2 and House Rep 1/2 intervals sharing endpoints.
+ */
+export async function initialRenderFixture(server: Server, dir: string) {
+  const content = `sign_id,label_ne,label_en,repetitions\nHELLO,नमस्ते,Hello,2\nHOUSE,घर,House,2\n`;
+  const form = new FormData();
+  form.append("file", new Blob([content]), "synthetic-initial-render.csv");
+  const imported = await server.api("/vocabulary/imports", { method: "POST", body: form });
+  await server.api("/collection/config", json("PUT", { importId: imported.id }));
+  const session = await startRecording(server, imported.id);
+  const path = join(dir, "initial-render.webm");
+  generateVideo(path, 48);
+  const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+  const response = await chunk(server, session, 1, bytes, undefined, 48_000);
+  if (!response.ok) throw new Error(`Initial-render fixture ingest: ${response.status} ${await response.text()}`);
+  await response.body?.cancel();
+  const events = [
+    { seq: 1, clientEventId: "initial-start", type: "label_dismissed", labelOrdinal: 1, mediaMs: 1996, wallMs: 1 },
+    { seq: 2, clientEventId: "initial-hello-1", type: "next", labelOrdinal: 1, repetitionIndex: 1, mediaMs: 4693, wallMs: 1 },
+    { seq: 3, clientEventId: "initial-hello-2", type: "next", labelOrdinal: 1, repetitionIndex: 2, mediaMs: 8815, wallMs: 1 },
+    { seq: 4, clientEventId: "initial-house-1", type: "next", labelOrdinal: 2, repetitionIndex: 1, mediaMs: 13165, wallMs: 1 },
+    { seq: 5, clientEventId: "initial-house-2", type: "next", labelOrdinal: 2, repetitionIndex: 2, mediaMs: 17000, wallMs: 1 },
+  ];
+  for (const event of events) {
+    await server.post(`/sessions/${session.id}/events`, {
+      seq: event.seq, clientEventId: event.clientEventId, type: event.type,
+      labelOrdinal: event.labelOrdinal,
+      ...(event.repetitionIndex ? { repetitionIndex: event.repetitionIndex } : {}),
+      mediaMs: event.mediaMs, wallMs: event.wallMs,
+    }, { "X-NSL-Ingest": session.token });
+  }
+  await server.post(`/sessions/${session.id}/finish`);
+  await until(async () => {
+    const { samples } = await server.api(`/samples?sessionId=${session.id}`);
+    const positives = samples.filter((sample: any) => sample.labelOrdinal > 0);
+    return positives.length === 4 && positives.every((sample: any) => sample.state === "proposed") ? positives : undefined;
+  }, "four initial-render proposals");
+  await server.post(`/sessions/${session.id}/repair-boundaries`);
+  return session.id;
+}

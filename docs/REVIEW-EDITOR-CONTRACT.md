@@ -25,8 +25,11 @@ Recording, annotation, and export integrity safeguards carry over. See
    samples require a trustworthy edit window. Resolve it conservatively from
    valid persisted attempt bounds, intersected with verified capture bounds
    when both are available; otherwise use verified capture bounds, then a
-   verified automatic proposal as a legacy fallback. Never union or broaden
-   bounds. Missing/untrusted windows forbid positive boundary edits and review.
+   verified automatic proposal as a legacy fallback. If attempt bounds are
+   present but malformed or disjoint from verified capture bounds, the window
+   is untrusted; do not fall back to the broader capture window. Never union or
+   broaden bounds. Missing/untrusted windows forbid positive boundary edits and
+   review.
    Manual negatives remain source-, overlap- and rejected-attempt-constrained.
    Rejection (`error`) intervals may not be captured into active samples;
    adjacent sharing of one endpoint is allowed; active positive samples may not
@@ -52,12 +55,34 @@ Recording, annotation, and export integrity safeguards carry over. See
 
 ## Editor contract (frontend)
 - One `<video>` element streaming `GET /sessions/{id}/source` with native HTTP
-  range seeking and browser controls. **Play Selection** seeks to the draft
-  start and pauses at the end once. Native source playback is unrestricted;
-  preview stop precision is limited by browser frame/event scheduling.
+  range seeking and browser controls. **Play Selection** always seeks to the
+  selected start, then pauses at the end once unless Loop is enabled. With Loop
+  off, ordinary Play is unrestricted source inspection. With Loop on, ordinary
+  Play is constrained to the selected interval: resume from the current position
+  when it is inside, otherwise seek to the selected start; repeat at the end.
+  Disabling Loop during ordinary Play restores unrestricted source playback.
+  Disabling it during Play Selection lets that pass finish once, then pauses.
+  A manual seek outside the selection pauses without changing the selection or
+  Loop preference; the next Play with Loop on returns to the selected start.
+  Disabling Loop during a pending normal-loop restart cancels the restart seek
+  at the selected end; the following ordinary Play is unrestricted.
+  Preview stop precision is limited by browser frame/event scheduling.
 - The interval uses one simple range and editable integer millisecond fields.
-  The draft is local until **Approve & Next**. Validation, version conflicts
-  and approval errors must leave the current sign accessible for correction.
+  A valid draft inside source bounds and a trusted edit window is the effective
+  interval for preview, overview, slider and duration; absent drafts use the
+  persisted interval. Every valid field or range edit becomes the last-valid
+  draft for that sample. Invalid input stays in the fields for correction but
+  keeps that immediately preceding valid interval visible and playable. Valid
+  blur seeks use the effective interval, never an invalid raw field value.
+  legacy persisted bounds remain visible/playable without an edit window, but
+  cannot be mutated or approved until validation metadata is available. The
+  draft is local until **Approve & Next**. Validation, version conflicts and
+  approval errors must leave the current sign accessible for correction.
+  Beginning any trim edit pauses current playback and it remains paused until
+  explicit Play. On initial selection and a real sample change, seek the same
+  source element to the resolved effective
+  start once media is seekable and remain paused. Same-sample refreshes must not
+  seek or reset inspection position.
 - Approved repetitions stay selectable. Changing and saving an approved
   interval invalidates the prior decision and derived clip version before the
   new approval. A failed approval never advances the selection.
@@ -65,10 +90,15 @@ Recording, annotation, and export integrity safeguards carry over. See
   or exclude (`skipped`). They use persisted bounds/version and never save or
   discard a dirty local draft implicitly. `invalid` and `skipped` remain
   terminal in this editor. Menu actions do not change the active sample.
-- Playback controls coordinate through the single source player. Selection
-  playback waits for native seek settlement, is bounded by the latest selected
-  interval, and loops only that interval when enabled. A pause, scrub, trim,
-  sample switch, loop change or unmount invalidates pending playback work.
+- Playback controls coordinate through the single source player. Bounded
+  selection playback waits for native seek settlement and uses the latest
+  effective interval. A pause, scrub, trim, sample switch, loop change or
+  unmount invalidates pending playback work; manual outside-interval inspection
+  remains paused until an explicit Play action. Undo/Redo that reactivates an
+  inactive annotation, or restores `reviewed`, revalidates source duration,
+  trusted window when applicable, source bounds, overlap and rejected-attempt
+  constraints. Metadata-only history and safe approval downgrades remain
+  available without source duration.
 - The segmented source overview is a proportional navigation/inspection aid,
   not an editing track. The range slider remains the only boundary control;
   chunk markers use each persisted absolute `mediaMs` timestamp (not a sum of

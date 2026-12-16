@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Worker } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { artifacts, csv, json, longNepali, recorderReviewFixture, reviewFixture, sandbox, startRecording, vocabulary, type Server } from "./fixture";
+import { artifacts, csv, initialRenderFixture, json, longNepali, recorderReviewFixture, reviewFixture, sandbox, startRecording, vocabulary, type Server } from "./fixture";
 import { findBin, toolEnv } from "../lib/tools";
 
 let box: Awaited<ReturnType<typeof sandbox>>;
@@ -307,6 +307,105 @@ async function openEditor(page: Page, id: string) {
   await expect(list(page)).toHaveCount(4);
 }
 
+type PendingSeekGate = {
+  arm(): void;
+  release(): Promise<void>;
+  discard(): void;
+  pending(): number | null;
+  playCalls(): number;
+};
+
+/**
+ * Holds the next programmatic `currentTime` write in a pending native-seek
+ * state so browser tests can deterministically exercise cancellation races.
+ * `release()` restores the native accessors and settles the real media seek.
+ */
+async function installPendingSeekGate(page: Page) {
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
+  await video.evaluate((element: HTMLVideoElement) => {
+    const win = window as Window & { __qaSeekGate?: PendingSeekGate };
+    const currentTime = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "currentTime");
+    const seeking = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "seeking");
+    if (!currentTime?.get || !currentTime.set || !seeking?.get) {
+      throw new Error("Native media accessors are unavailable");
+    }
+    const nativeCurrentTime = currentTime.get;
+    const writeCurrentTime = currentTime.set;
+    const nativeSeeking = seeking.get;
+    const nativePlay = element.play.bind(element);
+    let pending: number | null = null;
+    let armed = false;
+    let playCalls = 0;
+    element.play = () => {
+      playCalls += 1;
+      return nativePlay();
+    };
+    const arm = () => {
+      if (armed) return;
+      armed = true;
+      pending = null;
+      Object.defineProperty(element, "currentTime", {
+        configurable: true,
+        get() { return pending ?? nativeCurrentTime.call(element); },
+        set(value: number) {
+          if (!Number.isFinite(value)) return;
+          pending = value;
+          queueMicrotask(() => {
+            if (armed) element.dispatchEvent(new Event("seeking"));
+          });
+        },
+      });
+      Object.defineProperty(element, "seeking", {
+        configurable: true,
+        get() { return (armed && pending != null) || nativeSeeking.call(element); },
+      });
+    };
+    const release = () => {
+      const target = pending;
+      pending = null;
+      armed = false;
+      delete (element as unknown as Record<string, unknown>).currentTime;
+      delete (element as unknown as Record<string, unknown>).seeking;
+      if (target == null) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          element.removeEventListener("seeked", finish);
+          resolve();
+        };
+        const before = nativeCurrentTime.call(element);
+        if (Math.abs(before - target) <= 0.001) {
+          queueMicrotask(finish);
+          return;
+        }
+        element.addEventListener("seeked", finish);
+        writeCurrentTime.call(element, target);
+        if (!nativeSeeking.call(element)) queueMicrotask(finish);
+      });
+    };
+    const discard = () => {
+      pending = null;
+      armed = false;
+      delete (element as unknown as Record<string, unknown>).currentTime;
+      delete (element as unknown as Record<string, unknown>).seeking;
+    };
+    win.__qaSeekGate = { arm, release, discard, pending: () => pending, playCalls: () => playCalls };
+    arm();
+  });
+}
+
+async function blurAndSettleBounds(page: Page, endMs: number) {
+  const video = page.locator("video");
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
+  await page.getByLabel("End (ms)", { exact: true }).evaluate((element: HTMLInputElement) => element.blur());
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+    !element.seeking && Math.abs(element.currentTime * 1000 - target) < 120, endMs)).toBe(true);
+}
+
 async function presentedFrameProbe(page: Page) {
   return page.locator("video").evaluateHandle((video: HTMLVideoElement) => {
     const frames: Array<{ mediaMs: number; paused: boolean; seeking: boolean }> = [];
@@ -320,6 +419,112 @@ async function presentedFrameProbe(page: Page) {
     token = video.requestVideoFrameCallback(callback);
     return { frames, stop: () => video.cancelVideoFrameCallback(token) };
   });
+}
+
+type PresentedFrame = { mediaMs: number; paused: boolean; seeking: boolean };
+type FrameProbe = Awaited<ReturnType<typeof presentedFrameProbe>>;
+type PlaybackEventCounts = { play: number; pause: number; seeking: number; seeked: number; ended: number };
+
+function previewTimestamp(ms: number): string {
+  const minutes = Math.floor(ms / 60_000);
+  const seconds = Math.floor((ms % 60_000) / 1000);
+  const millis = ms % 1000;
+  return `${minutes}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
+}
+
+function playingFrames(frames: PresentedFrame[]): PresentedFrame[] {
+  return frames.filter((frame) => !frame.paused && !frame.seeking);
+}
+
+function countFrameWraps(frames: PresentedFrame[], minimumDropMs = 250): number {
+  let wraps = 0;
+  let previous: number | null = null;
+  for (const frame of playingFrames(frames)) {
+    if (previous != null && frame.mediaMs + minimumDropMs < previous) wraps++;
+    previous = frame.mediaMs;
+  }
+  return wraps;
+}
+
+async function frameSnapshot(probe: FrameProbe): Promise<PresentedFrame[]> {
+  return (await probe.evaluate((handle) => handle.frames.slice())) as PresentedFrame[];
+}
+
+async function setPlaybackBounds(page: Page, startMs: number, endMs: number) {
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await start.fill(String(startMs));
+  await end.fill(String(endMs));
+  await blurAndSettleBounds(page, endMs);
+  await expect(start).toHaveValue(String(startMs));
+  await expect(end).toHaveValue(String(endMs));
+}
+
+async function seekSource(page: Page, ms: number) {
+  const video = page.locator("video");
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
+  await video.evaluate((element: HTMLVideoElement, target) => { element.currentTime = target; }, ms / 1000);
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+    !element.seeking && Math.abs(element.currentTime * 1000 - target) < 120, ms)).toBe(true);
+}
+
+async function installPlaybackEventTrace(page: Page) {
+  await page.locator("video").evaluate((element: HTMLVideoElement) => {
+    const win = window as Window & { __qaPlaybackEvents?: PlaybackEventCounts };
+    const counts: PlaybackEventCounts = { play: 0, pause: 0, seeking: 0, seeked: 0, ended: 0 };
+    win.__qaPlaybackEvents = counts;
+    for (const type of ["play", "pause", "seeking", "seeked", "ended"] as const) {
+      element.addEventListener(type, () => { counts[type] += 1; });
+    }
+  });
+}
+
+async function playbackEventCounts(page: Page): Promise<PlaybackEventCounts> {
+  return page.evaluate(() =>
+    (window as Window & { __qaPlaybackEvents?: PlaybackEventCounts }).__qaPlaybackEvents!) as Promise<PlaybackEventCounts>;
+}
+
+async function pauseViaToolbar(page: Page) {
+  const video = page.locator("video");
+  if (!(await video.evaluate((element: HTMLVideoElement) => element.paused))) {
+    await button(page, "Pause").click();
+  }
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+}
+
+async function startPlaybackMatrix(page: Page, id: string, startMs: number, endMs: number) {
+  await openEditor(page, id);
+  await setPlaybackBounds(page, startMs, endMs);
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  await expect(button(page, "Play")).toBeVisible();
+  return video;
+}
+
+function trackApiWrites(page: Page) {
+  const writes: string[] = [];
+  page.on("request", (request) => {
+    if (!request.url().startsWith(`${server.address}/api/v1/`)) return;
+    if (request.method() !== "GET") writes.push(`${request.method()} ${new URL(request.url()).pathname}`);
+  });
+  return writes;
+}
+
+async function snapshotReviewState(sessionId: string) {
+  const { samples } = await server.api(`/samples?sessionId=${sessionId}`);
+  const versions = await Promise.all(samples.map(async (sample: any) => ({
+    id: sample.id,
+    versions: (await server.api(`/samples/${sample.id}/versions`)).versions.map((version: any) => version.version),
+  })));
+  const { jobs } = await server.api("/jobs");
+  return {
+    samples: samples.map((sample: any) => ({
+      id: sample.id, version: sample.version, state: sample.state,
+      startMs: sample.startMs, endMs: sample.endMs, updatedAtMs: sample.updatedAtMs,
+    })),
+    versions,
+    jobIds: jobs.map((job: any) => job.id).sort(),
+  };
 }
 
 async function capture(page: Page, name: string) {
@@ -1241,15 +1446,22 @@ test("MVP review: the range seeks on release without saving and its controls rem
     geometryPersisted.filter((_, index) => index !== activeIndex),
   );
   const endBeforeInvalidDraft = Number(await end.inputValue());
+  const startBeforeInvalidDraft = Number(await start.inputValue());
+  const geometryBeforeInvalidDraft = geometryLive.slice();
   await start.fill(String(endBeforeInvalidDraft + 1));
   await expect.poll(async () => {
     const geometry = await labelSegments.evaluateAll((elements) =>
       elements.map((element) => element.getAttribute("style")));
-    return geometry.every((style, index) => style === geometryPersisted[index]);
+    return geometry.every((style, index) => style === geometryBeforeInvalidDraft[index]);
   }).toBe(true);
   await expect(start).toHaveValue(String(endBeforeInvalidDraft + 1));
-  // The invalid draft remains editable, but overview geometry reverts to the
-  // last persisted interval and neighboring blocks never move.
+  await expect(end).toHaveValue(String(endBeforeInvalidDraft));
+  const effectiveDuration = endBeforeInvalidDraft - startBeforeInvalidDraft;
+  await expect(page.locator(".review-source-selection")).toContainText(
+    `Selection 0:${String(Math.floor(effectiveDuration / 1000)).padStart(2, "0")}.${String(effectiveDuration % 1000).padStart(3, "0")}`,
+  );
+  // The invalid raw field remains editable; the overview retains the latest
+  // valid range edit and neighboring segments never move.
   expect(await server.api(`/samples/${before.id}`)).toMatchObject({
     version: before.version, startMs: before.startMs, endMs: before.endMs, state: "proposed",
   });
@@ -1267,6 +1479,1174 @@ test("MVP review: the range seeks on release without saving and its controls rem
   for (const name of ["Use Proposal", "Reject", "Follow playhead", "Export diagnostics"]) {
     await expect(button(page, name)).toHaveCount(0);
   }
+});
+
+test("review detail reload refreshes the selected sidebar row and overview", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  expect(first).toMatchObject({ state: "proposed" });
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue(String(first.startMs));
+  await expect(end).toHaveValue(String(first.endMs));
+  await start.fill("700");
+  await end.fill("3500");
+  const samplePath = `/samples/${first.id}`;
+  let reviewWrites = 0;
+  await page.route(`**/api/v1${samplePath}`, async (request) => {
+    if (request.request().method() === "PATCH" && request.request().postDataJSON().state === "reviewed") {
+      reviewWrites++;
+      if (reviewWrites === 1) {
+        const saved = await server.api(samplePath);
+        const changed = await server.api(samplePath, json("PATCH", {
+          expectedVersion: saved.version, startMs: 750, endMs: 3550,
+        }));
+        await server.api(samplePath, json("PATCH", {
+          expectedVersion: changed.version, state: "reviewed",
+        }));
+      }
+    }
+    await request.continue();
+  });
+  await button(page, "Approve & Next").click();
+  const reload = page.getByRole("alert").getByRole("button", { name: "Reload", exact: true });
+  await expect(reload).toBeVisible();
+  await expect(start).toHaveValue("700");
+  await expect(end).toHaveValue("3500");
+  expect(reviewWrites).toBe(1);
+  const saved = await server.api(samplePath);
+  expect(saved).toMatchObject({ state: "reviewed", startMs: 750, endMs: 3550 });
+  await reload.click();
+  await expect(start).toHaveValue("750");
+  await expect(end).toHaveValue("3550");
+  await expect(list(page).first()).toHaveAttribute("aria-label", /Approved/);
+  await expect(page.locator(".review-progress")).toContainText("1 of 4 approved");
+  const activeSegment = page.locator(".review-overview-segment[data-active='true']");
+  await expect(activeSegment).toHaveAttribute("data-state", "reviewed");
+  await expect(activeSegment).toHaveAttribute("aria-label", /0:00\.750 to 0:03\.550/);
+  const detail = page.locator(".review-overview-detail");
+  await expect(detail).toContainText("0:00.750–0:03.550");
+  await expect(detail).toContainText("Approved");
+  expect(reviewWrites).toBe(1);
+  expect(await server.api(samplePath)).toMatchObject({
+    state: "reviewed", startMs: 750, endMs: 3550, version: saved.version,
+  });
+});
+
+test("review same-sample reload disables stale bounds until latest detail arrives", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const approve = button(page, "Approve & Next");
+  await expect(start).toHaveValue(String(first.startMs));
+  await expect(start).toBeEnabled();
+  const samplePath = `/samples/${first.id}`;
+  const changed = await server.api(samplePath, json("PATCH", {
+    expectedVersion: first.version, startMs: 750, endMs: 3550,
+  }));
+  expect(changed).toMatchObject({ version: first.version + 1, startMs: 750, endMs: 3550 });
+  await start.fill("700");
+  await end.fill("3500");
+  await approve.click();
+  const reload = page.getByRole("alert").getByRole("button", { name: "Reload", exact: true });
+  await expect(reload).toBeVisible();
+  let markReloadStarted!: () => void;
+  const reloadStarted = new Promise<void>((resolve) => { markReloadStarted = resolve; });
+  let releaseReload!: () => void;
+  const reloadGate = new Promise<void>((resolve) => { releaseReload = resolve; });
+  let heldGets = 0;
+  await page.route(`**/api/v1${samplePath}`, async (request) => {
+    if (request.request().method() === "GET") {
+      heldGets += 1;
+      markReloadStarted();
+      await reloadGate;
+    }
+    await request.continue();
+  });
+  await reload.click();
+  await reloadStarted;
+  const range = page.locator(".review-range");
+  expect(await start.isDisabled(), "stale start field must not be actionable during same-sample reload").toBe(true);
+  expect(await end.isDisabled(), "stale end field must not be actionable during same-sample reload").toBe(true);
+  expect(await range.getAttribute("aria-disabled"), "range slider must not edit stale bounds during reload")
+    .toBe("true");
+  expect(await approve.isDisabled(), "stale approval must not be actionable during same-sample reload").toBe(true);
+  expect(heldGets).toBe(1);
+  expect(await server.api(samplePath)).toMatchObject({
+    version: changed.version, startMs: 750, endMs: 3550, state: "proposed",
+  });
+  releaseReload();
+  await expect(start).toHaveValue("750");
+  await expect(end).toHaveValue("3550");
+  await expect(start).toBeEnabled();
+  await expect(end).toBeEnabled();
+  await expect(approve).toBeEnabled();
+  expect(await range.getAttribute("aria-disabled")).toBeNull();
+  expect(await server.api(samplePath)).toMatchObject({ version: changed.version });
+  await start.fill("720");
+  await end.fill("3520");
+  await approve.click();
+  await expect.poll(async () => (await server.api(samplePath)).state).toBe("reviewed");
+  expect(await server.api(samplePath)).toMatchObject({
+    startMs: 720, endMs: 3520, version: changed.version + 2,
+  });
+});
+
+test("review scrub during a pending selection seek cancels out-of-scope playback", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await start.fill("2000");
+  await end.fill("3000");
+  await blurAndSettleBounds(page, 3000);
+  const video = page.locator("video");
+  await installPendingSeekGate(page);
+  await button(page, "Play Selection").click();
+  await expect.poll(() => page.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate?.pending()))
+    .toBe(2);
+  await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 0.5; });
+  await expect.poll(() => page.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate?.pending()))
+    .toBe(0.5);
+  await expect(page.getByLabel("Source position")).toContainText("0:00.500");
+  await video.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.release());
+  const outcome = await video.evaluate((element: HTMLVideoElement) => {
+    const gate = (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!;
+    return {
+      paused: element.paused,
+      seeking: element.seeking,
+      currentTime: element.currentTime,
+      playCalls: gate.playCalls(),
+    };
+  });
+  expect(outcome.playCalls, "scrub cancelled pending selection playback").toBe(0);
+  expect(outcome.paused).toBe(true);
+  expect(outcome.seeking).toBe(false);
+  expect(outcome.currentTime).toBeGreaterThan(0.4);
+  expect(outcome.currentTime).toBeLessThan(0.6);
+  await expect(button(page, "Play")).toBeVisible();
+  await expect(page.locator("video")).toHaveCount(1);
+});
+
+test("review selecting B during a bulk refresh keeps B selected with refreshed bounds", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples.filter((sample: any) => sample.labelOrdinal > 0);
+  const first = positives[0];
+  const second = positives[1];
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue(String(first.startMs));
+  await expect(start).toBeEnabled();
+  await button(page, "Bulk trim…").click();
+  const panel = page.getByRole("region", { name: "Bulk trim" });
+  await page.getByLabel("Beginning removal (ms)").fill("100");
+  await page.getByLabel("Ending removal (ms)").fill("100");
+  await panel.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect(panel.getByText(/affected [1-9]/)).toBeVisible();
+  let markRefreshStarted!: () => void;
+  const refreshStarted = new Promise<void>((resolve) => { markRefreshStarted = resolve; });
+  let releaseRefresh!: () => void;
+  const refreshGate = new Promise<void>((resolve) => { releaseRefresh = resolve; });
+  let heldRefresh = false;
+  await page.route((url) =>
+    url.pathname === "/api/v1/samples" && url.searchParams.get("sessionId") === id, async (route) => {
+    if (!heldRefresh) {
+      heldRefresh = true;
+      markRefreshStarted();
+      await refreshGate;
+    }
+    await route.continue();
+  });
+  await panel.getByRole("button", { name: /Apply to/ }).click();
+  await refreshStarted;
+  const refreshedSecond = await server.api(`/samples/${second.id}`);
+  expect(refreshedSecond).toMatchObject({
+    startMs: second.autoStartMs + 100, endMs: second.autoEndMs - 100,
+  });
+  await expect(panel).toHaveCount(0);
+  await list(page).nth(1).click();
+  await expect(list(page).nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue(String(refreshedSecond.startMs));
+  await expect(end).toHaveValue(String(refreshedSecond.endMs));
+  const refreshResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === "/api/v1/samples" &&
+    new URL(response.url()).searchParams.get("sessionId") === id &&
+    response.request().method() === "GET");
+  releaseRefresh();
+  await refreshResponse;
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(list(page).nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue(String(refreshedSecond.startMs));
+  await expect(end).toHaveValue(String(refreshedSecond.endMs));
+});
+
+test("review changing Loop cancels pending selection playback in both directions", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples.filter((sample: any) => sample.labelOrdinal > 0);
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await start.fill("2000");
+  await end.fill("3000");
+  await blurAndSettleBounds(page, 3000);
+  const video = page.locator("video");
+  await installPendingSeekGate(page);
+  const loop = button(page, "Loop selection");
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await button(page, "Play Selection").click();
+  await expect.poll(() => page.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate?.pending()))
+    .toBe(2);
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await video.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.release());
+  expect(await page.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.playCalls()),
+    "enabling Loop cancelled pending selection playback").toBe(0);
+  expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+  await expect(button(page, "Play")).toBeVisible();
+
+  const currentMs = await video.evaluate((element: HTMLVideoElement) => Math.round(element.currentTime * 1000));
+  const other = positives.find((sample: any, index: number) =>
+    index > 0 && sample.startMs != null && Math.abs(sample.startMs - currentMs) > 100);
+  expect(other).toBeDefined();
+  const otherIndex = positives.indexOf(other);
+  await list(page).nth(otherIndex).click();
+  await expect(list(page).nth(otherIndex)).toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue(String(other.startMs));
+  await expect(end).toHaveValue(String(other.endMs));
+  await expect(start).toBeEnabled();
+  // Play Selection must have a real seek to wait on; otherwise it correctly
+  // starts immediately when the sample-change seek already landed at start.
+  await seekSource(page, other.startMs + 500);
+  await page.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.arm());
+  await button(page, "Play Selection").click();
+  await expect.poll(() => page.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate?.pending()))
+    .toBe(other.startMs / 1000);
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  expect(await page.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.playCalls()),
+    "disabling Loop did not immediately start pending selection playback").toBe(0);
+  await video.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.release());
+  expect(await page.evaluate(() => (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.playCalls()),
+    "disabling Loop cancelled pending selection playback").toBe(0);
+  expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+  await expect(button(page, "Play")).toBeVisible();
+});
+
+test("review terminal invalid and skipped samples stay selectable and playable without edits", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples.filter((sample: any) => sample.labelOrdinal > 0);
+  const invalid = await server.api(`/samples/${positives[0].id}`, json("PATCH", {
+    expectedVersion: positives[0].version, state: "invalid",
+  }));
+  const skipped = await server.api(`/samples/${positives[1].id}`, json("PATCH", {
+    expectedVersion: positives[1].version, state: "skipped",
+  }));
+  expect(invalid.state).toBe("invalid");
+  expect(skipped.state).toBe("skipped");
+  await openEditor(page, id);
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(positives[2].startMs));
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const approve = button(page, "Approve & Next");
+  const range = page.locator(".review-range");
+  for (const [index, sample] of [[0, invalid], [1, skipped]] as const) {
+    await list(page).nth(index).click();
+    await expect(list(page).nth(index)).toHaveAttribute("aria-current", "true");
+    await expect(start).toHaveValue(String(sample.startMs));
+    await expect(end).toHaveValue(String(sample.endMs));
+    expect(await start.isDisabled(), `${sample.state} start bounds must be read-only`).toBe(true);
+    expect(await end.isDisabled(), `${sample.state} end bounds must be read-only`).toBe(true);
+    expect(await range.getAttribute("aria-disabled"), `${sample.state} range slider must be read-only`)
+      .toBe("true");
+    expect(await approve.isDisabled(), `${sample.state} sample must not be approvable`).toBe(true);
+  }
+  await list(page).nth(0).click();
+  await expect(list(page).nth(0)).toHaveAttribute("aria-current", "true");
+  await expect(button(page, "Play Selection")).toBeEnabled();
+  await button(page, "Play Selection").click();
+  const video = page.locator("video");
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+  await button(page, "Pause").click();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+  await expect(video).toHaveCount(1);
+  expect(await server.api(`/samples/${invalid.id}`)).toMatchObject({
+    state: "invalid", version: invalid.version, startMs: invalid.startMs, endMs: invalid.endMs,
+  });
+  expect(await server.api(`/samples/${skipped.id}`)).toMatchObject({
+    state: "skipped", version: skipped.version, startMs: skipped.startMs, endMs: skipped.endMs,
+  });
+});
+
+test("review playback matrix: Play with Loop off stays unrestricted", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const video = await startPlaybackMatrix(page, id, 1000, 2200);
+  const loop = button(page, "Loop selection");
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await seekSource(page, 1800);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await button(page, "Play").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await expect.poll(async () => {
+      const frames = playingFrames(await frameSnapshot(probe));
+      return frames.length ? Math.max(...frames.map((frame) => frame.mediaMs)) : 0;
+    }).toBeGreaterThan(3000);
+    const frames = playingFrames(await frameSnapshot(probe));
+    expect(frames.length).toBeGreaterThan(1);
+    expect(frames.some((frame) => frame.mediaMs > 2800), "unrestricted Play crossed the selected end").toBe(true);
+    expect(countFrameWraps(frames)).toBe(0);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await expect(button(page, "Pause")).toBeVisible();
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await pauseViaToolbar(page);
+});
+
+test("review playback matrix: normal Play with Loop on repeats the selected interval", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const video = await startPlaybackMatrix(page, id, 1000, 2200);
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await seekSource(page, 1500);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await button(page, "Play").click();
+    await expect.poll(async () => countFrameWraps(await frameSnapshot(probe))).toBeGreaterThanOrEqual(2);
+    const frames = playingFrames(await frameSnapshot(probe));
+    expect(frames.length).toBeGreaterThan(1);
+    expect(frames.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 2400),
+      "normal Play with Loop stayed within the selected interval").toBe(true);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await expect(button(page, "Pause")).toBeVisible();
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await pauseViaToolbar(page);
+});
+
+test("review playback matrix: enabling Loop continues inside and restarts outside the selected interval", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const video = await startPlaybackMatrix(page, id, 1000, 2800);
+  const loop = button(page, "Loop selection");
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await installPlaybackEventTrace(page);
+  await seekSource(page, 1500);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await button(page, "Play").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      !element.paused && element.currentTime * 1000 >= 1700 && element.currentTime * 1000 < 2500)).toBe(true);
+    const beforeEnable = await video.evaluate((element: HTMLVideoElement) => element.currentTime * 1000);
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    const afterEnable = await video.evaluate((element: HTMLVideoElement) => element.currentTime * 1000);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    expect(afterEnable, "enabling Loop inside the interval must not jump to the start")
+      .toBeGreaterThanOrEqual(beforeEnable - 100);
+    expect((await playbackEventCounts(page)).pause, "enabling Loop inside the interval must not pause").toBe(0);
+    const insideIndex = (await frameSnapshot(probe)).length;
+    await expect.poll(async () => countFrameWraps((await frameSnapshot(probe)).slice(insideIndex)))
+      .toBeGreaterThanOrEqual(1);
+    const looped = playingFrames((await frameSnapshot(probe)).slice(insideIndex));
+    expect(looped.length).toBeGreaterThan(0);
+    expect(looped.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 3000),
+      "Loop enabled during play enforced the selected interval").toBe(true);
+
+    await pauseViaToolbar(page);
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "false");
+    await seekSource(page, 3600);
+    await button(page, "Play").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      !element.paused && element.currentTime * 1000 >= 3700)).toBe(true);
+    const outsideIndex = (await frameSnapshot(probe)).length;
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    const inScope = async () => playingFrames((await frameSnapshot(probe)).slice(outsideIndex))
+      .filter((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 3000);
+    await expect.poll(async () => (await inScope()).length).toBeGreaterThan(0);
+    expect((await inScope())[0].mediaMs, "enabling Loop outside seeks to the selected start")
+      .toBeLessThanOrEqual(1500);
+    await expect.poll(async () => countFrameWraps((await frameSnapshot(probe)).slice(outsideIndex)
+      .filter((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 3000))).toBeGreaterThanOrEqual(1);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await pauseViaToolbar(page);
+});
+
+test("review playback matrix: manual scrub outside pauses, preserves Loop and restarts at the start", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const video = await startPlaybackMatrix(page, id, 1000, 2200);
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await installPlaybackEventTrace(page);
+  await seekSource(page, 1400);
+  const probe = await presentedFrameProbe(page);
+  try {
+    for (const outsideMs of [4000, 300]) {
+      if (outsideMs === 4000) {
+        await button(page, "Play").click();
+        await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+          !element.paused && element.currentTime * 1000 > 1450)).toBe(true);
+      }
+      await video.evaluate((element: HTMLVideoElement, target) => { element.currentTime = target; }, outsideMs / 1000);
+      await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused),
+        `manual scrub to ${outsideMs} ms pauses looping playback`).toBe(true);
+      await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+        !element.seeking && Math.abs(element.currentTime * 1000 - target) < 150, outsideMs)).toBe(true);
+      await expect(loop).toHaveAttribute("aria-pressed", "true");
+      const restartIndex = (await frameSnapshot(probe)).length;
+      await button(page, "Play").click();
+      const restartFrames = async () => playingFrames((await frameSnapshot(probe)).slice(restartIndex))
+        .filter((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 2700);
+      await expect.poll(async () => (await restartFrames()).length).toBeGreaterThan(0);
+      expect((await restartFrames())[0].mediaMs, `Play after scrub to ${outsideMs} ms restarts at start`)
+        .toBeLessThanOrEqual(1500);
+      await expect.poll(async () => countFrameWraps((await frameSnapshot(probe)).slice(restartIndex)
+        .filter((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 2700))).toBeGreaterThanOrEqual(1);
+      expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    }
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await pauseViaToolbar(page);
+});
+
+test("review playback matrix: disabling Loop restores unrestricted source playback", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const video = await startPlaybackMatrix(page, id, 1000, 3000);
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await installPlaybackEventTrace(page);
+  await seekSource(page, 1300);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await button(page, "Play").click();
+    await expect.poll(async () => countFrameWraps(await frameSnapshot(probe))).toBeGreaterThanOrEqual(1);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      !element.paused && element.currentTime * 1000 >= 1050 && element.currentTime * 1000 <= 2000)).toBe(true);
+    const eventsBeforeDisable = await playbackEventCounts(page);
+    const disableIndex = (await frameSnapshot(probe)).length;
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    expect((await playbackEventCounts(page)).pause, "disabling Loop during playback must not pause").toBe(eventsBeforeDisable.pause);
+    await expect.poll(async () => {
+      const frames = playingFrames((await frameSnapshot(probe)).slice(disableIndex));
+      return frames.length ? Math.max(...frames.map((frame) => frame.mediaMs)) : 0;
+    }).toBeGreaterThan(3700);
+    const frames = playingFrames((await frameSnapshot(probe)).slice(disableIndex));
+    expect(frames.some((frame) => frame.mediaMs > 3600), "disabling Loop crossed the selected end").toBe(true);
+    expect(countFrameWraps(frames)).toBe(0);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await expect(button(page, "Pause")).toBeVisible();
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  await pauseViaToolbar(page);
+});
+
+test("review playback matrix: Play Selection one-shot stops once and disabling Loop finishes once", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const video = await startPlaybackMatrix(page, id, 1000, 2200);
+  const loop = button(page, "Loop selection");
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  await installPlaybackEventTrace(page);
+  await seekSource(page, 5000);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await button(page, "Play Selection").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      element.paused && Math.abs(element.currentTime * 1000 - 2200) <= 250)).toBe(true);
+    const frames = playingFrames(await frameSnapshot(probe));
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames[0].mediaMs).toBeGreaterThanOrEqual(850);
+    expect(frames[0].mediaMs).toBeLessThanOrEqual(1500);
+    expect(frames.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 2400)).toBe(true);
+    expect(countFrameWraps(frames)).toBe(0);
+    expect((await playbackEventCounts(page)).play).toBe(1);
+    await expect(button(page, "Play")).toBeVisible();
+
+    await setPlaybackBounds(page, 1000, 3000);
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await installPlaybackEventTrace(page);
+    await seekSource(page, 5000);
+    await button(page, "Play Selection").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      !element.paused && element.currentTime * 1000 >= 1150 && element.currentTime * 1000 <= 2300)).toBe(true);
+    const beforeDisable = (await frameSnapshot(probe)).length;
+    const eventsBefore = await playbackEventCounts(page);
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      element.paused && Math.abs(element.currentTime * 1000 - 3000) <= 250)).toBe(true);
+    const afterDisable = playingFrames((await frameSnapshot(probe)).slice(beforeDisable));
+    expect(afterDisable.length).toBeGreaterThan(0);
+    expect(afterDisable.every((frame) => frame.mediaMs >= 850 && frame.mediaMs <= 3250)).toBe(true);
+    expect(countFrameWraps(afterDisable)).toBe(0);
+    const eventsAfter = await playbackEventCounts(page);
+    expect(eventsAfter.play, "disabling Loop during Play Selection must not restart playback").toBe(eventsBefore.play);
+    expect(eventsAfter.pause).toBeGreaterThanOrEqual(eventsBefore.pause + 1);
+    await expect(button(page, "Play")).toBeVisible();
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+});
+
+test("review initial render: reproduction intervals render visible selection treatment before any interaction", async ({ page }) => {
+  const id = await initialRenderFixture(server, box.dir);
+  const session = await server.api(`/sessions/${id}`);
+  expect(session.durationMs).toBeGreaterThan(47000);
+  expect(session.durationMs).toBeLessThan(49000);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex);
+  expect(positives.map((sample: any) => [sample.startMs, sample.endMs])).toEqual([
+    [1996, 4693], [4693, 8815], [8815, 13165], [13165, 17000],
+  ]);
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  const expected = [
+    { labelNe: "नमस्ते", labelEn: "Hello", repetition: 1, startMs: 1996, endMs: 4693 },
+    { labelNe: "नमस्ते", labelEn: "Hello", repetition: 2, startMs: 4693, endMs: 8815 },
+    { labelNe: "घर", labelEn: "House", repetition: 1, startMs: 8815, endMs: 13165 },
+    { labelNe: "घर", labelEn: "House", repetition: 2, startMs: 13165, endMs: 17000 },
+  ];
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(start).toHaveValue("1996");
+  await expect(end).toHaveValue("4693");
+  await expect(start).toBeEnabled();
+  await expect(end).toBeEnabled();
+  await expect(list(page).first()).toHaveAttribute("aria-current", "true");
+  await expect(list(page).first()).toHaveAttribute("aria-label", /नमस्ते Rep 1, Proposed/);
+  await expect(page.locator(".review-source-selection")).toContainText("Selection 0:02.697");
+  const detail = page.locator(".review-overview-detail");
+  await expect(detail).toContainText("नमस्ते");
+  await expect(detail).toContainText("Hello");
+  await expect(detail).toContainText("Rep 1");
+  await expect(detail).toContainText("0:01.996–0:04.693");
+  await expect(detail).toContainText("0:02.697");
+  await expect(detail).toContainText("Proposed");
+
+  const segments = page.locator(".review-overview-segment[data-kind='label']");
+  await expect(segments).toHaveCount(4);
+  for (const [index, segmentExpectation] of expected.entries()) {
+    const segment = segments.nth(index);
+    await expect(segment).toBeVisible();
+    await expect(segment).toHaveAttribute("data-kind", "label");
+    await expect(segment).toHaveAttribute("data-state", "proposed");
+    const label = await segment.getAttribute("aria-label");
+    for (const part of [
+      segmentExpectation.labelNe,
+      segmentExpectation.labelEn,
+      `Rep ${segmentExpectation.repetition}`,
+      `${previewTimestamp(segmentExpectation.startMs)} to ${previewTimestamp(segmentExpectation.endMs)}`,
+      `${previewTimestamp(segmentExpectation.endMs - segmentExpectation.startMs)} long`,
+      "Proposed",
+    ]) {
+      expect(label, `segment ${index + 1} label`).toContain(part);
+    }
+  }
+  await expect(segments.nth(0)).toHaveAttribute("data-active", "true");
+  await expect(segments.nth(0)).toHaveAttribute("aria-current", "true");
+  for (let index = 1; index < expected.length; index++) {
+    await expect(segments.nth(index)).not.toHaveAttribute("data-active", "true");
+  }
+  const axisBox = await page.locator(".review-overview-axis").boundingBox();
+  expect(axisBox).not.toBeNull();
+  const geometry = await segments.evaluateAll((elements) => elements.map((element) => {
+    const rect = element.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    return {
+      left: rect.left, right: rect.right, width: rect.width, height: rect.height,
+      opacity: Number(style.opacity), visibility: style.visibility, display: style.display,
+      borderColor: style.borderColor, boxShadow: style.boxShadow, color: style.color, zIndex: style.zIndex,
+    };
+  }));
+  expect(geometry).toHaveLength(expected.length);
+  for (const [index, entry] of geometry.entries()) {
+    const interval = expected[index];
+    expect(entry.width, `segment ${index + 1} width must be non-zero`).toBeGreaterThan(0);
+    expect(entry.height, `segment ${index + 1} height must be non-zero`).toBeGreaterThan(0);
+    expect(entry.opacity).toBeGreaterThan(0);
+    expect(entry.visibility).toBe("visible");
+    expect(entry.display).not.toBe("none");
+    const expectedLeft = axisBox!.x + (interval.startMs / session.durationMs) * axisBox!.width;
+    const expectedWidth = ((interval.endMs - interval.startMs) / session.durationMs) * axisBox!.width;
+    expect(Math.abs(entry.left - expectedLeft), `segment ${index + 1} left geometry`).toBeLessThan(3);
+    expect(Math.abs(entry.width - expectedWidth), `segment ${index + 1} width geometry`).toBeLessThan(3);
+    if (index > 0) expect(entry.left).toBeGreaterThanOrEqual(geometry[index - 1].right - 3);
+  }
+  const active = geometry[0];
+  expect(active.opacity).toBeGreaterThanOrEqual(0.95);
+  expect(active.boxShadow).not.toBe("none");
+  expect(active.borderColor).not.toBe("rgba(0, 0, 0, 0)");
+  for (const neighbor of geometry.slice(1)) {
+    expect(neighbor.opacity, "neighbor segment remains visible").toBeGreaterThan(0);
+    expect(active.opacity, "selected segment has stronger opacity treatment").toBeGreaterThan(neighbor.opacity);
+    expect(active.borderColor, "selected segment border treatment differs").not.toBe(neighbor.borderColor);
+    expect(active.color, "selected segment text color treatment differs").not.toBe(neighbor.color);
+  }
+
+  mkdirSync(join(artifacts, "screenshots"), { recursive: true });
+  await page.screenshot({ path: join(artifacts, "screenshots", "review-initial-render-48128.png") });
+  const evidence = {
+    sessionId: id, durationMs: session.durationMs, intervals: expected, geometry,
+    selectedRow: await list(page).first().getAttribute("aria-label"),
+    fields: { start: await start.inputValue(), end: await end.inputValue() },
+    selectionDuration: await page.locator(".review-source-selection").textContent(),
+    overviewDetail: await detail.textContent(),
+  };
+  await Bun.write(join(artifacts, "review-initial-render-48128.json"), JSON.stringify(evidence, null, 2));
+  await capture(page, "review-initial-render-48128-viewports");
+  expect(writes, "opening Review must not issue API writes").toEqual([]);
+  expect(await snapshotReviewState(id), "opening Review must not create revisions or jobs")
+    .toEqual(baseline);
+  expect(await server.api(`/sessions/${id}`)).toMatchObject({
+    state: "completed", durationMs: session.durationMs, lastSeq: session.lastSeq, lastEventSeq: session.lastEventSeq,
+  });
+});
+
+test("review invalid draft resolution uses last valid bounds while preserving typed values", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const session = await server.api(`/sessions/${id}`);
+  const persisted = await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: first.version, startMs: 600, endMs: 1800,
+  }));
+  expect(persisted).toMatchObject({ startMs: 600, endMs: 1800, state: "proposed" });
+  const editWindowEnd = persisted.editWindowEndMs ?? first.editWindowEndMs ?? 4500;
+  const outOfWindowEnd = Math.min(session.durationMs - 100, editWindowEnd + 1500);
+  expect(outOfWindowEnd).toBeGreaterThan(editWindowEnd);
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const approve = button(page, "Approve & Next");
+  const duration = page.locator(".review-source-selection");
+  await expect(start).toHaveValue("600");
+  await expect(end).toHaveValue("1800");
+  await expect(start).toBeEnabled();
+  await expect(duration).toContainText("Selection 0:01.200");
+  const segments = page.locator(".review-overview-segment[data-kind='label']");
+  const active = page.locator(".review-overview-segment[data-active='true']");
+  await expect(active).toHaveCount(1);
+  await expect(active).toBeVisible();
+  await expect(active).toHaveAttribute("data-state", "proposed");
+  const persistedLabel = await active.getAttribute("aria-label");
+  expect(persistedLabel).toContain("0:00.600 to 0:01.800");
+  expect(persistedLabel).toContain("0:01.200 long");
+  const persistedStyles = await segments.evaluateAll((elements) =>
+    elements.map((element) => element.getAttribute("style")));
+  const persistedRect = await active.boundingBox();
+  expect(persistedRect).not.toBeNull();
+  expect(persistedRect!.width).toBeGreaterThan(0);
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.readyState)).toBeGreaterThanOrEqual(1);
+  await installPlaybackEventTrace(page);
+  const cases = [
+    { name: "reversed", start: "1900", end: null },
+    { name: "out-of-source", start: "600", end: String(session.durationMs + 1000) },
+    { name: "out-of-verified-window", start: "600", end: String(outOfWindowEnd) },
+  ];
+  const probe = await presentedFrameProbe(page);
+  try {
+    for (const invalid of cases) {
+      await start.fill(invalid.start);
+      if (invalid.end !== null) await end.fill(invalid.end);
+      await expect(start, `${invalid.name} typed start is preserved`).toHaveValue(invalid.start);
+      await expect(end, `${invalid.name} typed end is preserved`).toHaveValue(invalid.end ?? "1800");
+      expect(await start.isEnabled(), `${invalid.name} numeric start remains available for correction`).toBe(true);
+      expect(await end.isEnabled(), `${invalid.name} numeric end remains available for correction`).toBe(true);
+      expect(await approve.isDisabled(), `${invalid.name} draft must not be approvable`).toBe(true);
+      await expect(duration, `${invalid.name} preview uses last valid duration`).toContainText("Selection 0:01.200");
+      await expect(active, `${invalid.name} selected overview block does not disappear`).toHaveCount(1);
+      await expect(active).toBeVisible();
+      await expect(active).toHaveAttribute("data-active", "true");
+      await expect(active).toHaveAttribute("data-state", "proposed");
+      expect(await active.getAttribute("aria-label")).toBe(persistedLabel);
+      expect(await segments.evaluateAll((elements) =>
+        elements.map((element) => element.getAttribute("style")))).toEqual(persistedStyles);
+      if (invalid.end !== null) {
+        await end.evaluate((element: HTMLInputElement) => element.blur());
+        await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+          element.paused && !element.seeking && Math.abs(element.currentTime * 1000 - 1800) <= 120)).toBe(true);
+      }
+      const rect = await active.boundingBox();
+      expect(rect).not.toBeNull();
+      expect(rect!.width).toBeGreaterThan(0);
+      expect(Math.abs(rect!.x - persistedRect!.x)).toBeLessThan(2);
+      expect(Math.abs(rect!.width - persistedRect!.width)).toBeLessThan(2);
+
+      await seekSource(page, 5000);
+      const frameIndex = (await frameSnapshot(probe)).length;
+      const playEventsBefore = (await playbackEventCounts(page)).play;
+      await expect(button(page, "Play Selection"), `${invalid.name} Play Selection stays usable`).toBeEnabled();
+      await button(page, "Play Selection").click();
+      await expect.poll(async () => (await playbackEventCounts(page)).play)
+        .toBeGreaterThan(playEventsBefore);
+      await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+        element.paused && Math.abs(element.currentTime * 1000 - 1800) <= 250)).toBe(true);
+      const played = playingFrames((await frameSnapshot(probe)).slice(frameIndex));
+      expect(played.length).toBeGreaterThan(0);
+      expect(played[0].mediaMs).toBeGreaterThanOrEqual(450);
+      expect(played[0].mediaMs).toBeLessThanOrEqual(1000);
+      expect(played.every((frame) => frame.mediaMs >= 450 && frame.mediaMs <= 2050),
+        `${invalid.name} playback stayed in the last valid interval`).toBe(true);
+      expect(countFrameWraps(played)).toBe(0);
+      await expect(button(page, "Play")).toBeVisible();
+
+      await start.fill("600");
+      await end.fill("1800");
+      await expect(start).toHaveValue("600");
+      await expect(end).toHaveValue("1800");
+      await expect(start).toBeEnabled();
+      await expect(end).toBeEnabled();
+      await expect(approve, `${invalid.name} corrected valid draft becomes approvable`).toBeEnabled();
+    }
+    const loop = button(page, "Loop selection");
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "true");
+    await start.fill("1400");
+    await end.fill("1000");
+    await expect(start).toHaveValue("1400");
+    await expect(end).toHaveValue("1000");
+    const loopIndex = (await frameSnapshot(probe)).length;
+    await button(page, "Play Selection").click();
+    await expect.poll(async () => countFrameWraps((await frameSnapshot(probe)).slice(loopIndex)))
+      .toBeGreaterThanOrEqual(1);
+    const looped = playingFrames((await frameSnapshot(probe)).slice(loopIndex));
+    expect(looped.length).toBeGreaterThan(0);
+    expect(looped.every((frame) => frame.mediaMs >= 450 && frame.mediaMs <= 2050),
+      "Loop during invalid draft repeated the last valid interval").toBe(true);
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(false);
+    await pauseViaToolbar(page);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  expect(writes, "typing invalid drafts and previewing must not issue API writes").toEqual([]);
+  expect(await snapshotReviewState(id), "invalid drafts must not create revisions or jobs").toEqual(baseline);
+});
+
+test("review invalid draft keeps the latest unsaved Start and range bounds effective", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: first.version, startMs: 600, endMs: 1800,
+  }));
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  const duration = page.locator(".review-source-selection");
+  const active = page.locator(".review-overview-segment[data-active='true']");
+  const video = page.locator("video");
+  await expect(video).toHaveCount(1);
+  const probe = await presentedFrameProbe(page);
+  try {
+    // A valid unsaved Start edit becomes the fallback for an invalid Start.
+    await start.fill("800");
+    await expect(start).toHaveValue("800");
+    await expect(duration).toContainText("Selection 0:01.000");
+    await start.fill("1900");
+    await expect(start).toHaveValue("1900");
+    await expect(end).toHaveValue("1800");
+    await expect(duration).toContainText("Selection 0:01.000");
+    await expect(active).toHaveAttribute("aria-label", /0:00\.800 to 0:01\.800/);
+    await expect(page.getByRole("slider", { name: "Selection start", exact: true }))
+      .toHaveAttribute("aria-valuenow", "800");
+    await start.evaluate((element: HTMLInputElement) => element.blur());
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - 800) < 120)).toBe(true);
+    // Start outside the interval so Play Selection must execute an observable
+    // seek and present frames inside the effective, not raw typed, bounds.
+    await seekSource(page, 5000);
+    await installPlaybackEventTrace(page);
+    const playEventsBefore = (await playbackEventCounts(page)).play;
+    let frameIndex = (await frameSnapshot(probe)).length;
+    await button(page, "Play Selection").click();
+    await expect.poll(async () => (await playbackEventCounts(page)).play)
+      .toBeGreaterThan(playEventsBefore);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      element.paused && Math.abs(element.currentTime * 1000 - 1800) <= 250)).toBe(true);
+    let frames = playingFrames((await frameSnapshot(probe)).slice(frameIndex));
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.every((frame) => frame.mediaMs >= 650 && frame.mediaMs <= 2050)).toBe(true);
+
+    // A real range-slider edit is independently remembered before invalid input.
+    await start.fill("600");
+    await end.fill("1800");
+    const slider = page.getByRole("slider", { name: "Selection start", exact: true });
+    await slider.focus();
+    await slider.press("ArrowRight");
+    const rangeStart = Number(await start.inputValue());
+    expect(rangeStart).toBeGreaterThan(600);
+    expect(rangeStart).toBeLessThan(1800);
+    const rangeDuration = 1800 - rangeStart;
+    await expect(duration).toContainText(`Selection 0:${String(Math.floor(rangeDuration / 1000)).padStart(2, "0")}.${String(rangeDuration % 1000).padStart(3, "0")}`);
+    await start.fill("1900");
+    await expect(start).toHaveValue("1900");
+    await expect(duration).toContainText(`Selection 0:${String(Math.floor(rangeDuration / 1000)).padStart(2, "0")}.${String(rangeDuration % 1000).padStart(3, "0")}`);
+    await expect(active).toHaveAttribute("aria-label", new RegExp(`${previewTimestamp(rangeStart)} to 0:01\\.800`));
+    await expect(slider).toHaveAttribute("aria-valuenow", String(rangeStart));
+    await seekSource(page, 5000);
+    const rangePlayEventsBefore = (await playbackEventCounts(page)).play;
+    frameIndex = (await frameSnapshot(probe)).length;
+    await button(page, "Play Selection").click();
+    await expect.poll(async () => (await playbackEventCounts(page)).play)
+      .toBeGreaterThan(rangePlayEventsBefore);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      element.paused && Math.abs(element.currentTime * 1000 - 1800) <= 250)).toBe(true);
+    frames = playingFrames((await frameSnapshot(probe)).slice(frameIndex));
+    expect(frames.length).toBeGreaterThan(0);
+    expect(frames.every((frame) => frame.mediaMs >= rangeStart - 150 && frame.mediaMs <= 2050)).toBe(true);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+  }
+  expect(writes, "unsaved valid/invalid interval input and playback issue no API writes").toEqual([]);
+  expect(await snapshotReviewState(id), "unsaved interval edits create no revisions or jobs").toEqual(baseline);
+});
+
+test("review disabling Loop cancels a pending normal-play restart and next Play is unrestricted", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const baseline = await startPlaybackMatrix(page, id, 1000, 2200);
+  const owner = await baseline.elementHandle();
+  const loop = button(page, "Loop selection");
+  await loop.click();
+  await expect(loop).toHaveAttribute("aria-pressed", "true");
+  await seekSource(page, 1800);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await installPendingSeekGate(page);
+    await button(page, "Play").click();
+    await expect.poll(() => page.evaluate(() =>
+      (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate?.pending()))
+      .toBe(1);
+    await loop.click();
+    await expect(loop).toHaveAttribute("aria-pressed", "false");
+    await expect.poll(() => baseline.evaluate((video: HTMLVideoElement) => video.paused)).toBe(true);
+    const gated = await page.evaluate(() =>
+      (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.pending());
+    expect(gated, "Loop-off must replace the pending return seek with the selected end")
+      .not.toBeNull();
+    expect(Math.abs((gated! - 2.2)), "pending native seek target is selected End, not selected Start")
+      .toBeLessThanOrEqual(0.25);
+    // Loop-off replaces the pending wrap-to-start with a seek to End; settle
+    // that end seek instead of dropping it, then prove no wrap occurred.
+    await page.evaluate(() =>
+      (window as Window & { __qaSeekGate?: PendingSeekGate }).__qaSeekGate!.release());
+    await expect.poll(() => baseline.evaluate((video: HTMLVideoElement) =>
+      video.paused && Math.abs(video.currentTime - 2.2) <= 0.25)).toBe(true);
+    expect(await baseline.evaluate((video: HTMLVideoElement) => video.currentTime))
+      .toBeGreaterThan(1.75);
+    await expect.poll(() => baseline.evaluate((video: HTMLVideoElement) =>
+      Math.abs(video.currentTime * 1000 - 2200) <= 250)).toBe(true);
+    expect(await owner?.evaluate((video) => document.querySelector("video") === video)).toBe(true);
+    await expect(page.locator("video")).toHaveCount(1);
+
+    const index = (await frameSnapshot(probe)).length;
+    await button(page, "Play").click();
+    await expect.poll(() => baseline.evaluate((video: HTMLVideoElement) =>
+      !video.paused && video.currentTime * 1000 > 3000)).toBe(true);
+    const frames = playingFrames((await frameSnapshot(probe)).slice(index));
+    expect(frames.some((frame) => frame.mediaMs > 2500), "subsequent Loop-off Play advanced beyond selection").toBe(true);
+    expect(countFrameWraps(frames)).toBe(0);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+    await owner?.dispose();
+  }
+});
+
+test("review real interval edit pauses ordinary playback until explicit Play", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const video = await startPlaybackMatrix(page, id, 1000, 4000);
+  const owner = await video.elementHandle();
+  const loop = button(page, "Loop selection");
+  await expect(loop).toHaveAttribute("aria-pressed", "false");
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  const probe = await presentedFrameProbe(page);
+  try {
+    await seekSource(page, 1500);
+    await button(page, "Play").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => !element.paused)).toBe(true);
+    await expect.poll(async () => (await frameSnapshot(probe)).filter((frame) => !frame.paused).length)
+      .toBeGreaterThan(1);
+    const start = page.getByLabel("Start (ms)", { exact: true });
+    const end = page.getByLabel("End (ms)", { exact: true });
+    // The first raw keystroke can make the draft invalid without moving the
+    // effective interval; beginning a trim must still pause immediately.
+    await start.fill("");
+    await expect(start).toHaveValue("");
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    await start.fill("1200");
+    await end.fill("4500");
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+      !element.seeking && Math.abs(element.currentTime * 1000 - 1200) < 120)).toBe(true);
+    const pausedAt = await video.evaluate((element: HTMLVideoElement) => element.currentTime);
+    await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() =>
+      requestAnimationFrame(() => resolve()))));
+    expect(await video.evaluate((element: HTMLVideoElement) => element.paused)).toBe(true);
+    expect(Math.abs(await video.evaluate((element: HTMLVideoElement) => element.currentTime) - pausedAt)).toBeLessThan(0.04);
+    expect(await owner?.evaluate((element) => document.querySelector("video") === element)).toBe(true);
+    await expect(page.locator("video")).toHaveCount(1);
+    expect(writes).toEqual([]);
+    expect(await snapshotReviewState(id)).toEqual(baseline);
+    await button(page, "Play").click();
+    await expect.poll(() => video.evaluate((element: HTMLVideoElement) => !element.paused)).toBe(true);
+    await expect.poll(async () => {
+      const frames = playingFrames(await frameSnapshot(probe));
+      return frames.some((frame) => frame.mediaMs > 1300);
+    }).toBe(true);
+  } finally {
+    await probe.evaluate((handle) => handle.stop());
+    await probe.dispose();
+    await owner?.dispose();
+  }
+  expect(writes, "typing interval fields must not issue API writes").toEqual([]);
+  expect(await snapshotReviewState(id), "typing interval fields must create no revisions or jobs").toEqual(baseline);
+});
+
+test("review same-sample detail refresh preserves ordinary playback", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal > 0 && sample.repetitionIndex === 1);
+  const persisted = await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: first.version, startMs: 1000, endMs: 4000,
+  }));
+  await openEditor(page, id);
+  const video = page.locator("video");
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(video).toHaveCount(1);
+  await expect(start).toHaveValue("1000");
+  await expect(end).toHaveValue("4000");
+  await seekSource(page, 1500);
+  const owner = await video.elementHandle();
+  await button(page, "Play").click();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    !element.paused && element.currentTime * 1000 > 1500)).toBe(true);
+
+  // Simulate another reviewer changing metadata after this editor loaded it.
+  const concurrent = await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: persisted.version, note: "synthetic concurrent refresh",
+  }));
+  expect(concurrent.version).toBe(persisted.version + 1);
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  await page.locator(".review-sample-actions").first().click();
+  await page.getByRole("menuitem", { name: "Mark reviewed" }).click();
+  const reload = page.getByRole("alert").getByRole("button", { name: "Reload", exact: true });
+  await expect(reload).toBeVisible();
+  const beforeReload = await video.evaluate((element: HTMLVideoElement) => element.currentTime);
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) => !element.paused)).toBe(true);
+
+  const refresh = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api/v1/samples/${first.id}` &&
+    response.request().method() === "GET");
+  await reload.click();
+  await refresh;
+  await expect(start).toHaveValue("1000");
+  await expect(end).toHaveValue("4000");
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, before) =>
+    !element.paused && element.currentTime > before + 0.2, beforeReload)).toBe(true);
+  await expect(page.locator("video")).toHaveCount(1);
+  expect(await owner?.evaluate((element) => document.querySelector("video") === element)).toBe(true);
+  expect(writes).toEqual([`PATCH /api/v1/samples/${first.id}`]);
+  expect(await snapshotReviewState(id)).toEqual(baseline);
+  await owner?.dispose();
+});
+
+test("review selected-start seek: initial, B and rapid A-to-B-to-C settle on the selected start", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const positives = samples.filter((sample: any) => sample.labelOrdinal > 0);
+  const first = positives.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const setup = await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: first.version, startMs: 1000, endMs: 3000,
+  }));
+  expect(setup).toMatchObject({ startMs: 1000, endMs: 3000, state: "proposed" });
+  const second = positives[1];
+  const third = positives[2];
+  const baseline = await snapshotReviewState(id);
+  const writes = trackApiWrites(page);
+  await openEditor(page, id);
+  const video = page.locator("video");
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(video).toHaveCount(1);
+  await expect(start).toHaveValue("1000");
+  await expect(start).toBeEnabled();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+    element.readyState >= 1 && !element.seeking && element.paused &&
+    Math.abs(element.currentTime * 1000 - target) <= 120, 1000)).toBe(true);
+  const owner = await video.elementHandle();
+  const sourceSrc = await video.getAttribute("src");
+  expect(sourceSrc).toContain(`/sessions/${id}/source`);
+
+  await list(page).nth(1).click();
+  await expect(list(page).nth(1)).toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue(String(second.startMs));
+  await expect(end).toHaveValue(String(second.endMs));
+  await expect(start).toBeEnabled();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - target) <= 120,
+  second.startMs)).toBe(true);
+  await expect(page.locator("video")).toHaveCount(1);
+  expect(await owner?.evaluate((element) => document.querySelector("video") === element)).toBe(true);
+  expect(await video.getAttribute("src")).toBe(sourceSrc);
+
+  await list(page).nth(0).click();
+  await expect(list(page).nth(0)).toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue("1000");
+  await expect(start).toBeEnabled();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - target) <= 120, 1000)).toBe(true);
+
+  let markBStarted!: () => void;
+  const bStarted = new Promise<void>((resolve) => { markBStarted = resolve; });
+  let releaseB!: () => void;
+  const bGate = new Promise<void>((resolve) => { releaseB = resolve; });
+  let markCStarted!: () => void;
+  const cStarted = new Promise<void>((resolve) => { markCStarted = resolve; });
+  let releaseC!: () => void;
+  const cGate = new Promise<void>((resolve) => { releaseC = resolve; });
+  await page.route((url) =>
+    url.pathname === `/api/v1/samples/${second.id}` || url.pathname === `/api/v1/samples/${third.id}`,
+  async (route) => {
+    if (route.request().method() !== "GET") return route.continue();
+    const path = new URL(route.request().url()).pathname;
+    if (path === `/api/v1/samples/${second.id}`) {
+      markBStarted();
+      await bGate;
+    } else {
+      markCStarted();
+      await cGate;
+    }
+    await route.continue();
+  });
+  await list(page).nth(1).click();
+  await bStarted;
+  await list(page).nth(2).click();
+  await cStarted;
+  releaseC();
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue(String(third.startMs));
+  await expect(end).toHaveValue(String(third.endMs));
+  await expect(start).toBeEnabled();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - target) <= 120,
+  third.startMs)).toBe(true);
+  const bResponse = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api/v1/samples/${second.id}` &&
+    response.request().method() === "GET");
+  releaseB();
+  await bResponse;
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(list(page).nth(2)).toHaveAttribute("aria-current", "true");
+  await expect(start).toHaveValue(String(third.startMs));
+  await expect(end).toHaveValue(String(third.endMs));
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - target) <= 120,
+  third.startMs)).toBe(true);
+  await expect(page.locator("video")).toHaveCount(1);
+  expect(await owner?.evaluate((element) => document.querySelector("video") === element)).toBe(true);
+  expect(await video.getAttribute("src")).toBe(sourceSrc);
+  expect(writes).toEqual([]);
+  expect(await snapshotReviewState(id)).toEqual(baseline);
+  await owner?.dispose();
+});
+
+test("review selected-start seek: same-id reload keeps the current inspection position", async ({ page }) => {
+  const id = await reviewFixture(server, box.dir, importId);
+  const { samples } = await server.api(`/samples?sessionId=${id}`);
+  const first = samples.find((sample: any) => sample.labelOrdinal === 1 && sample.repetitionIndex === 1);
+  const persisted = await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: first.version, startMs: 1000, endMs: 3000,
+  }));
+  await openEditor(page, id);
+  const video = page.locator("video");
+  const start = page.getByLabel("Start (ms)", { exact: true });
+  const end = page.getByLabel("End (ms)", { exact: true });
+  await expect(video).toHaveCount(1);
+  await expect(start).toHaveValue("1000");
+  await expect(start).toBeEnabled();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+    element.readyState >= 1 && !element.seeking && element.paused &&
+    Math.abs(element.currentTime * 1000 - target) <= 120, 1000)).toBe(true);
+  const owner = await video.elementHandle();
+  await video.evaluate((element: HTMLVideoElement) => { element.currentTime = 5; });
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - 5000) <= 120)).toBe(true);
+  const changed = await server.api(`/samples/${first.id}`, json("PATCH", {
+    expectedVersion: persisted.version, note: "external refresh",
+  }));
+  expect(changed).toMatchObject({ version: persisted.version + 1, startMs: 1000, endMs: 3000 });
+  const baseline = await snapshotReviewState(id);
+  await page.locator(".review-sample-actions").first().click();
+  await page.getByRole("menuitem", { name: "Mark reviewed" }).click();
+  const reload = page.getByRole("alert").getByRole("button", { name: "Reload", exact: true });
+  await expect(reload).toBeVisible();
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - 5000) <= 120)).toBe(true);
+  const writes = trackApiWrites(page);
+  const refresh = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === `/api/v1/samples/${first.id}` &&
+    response.request().method() === "GET");
+  await reload.click();
+  await refresh;
+  await page.evaluate(() => new Promise<void>((resolve) =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await expect(reload).toHaveCount(0);
+  await expect(start).toBeEnabled();
+  await expect(start).toHaveValue("1000");
+  await expect(end).toHaveValue("3000");
+  await expect(list(page).first()).toHaveAttribute("aria-current", "true");
+  await expect.poll(() => video.evaluate((element: HTMLVideoElement) =>
+    !element.seeking && element.paused && Math.abs(element.currentTime * 1000 - 5000) <= 120)).toBe(true);
+  await expect(page.locator("video")).toHaveCount(1);
+  expect(await owner?.evaluate((element) => document.querySelector("video") === element)).toBe(true);
+  expect(writes, "same-id reload must only read the refreshed detail").toEqual([]);
+  expect(await snapshotReviewState(id)).toEqual(baseline);
+  await owner?.dispose();
 });
 
 async function approveFirst(page: Page, id: string) {

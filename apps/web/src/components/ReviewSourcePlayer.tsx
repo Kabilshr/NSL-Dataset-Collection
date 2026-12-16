@@ -2,9 +2,15 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useSta
 import { Button } from "./ui/button";
 import { Toggle } from "./ui/toggle";
 import { formatTimestamp } from "../lib/format";
+import { boundsEditStarted } from "../lib/review-bounds-edit";
+import { sampleSeekTarget, sampleSelectionChange } from "../lib/sample-seek";
 import {
+  claimNativePlayback,
   createSelectionObserver,
   handleSelectionEnded,
+  pausePlaybackForBoundsEdit,
+  releaseNativePlayback,
+  startNormalPlayback,
   startSelectionPlayback,
   stopSelectionPlayback,
   updateSelectionLoop,
@@ -15,6 +21,8 @@ export interface ReviewSourcePlayerProps {
   sampleId?: string | null;
   startMs: number | null;
   endMs: number | null;
+  /** Incremented only by user draft edits; detail refresh leaves it unchanged. */
+  boundsEditVersion?: number;
   /** Session duration shown until the element reports its own metadata. */
   durationHintMs?: number;
   onPositionChange?(ms: number): void;
@@ -37,22 +45,31 @@ const SAME_SEEK_MS = 1;
 
 /**
  * One streaming source element with the browser's native controls plus a
- * compact review toolbar. Native playback stays unrestricted; only "Play
- * Selection" attaches the bounded frame observer. Inspection seeks are
- * coalesced so a scrub never queues one asynchronous write per pointer sample.
+ * compact review toolbar. Play Selection is bounded one-shot or looping; with
+ * Loop enabled, normal Play is also constrained to the selected interval, while
+ * Loop off leaves ordinary playback unrestricted. Switching samples seeks the
+ * same element to the new effective start once detail and media are ready.
  */
 export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSourcePlayerProps>(
   function ReviewSourcePlayer({
-    src, sampleId, startMs, endMs, durationHintMs = 0,
+    src, sampleId, startMs, endMs, boundsEditVersion = 0, durationHintMs = 0,
     onPositionChange, onDurationChange, onPlayingChange, onNext, nextDisabled,
   }, ref) {
     const videoRef = useRef<HTMLVideoElement>(null);
     const latest = useRef({ startMs, endMs });
     latest.current = { startMs, endMs };
-    const previousSample = useRef<string | null | undefined>(sampleId);
+    const previousSample = useRef<string | null | undefined>(undefined);
+    const previousBounds = useRef({
+      sampleId,
+      startMs,
+      endMs,
+      editVersion: boundsEditVersion,
+    });
+    const pendingSampleSeek = useRef<string | null>(null);
     const observer = useRef(createSelectionObserver());
     const [positionMs, setPositionMs] = useState(0);
     const [mediaDurationMs, setMediaDurationMs] = useState(0);
+    const [mediaReady, setMediaReady] = useState(false);
     const [playing, setPlaying] = useState(false);
     const [loop, setLoop] = useState(false);
     const loopRef = useRef(false);
@@ -107,6 +124,7 @@ export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSou
 
     const seekTo = useCallback((ms: number) => {
       if (!Number.isFinite(ms)) return;
+      pendingSampleSeek.current = null;
       stop();
       seekTarget.current = Math.round(ms);
       pumpSeek();
@@ -115,9 +133,11 @@ export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSou
     const startSelection = useCallback(() => {
       const video = videoRef.current;
       if (!video) return;
+      pendingSampleSeek.current = null;
       const start = latest.current.startMs;
       const end = latest.current.endMs;
-      if (start === null || end === null || !Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+      if (start === null || end === null || !Number.isFinite(start) || !Number.isFinite(end) ||
+        start < 0 || end <= start) {
         setMessage("Enter a valid start before the end to play the selection.");
         return;
       }
@@ -137,7 +157,30 @@ export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSou
       });
     }, [notifyPlaying]);
 
+    const startNormal = useCallback(() => {
+      const video = videoRef.current;
+      if (!video) return false;
+      const start = latest.current.startMs;
+      const end = latest.current.endMs;
+      if (start === null || end === null || !Number.isFinite(start) || !Number.isFinite(end) ||
+        start < 0 || end <= start) {
+        return false;
+      }
+      setMessage(null);
+      return startNormalPlayback({
+        video,
+        observer: observer.current,
+        startMs: start,
+        endMs: end,
+        onBlocked: () => {
+          setMessage("Playback was blocked. Use the video controls to play, then try again.");
+          notifyPlaying(false);
+        },
+      });
+    }, [notifyPlaying]);
+
     const pause = useCallback(() => {
+      releaseNativePlayback(observer.current);
       stop();
       videoRef.current?.pause();
     }, [stop]);
@@ -153,21 +196,45 @@ export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSou
 
     useEffect(() => {
       // Selecting another sample cancels the previous preview and its pending
-      // seek/play; it never starts competing playback on the same element.
-      if (previousSample.current === sampleId) return;
+      // seek/play, remains paused and schedules one seek to the new effective
+      // start once fresh detail and media metadata are ready.
+      const change = sampleSelectionChange(previousSample.current, sampleId);
+      if (!change.changed) return;
       previousSample.current = sampleId;
       seekTarget.current = null;
       writtenTarget.current = null;
       stop();
       videoRef.current?.pause();
+      setMessage(null);
+      pendingSampleSeek.current = change.pendingSampleId;
     }, [sampleId, stop]);
 
     useEffect(() => {
-      // A trim draft pauses bounded playback; the release seeks explicitly.
-      if (!observer.current.active) return;
-      const active = observer.current;
-      if (active.startMs !== startMs || active.endMs !== endMs) stop();
-    }, [startMs, endMs, stop]);
+      const video = videoRef.current;
+      if (!video) return;
+      const target = sampleSeekTarget(
+        pendingSampleSeek.current,
+        sampleId,
+        startMs,
+        mediaReady,
+        video.readyState,
+      );
+      if (target === null) return;
+      pendingSampleSeek.current = null;
+      seekTo(target);
+    }, [sampleId, startMs, mediaReady, seekTo]);
+
+    useEffect(() => {
+      // A real draft edit pauses bounded or ordinary native playback and stays
+      // paused; rerenders and same-sample detail refresh must not pause source
+      // inspection.
+      const previous = previousBounds.current;
+      const current = { sampleId, startMs, endMs, editVersion: boundsEditVersion };
+      const edited = boundsEditStarted(previous, current);
+      previousBounds.current = current;
+      if (!edited) return;
+      pausePlaybackForBoundsEdit(videoRef.current, observer.current);
+    }, [boundsEditVersion, endMs, sampleId, startMs]);
 
     useEffect(() => () => {
       stop();
@@ -186,23 +253,39 @@ export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSou
         pause();
         return;
       }
+      pendingSampleSeek.current = null;
+      if (loopRef.current && startNormal()) return;
+      claimNativePlayback(observer.current);
       try {
         const result = video.play();
         if (result && typeof result.then === "function") {
-          void result.catch(() => setMessage("Playback was blocked. Use the video controls to start it."));
+          void result.catch(() => {
+            releaseNativePlayback(observer.current);
+            setMessage("Playback was blocked. Use the video controls to start it.");
+          });
         }
       } catch {
+        releaseNativePlayback(observer.current);
         setMessage("Playback was blocked. Use the video controls to start it.");
       }
     };
 
     const toggleLoop = (next: boolean) => {
+      loopRef.current = next;
       setLoop(next);
-      updateSelectionLoop(videoRef.current, observer.current, next);
+      const video = videoRef.current;
+      const active = observer.current;
+      if (next && video && !video.paused && !active.active && startNormal()) return;
+      updateSelectionLoop(video, active, next);
     };
 
-    const selectionMs = startMs !== null && endMs !== null && endMs > startMs ? endMs - startMs : null;
-    const canPlaySelection = startMs !== null && endMs !== null && endMs > startMs;
+    const hasSelection = startMs !== null && endMs !== null &&
+      Number.isFinite(startMs) && Number.isFinite(endMs) && startMs >= 0 && endMs > startMs;
+    const selectionMs = hasSelection ? endMs - startMs : null;
+    const canPlaySelection = hasSelection;
+    const loopHelp = hasSelection
+      ? "Loop normal Play and Play Selection to the selected interval"
+      : "Loop needs a valid selection interval";
 
     return (
       <div className="review-source-player">
@@ -219,9 +302,11 @@ export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSou
               ? event.currentTarget.duration * 1000
               : 0;
             setMediaDurationMs(duration);
+            setMediaReady(true);
             onDurationChange?.(duration);
             updatePosition(event.currentTarget);
           }}
+          onLoadedData={() => setMediaReady(true)}
           onTimeUpdate={(event) => updatePosition(event.currentTarget)}
           onSeeked={(event) => {
             const video = event.currentTarget;
@@ -236,20 +321,32 @@ export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSou
             }
           }}
           onSeeking={(event) => {
+            pendingSampleSeek.current = null;
             const active = observer.current;
             if (active.active && active.targetMs == null) stop();
             updatePosition(event.currentTarget);
           }}
-          onPlay={() => notifyPlaying(true)}
+          onPlay={() => {
+            pendingSampleSeek.current = null;
+            notifyPlaying(true);
+            // Browser-native Play while Loop is enabled enters the bounded interval.
+            if (loopRef.current && !observer.current.active) startNormal();
+          }}
           onPause={(event) => {
             // An obsolete pause from a replaced preview must not stop the new one.
             if (!event.currentTarget.paused) return;
+            const active = observer.current;
+            // Natural end at the source boundary loops instead of clearing intent.
+            if (active.active && active.loop && event.currentTarget.ended) return;
+            releaseNativePlayback(observer.current);
             notifyPlaying(false);
             if (observer.current.active) stop();
           }}
           onEnded={(event) => {
             if (!event.currentTarget.ended) return;
-            notifyPlaying(false);
+            releaseNativePlayback(observer.current);
+            const active = observer.current;
+            if (!(active.active && active.loop)) notifyPlaying(false);
             handleSelectionEnded(event.currentTarget, observer.current);
           }}
         />
@@ -263,8 +360,10 @@ export const ReviewSourcePlayer = forwardRef<ReviewSourcePlayerHandle, ReviewSou
           <Toggle
             pressed={loop}
             onPressedChange={toggleLoop}
+            disabled={!hasSelection}
             aria-label="Loop selection"
-            title="Repeat only the selected interval"
+            aria-description={loopHelp}
+            title={loopHelp}
           >
             Loop
           </Toggle>

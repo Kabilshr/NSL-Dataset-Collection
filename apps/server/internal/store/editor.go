@@ -21,25 +21,25 @@ var (
 	// ErrInvalidTransition reports a disallowed state transition. Invalid and
 	// skipped annotations are terminal in this scope.
 	ErrInvalidTransition = errors.New("invalid state transition")
+	// ErrSourceDurationUnavailable reports that no positive authoritative
+	// source-media duration is registered for the session. Interval mutations
+	// and approvals that depend on the source upper bound must fail closed.
+	ErrSourceDurationUnavailable = errors.New("source duration unavailable")
 )
 
 // SourceDuration returns the verified/estimated media duration for a session.
 func (s *Store) SourceDuration(ctx context.Context, sessionID string) (int64, error) {
-	var v sql.NullInt64
-	err := s.db.QueryRowContext(ctx,
-		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-		sessionID).Scan(&v)
-	if err != nil || !v.Valid {
-		return 0, ErrNotFound
-	}
-	return v.Int64, nil
+	return sourceDurationMs(ctx, s.db, sessionID)
 }
 
 func validateInterval(start, end, source int64) error {
 	if start < 0 || end <= start {
 		return fmt.Errorf("%w: start=%d end=%d", ErrInvalidBoundary, start, end)
 	}
-	if source > 0 && end > source {
+	if source <= 0 {
+		return fmt.Errorf("%w: authoritative source duration is required", ErrSourceDurationUnavailable)
+	}
+	if end > source {
 		return fmt.Errorf("%w: end %d exceeds source duration %d", ErrInvalidBoundary, end, source)
 	}
 	return nil
@@ -135,7 +135,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			correctedLabel = validated
 		}
 		sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrSourceDurationUnavailable) {
 			return err
 		}
 		tl, err := loadSessionTimeline(ctx, tx, sessionID)
@@ -166,13 +166,13 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 				(in.EndMs != nil && (!curEnd.Valid || curEnd.Int64 != *in.EndMs))
 		}
 		if boundariesChanged {
+			if labelOrdinal > 0 && !window.OK {
+				return ErrWindowUnavailable
+			}
 			if err := validateInterval(*newStart, *newEnd, sourceMs); err != nil {
 				return err
 			}
 			if labelOrdinal > 0 {
-				if !window.OK {
-					return ErrWindowUnavailable
-				}
 				if *newStart < window.Start || *newEnd > window.End {
 					return fmt.Errorf("%w: start=%d end=%d window=%d-%d (%s)",
 						ErrOutsideWindow, *newStart, *newEnd, window.Start, window.End, window.Source)
@@ -233,13 +233,13 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 			if newStart == nil || newEnd == nil {
 				return fmt.Errorf("%w: reviewed requires a bounded interval", ErrInvalidBoundary)
 			}
+			if labelOrdinal > 0 && !window.OK {
+				return ErrWindowUnavailable
+			}
 			if err := validateInterval(*newStart, *newEnd, sourceMs); err != nil {
 				return err
 			}
 			if labelOrdinal > 0 {
-				if !window.OK {
-					return ErrWindowUnavailable
-				}
 				if *newStart < window.Start || *newEnd > window.End {
 					return fmt.Errorf("%w: start=%d end=%d window=%d-%d (%s)",
 						ErrOutsideWindow, *newStart, *newEnd, window.Start, window.End, window.Source)
@@ -323,7 +323,7 @@ func (s *Store) EditAnnotation(ctx context.Context, sampleID string, in SampleUp
 				}
 			}
 			_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{releases: releases})
-			if cerr != nil && !errors.Is(cerr, ErrNotFound) {
+			if cerr != nil && !errors.Is(cerr, ErrNotFound) && !errors.Is(cerr, ErrSourceDurationUnavailable) {
 				return cerr
 			}
 			undoEntries = append(undoEntries, covUndo...)
@@ -458,7 +458,7 @@ func (s *Store) ResetAnnotation(ctx context.Context, sampleID string, expectedVe
 	}
 	if labelOrdinal > 0 {
 		sourceMs, err := sourceDurationMs(ctx, s.db, sessionID)
-		if err != nil {
+		if err != nil && !errors.Is(err, ErrSourceDurationUnavailable) {
 			return SampleDetail{}, err
 		}
 		tl, err := loadSessionTimeline(ctx, s.db, sessionID)
@@ -588,6 +588,9 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 		return nil, err
 	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if verr := s.validateHistoryEntriesTx(ctx, tx, sessionID, entries); verr != nil {
+			return verr
+		}
 		before, serr := snapshotCoverageTx(ctx, tx, sessionID)
 		if serr != nil {
 			return serr
@@ -640,7 +643,7 @@ func (s *Store) Undo(ctx context.Context, sessionID string) (map[string]any, err
 			}
 		}
 		if kind != "negative_coverage" && !entriesReferenceCoverage(entries, before) && hasActiveCoverage(before) {
-			if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) {
+			if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) && !errors.Is(cerr, ErrSourceDurationUnavailable) {
 				return cerr
 			}
 		}
@@ -695,6 +698,9 @@ func (s *Store) Redo(ctx context.Context, sessionID string) (map[string]any, err
 		}
 	}
 	err = s.tx(ctx, func(tx *sql.Tx) error {
+		if verr := s.validateHistoryEntriesTx(ctx, tx, sessionID, entries); verr != nil {
+			return verr
+		}
 		before, serr := snapshotCoverageTx(ctx, tx, sessionID)
 		if serr != nil {
 			return serr
@@ -749,7 +755,7 @@ func (s *Store) Redo(ctx context.Context, sessionID string) (map[string]any, err
 			}
 		}
 		if kind != "negative_coverage" && !entriesReferenceCoverage(entries, before) && hasActiveCoverage(before) {
-			if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) {
+			if _, _, _, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{}); cerr != nil && !errors.Is(cerr, ErrNotFound) && !errors.Is(cerr, ErrSourceDurationUnavailable) {
 				return cerr
 			}
 		}
@@ -811,6 +817,256 @@ func nullInt64FromAny(v any) *int64 {
 	return nil
 }
 
+type historyEntryCheck struct {
+	entry           map[string]any
+	id              string
+	sessionID       string
+	labelOrdinal    int
+	currentState    string
+	curStart        sql.NullInt64
+	curEnd          sql.NullInt64
+	ns              sql.NullInt64
+	ne              sql.NullInt64
+	targetState     string
+	boundsChanged   bool
+	restoreReviewed bool
+	curAutoStart    sql.NullInt64
+	curAutoEnd      sql.NullInt64
+	curAttemptStart sql.NullInt64
+	curAttemptEnd   sql.NullInt64
+	anchorEventID   string
+	editSource      string
+	algorithm       string
+}
+
+type historyProjectionRow struct {
+	labelOrdinal int
+	state        string
+	start        sql.NullInt64
+	end          sql.NullInt64
+	editSource   string
+	algorithm    string
+}
+
+func entryTargetBounds(e map[string]any) (sql.NullInt64, sql.NullInt64) {
+	var ns, ne sql.NullInt64
+	if p := nullInt64FromAny(e["start"]); p != nil {
+		ns = sql.NullInt64{Int64: *p, Valid: true}
+	}
+	if p := nullInt64FromAny(e["end"]); p != nil {
+		ne = sql.NullInt64{Int64: *p, Valid: true}
+	}
+	return ns, ne
+}
+
+func entryTargetState(e map[string]any) string {
+	if raw, ok := e["state"].(string); ok && raw != "" {
+		return raw
+	}
+	return "proposed"
+}
+
+func sameNullBounds(current, target sql.NullInt64) bool {
+	if !current.Valid && !target.Valid {
+		return true
+	}
+	return current.Valid && target.Valid && current.Int64 == target.Int64
+}
+
+func historyActiveState(state string) bool {
+	switch state {
+	case "pending", "provisional", "proposed", "reviewed", "exported":
+		return true
+	default:
+		return false
+	}
+}
+
+func historyProjectionOverlaps(rows map[string]historyProjectionRow, selfID string, start, end int64) bool {
+	for id, r := range rows {
+		if id == selfID || !historyActiveState(r.state) || !r.start.Valid || !r.end.Valid {
+			continue
+		}
+		if r.labelOrdinal == 0 && r.state == "proposed" && r.editSource == "automatic" && r.algorithm == NegativeCoverageAlgorithm {
+			continue
+		}
+		if start < r.end.Int64 && end > r.start.Int64 {
+			return true
+		}
+	}
+	return false
+}
+
+// validateHistoryEntriesTx gates undo/redo history before writes. Boundary
+// changes and reactivating an inactive annotation require an authoritative
+// source duration. Reactivations rerun the current window, source bounds,
+// overlap and protected rejected-attempt checks. Metadata-only history and safe
+// approval downgrades (reviewed -> proposed with unchanged bounds) remain
+// available without source duration.
+func (s *Store) validateHistoryEntriesTx(ctx context.Context, tx *sql.Tx, sessionID string, entries []map[string]any) error {
+	sourceMs, sourceErr := sourceDurationMs(ctx, tx, sessionID)
+	if sourceErr != nil && !errors.Is(sourceErr, ErrSourceDurationUnavailable) {
+		return sourceErr
+	}
+	sourceAvailable := sourceErr == nil
+
+	checks := make([]historyEntryCheck, 0, len(entries))
+	anyRestore := false
+	for _, e := range entries {
+		id, _ := e["id"].(string)
+		if id == "" {
+			continue
+		}
+		c := historyEntryCheck{entry: e, id: id, targetState: entryTargetState(e)}
+		c.ns, c.ne = entryTargetBounds(e)
+		var rowSession string
+		err := tx.QueryRowContext(ctx,
+			`SELECT session_id, label_ordinal, state, start_ms, end_ms,
+			        auto_start_ms, auto_end_ms, attempt_start_ms, attempt_end_ms,
+			        COALESCE(anchor_event_id,''), COALESCE(edit_source,''), COALESCE(algorithm_version,'')
+			 FROM samples WHERE id=?`, id).Scan(&rowSession, &c.labelOrdinal, &c.currentState,
+			&c.curStart, &c.curEnd, &c.curAutoStart, &c.curAutoEnd, &c.curAttemptStart, &c.curAttemptEnd,
+			&c.anchorEventID, &c.editSource, &c.algorithm)
+		if errors.Is(err, sql.ErrNoRows) {
+			if !sourceAvailable {
+				return sourceErr
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		c.sessionID = rowSession
+		c.boundsChanged = !sameNullBounds(c.curStart, c.ns) || !sameNullBounds(c.curEnd, c.ne)
+		c.restoreReviewed = c.targetState == "reviewed" && (c.currentState != "reviewed" || c.boundsChanged)
+		restoreActive := historyActiveState(c.targetState) && !historyActiveState(c.currentState)
+		if c.boundsChanged || restoreActive || c.restoreReviewed {
+			if !sourceAvailable {
+				return sourceErr
+			}
+		}
+		if restoreActive || c.restoreReviewed {
+			anyRestore = true
+		}
+		checks = append(checks, c)
+	}
+	if !anyRestore {
+		return nil
+	}
+
+	timelines := map[string]*sessionTimeline{}
+	projections := map[string]map[string]historyProjectionRow{}
+	loadTimeline := func(sid string) (*sessionTimeline, error) {
+		if tl, ok := timelines[sid]; ok {
+			return tl, nil
+		}
+		tl, err := loadSessionTimeline(ctx, tx, sid)
+		if err != nil {
+			return nil, err
+		}
+		timelines[sid] = tl
+		return tl, nil
+	}
+	loadProjection := func(sid string) (map[string]historyProjectionRow, error) {
+		if p, ok := projections[sid]; ok {
+			return p, nil
+		}
+		rows, err := tx.QueryContext(ctx,
+			`SELECT id, label_ordinal, state, start_ms, end_ms,
+			        COALESCE(edit_source,''), COALESCE(algorithm_version,'')
+			 FROM samples WHERE session_id=?`, sid)
+		if err != nil {
+			return nil, err
+		}
+		proj := map[string]historyProjectionRow{}
+		for rows.Next() {
+			var id string
+			var r historyProjectionRow
+			if err := rows.Scan(&id, &r.labelOrdinal, &r.state, &r.start, &r.end, &r.editSource, &r.algorithm); err != nil {
+				rows.Close()
+				return nil, err
+			}
+			proj[id] = r
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		rows.Close()
+		for _, c := range checks {
+			if c.sessionID != sid {
+				continue
+			}
+			r, ok := proj[c.id]
+			if !ok {
+				continue
+			}
+			r.labelOrdinal = c.labelOrdinal
+			r.state = c.targetState
+			r.start = c.ns
+			r.end = c.ne
+			if esrc := esrcOf(c.entry); esrc != "" {
+				r.editSource = esrc
+			}
+			proj[c.id] = r
+		}
+		projections[sid] = proj
+		return proj, nil
+	}
+
+	for _, c := range checks {
+		restoreActive := historyActiveState(c.targetState) && !historyActiveState(c.currentState)
+		if !restoreActive && !c.restoreReviewed {
+			continue
+		}
+		if !c.ns.Valid || !c.ne.Valid {
+			return fmt.Errorf("%w: reviewed requires a bounded interval", ErrInvalidBoundary)
+		}
+		if c.labelOrdinal > 0 {
+			tl, err := loadTimeline(c.sessionID)
+			if err != nil {
+				return err
+			}
+			w := deriveTrustedWindow(windowInput{
+				LabelOrdinal: c.labelOrdinal, AnchorEventID: c.anchorEventID,
+				AttemptStart: entryNullInt(c.entry, "attemptStart", c.curAttemptStart),
+				AttemptEnd:   entryNullInt(c.entry, "attemptEnd", c.curAttemptEnd),
+				AutoStart:    entryNullInt(c.entry, "autoStart", c.curAutoStart),
+				AutoEnd:      entryNullInt(c.entry, "autoEnd", c.curAutoEnd),
+			}, sourceMs, tl)
+			if !w.OK {
+				return ErrWindowUnavailable
+			}
+			if err := validateInterval(c.ns.Int64, c.ne.Int64, sourceMs); err != nil {
+				return err
+			}
+			if c.ns.Int64 < w.Start || c.ne.Int64 > w.End {
+				return fmt.Errorf("%w: start=%d end=%d window=%d-%d (%s)",
+					ErrOutsideWindow, c.ns.Int64, c.ne.Int64, w.Start, w.End, w.Source)
+			}
+		} else {
+			if err := validateInterval(c.ns.Int64, c.ne.Int64, sourceMs); err != nil {
+				return err
+			}
+		}
+		proj, err := loadProjection(c.sessionID)
+		if err != nil {
+			return err
+		}
+		if historyProjectionOverlaps(proj, c.id, c.ns.Int64, c.ne.Int64) {
+			return fmt.Errorf("%w: active samples must not overlap", ErrAnnotationConflict)
+		}
+		rejected, err := overlapsRejectedAttempt(ctx, tx, c.sessionID, c.ns.Int64, c.ne.Int64)
+		if err != nil {
+			return err
+		}
+		if rejected {
+			return fmt.Errorf("%w: interval overlaps a protected rejected attempt", ErrAnnotationConflict)
+		}
+	}
+	return nil
+}
+
 // entryNullInt preserves the current value when an older operation entry does
 // not contain the optional field; an explicit null clears it.
 func entryNullInt(e map[string]any, key string, current sql.NullInt64) sql.NullInt64 {
@@ -860,11 +1116,11 @@ func (s *Store) CreateManualNegative(ctx context.Context, sessionID string, star
 	}
 	var id string
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		var sourceMs sql.NullInt64
-		_ = tx.QueryRowContext(ctx,
-			`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
-			sessionID).Scan(&sourceMs)
-		if sourceMs.Valid && end > sourceMs.Int64 {
+		sourceMs, err := sourceDurationMs(ctx, tx, sessionID)
+		if err != nil {
+			return err
+		}
+		if end > sourceMs {
 			return fmt.Errorf("%w: interval exceeds captured media", ErrInvalidBoundary)
 		}
 		var overlaps int
@@ -906,7 +1162,7 @@ func (s *Store) CreateManualNegative(ctx context.Context, sessionID string, star
 		undoEntries := []any{undo}
 		redoEntries := []any{redo}
 		_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{})
-		if cerr != nil && !errors.Is(cerr, ErrNotFound) {
+		if cerr != nil && !errors.Is(cerr, ErrNotFound) && !errors.Is(cerr, ErrSourceDurationUnavailable) {
 			return cerr
 		}
 		undoEntries = append(undoEntries, covUndo...)

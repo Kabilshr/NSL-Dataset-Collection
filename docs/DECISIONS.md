@@ -18,6 +18,48 @@ processing worker by default; no fixed trimming.
   gaps; any recovery requires a separately approved, versioned derived asset,
   verified provenance and human review.
 
+## Review editor Loop behavior (2026-12-16)
+
+- Loop applies to the selected interval for both **Play Selection** and ordinary
+  **Play**. Ordinary Play remains unrestricted source inspection when Loop is
+  off. With Loop enabled it resumes inside the selected interval, returns to its
+  start when outside, and repeats at its end. Disabling Loop restores source
+  scope for ordinary Play; Play Selection completes one pass and pauses.
+- Manual scrubbing outside the selected interval pauses without changing the
+  selection or Loop preference. Playback resumes only after an explicit Play
+  action. Keep one native source element and the existing interval controls.
+- One resolved effective interval feeds preview, overview, range and duration.
+  Invalid raw input remains available for correction but cannot hide or replace
+  the last valid/persisted interval. Rendering/playback eligibility remains
+  separate from mutation eligibility for legacy annotations.
+- Initial selection and actual sample changes seek the single source element to
+  the resolved interval start after media is seekable, then remain paused.
+  Same-sample refreshes preserve the current inspection position; stale requests
+  cannot seek after rapid selection changes.
+- A valid edit through either millisecond field or the range slider becomes the
+  sample's last-valid draft; subsequent invalid raw input remains visible but
+  cannot replace that immediately preceding valid interval.
+- Blurring either field seeks to the corresponding effective interval boundary,
+  not an invalid raw value still awaiting correction.
+- Undo/Redo reactivation from an inactive state is a new activation and must
+  revalidate source duration, trusted window where applicable, source bounds,
+  active overlap and rejected-attempt constraints, including for manual
+  negatives. Metadata-only history and unchanged-bound approval downgrades
+  remain available without source duration.
+- Beginning a trim edit pauses either bounded playback or ordinary native source
+  playback; only an explicit Play action resumes it.
+- Undo/Redo may restore approval only after rerunning current source-duration,
+  trusted-window, overlap and rejected-attempt checks. If source duration is
+  unavailable, approval-restoring history fails closed; metadata-only history
+  and approval downgrades remain usable.
+- If both persisted attempt and verified capture bounds are present but
+  malformed or disjoint, their contradiction yields no trusted edit window.
+  Falling back to the broader capture range would violate conservative
+  intersection and is forbidden.
+- Turning Loop off during a pending normal-loop restart cancels the return seek
+  at the selected end; the next ordinary Play may inspect the source
+  unrestricted.
+
 ## Human-readable generated clip filenames (2026-12-15)
 
 - Use `PARTICIPANT_LABEL.mp4` for the first distinct sample and persistent

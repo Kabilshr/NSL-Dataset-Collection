@@ -75,9 +75,10 @@ func seedExplorer(t *testing.T, h *harness) (sessionID, clipID, landID string) {
 	srcRel := "sessions/" + detail.ID + "/source/source.webm"
 	srcBody := "0123456789abcdef"
 	write(srcRel, srcBody)
+	sourceDur := int64(5000)
 	if err := h.st.InsertAsset(ctx, store.MediaAsset{
 		SessionID: detail.ID, Kind: "source", RelPath: srcRel,
-		Bytes: int64(len(srcBody)), SHA256: "srchash", Format: "webm",
+		Bytes: int64(len(srcBody)), SHA256: "srchash", DurationMs: &sourceDur, Format: "webm",
 	}); err != nil {
 		t.Fatal(err)
 	}

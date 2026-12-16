@@ -60,6 +60,13 @@ func TestLandmarkExtractionUsesAllocatedPathRetainsHistoryAndExportsCurrent(t *t
 		sampleID, sess.ID, now, now); err != nil {
 		t.Fatal(err)
 	}
+	sourceDur := int64(5000)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: &sourceDur, Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	alloc, err := st.AllocateClipName(ctx, sampleID)
 	if err != nil {
 		t.Fatal(err)

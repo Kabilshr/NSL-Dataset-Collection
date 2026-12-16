@@ -25,6 +25,12 @@ func approvedSample(t *testing.T, st *store.Store, sessionID string) store.Sampl
 	if err != nil || len(samples) != 1 {
 		t.Fatalf("samples = %d err=%v", len(samples), err)
 	}
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sessionID, Kind: "source", RelPath: "sessions/" + sessionID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	start, end := int64(100), int64(900)
 	d, err := st.UpdateSample(ctx, samples[0].ID, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end})
 	if err != nil {

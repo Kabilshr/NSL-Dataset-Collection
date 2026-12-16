@@ -11,6 +11,7 @@ export interface SelectionVideo {
   readonly paused: boolean;
   readonly ended: boolean;
   readonly seeking?: boolean;
+  readonly playbackRate?: number;
   play(): Promise<void> | void;
   pause(): void;
   requestVideoFrameCallback?(callback: () => void): number;
@@ -18,6 +19,8 @@ export interface SelectionVideo {
   addEventListener?(type: "timeupdate" | "seeked", listener: () => void): void;
   removeEventListener?(type: "timeupdate" | "seeked", listener: () => void): void;
 }
+
+export type SelectionIntent = "selection" | "normal";
 
 export interface SelectionObserver {
   active: boolean;
@@ -33,7 +36,12 @@ export interface SelectionObserver {
   /** The target last written to `currentTime`, to avoid duplicate writes. */
   writtenMs: number | null;
   loop: boolean;
+  intent: SelectionIntent;
   restarting: boolean;
+  /** True while a returned play promise has not yet settled. */
+  playPending: boolean;
+  /** True while newer native/manual playback owns the element. */
+  nativePlayback: boolean;
   onBlocked?: () => void;
 }
 
@@ -47,6 +55,11 @@ export interface SelectionOptions {
 }
 
 const SAME_TARGET_MS = 1;
+// Reuses the existing documented native clock settlement bound from
+// SourcePreview (`NATIVE_SEEK_CLOCK_TOLERANCE_MS = 100` at 1x, scaled by
+// playback rate). Native currentTime can be frame-quantized and can advance
+// before `seeked`; this is a seek-settlement bound, not frame accuracy.
+const NATIVE_SEEK_CLOCK_TOLERANCE_MS = 100;
 
 export function createSelectionObserver(): SelectionObserver {
   return {
@@ -60,7 +73,10 @@ export function createSelectionObserver(): SelectionObserver {
     targetMs: null,
     writtenMs: null,
     loop: false,
+    intent: "selection",
     restarting: false,
+    playPending: false,
+    nativePlayback: false,
   };
 }
 
@@ -86,6 +102,19 @@ export function clearSelectionObserver(
   observer.onSeeked = null;
 }
 
+function detachSelection(video: SelectionVideo | null, observer: SelectionObserver): void {
+  observer.token += 1;
+  observer.active = false;
+  observer.startMs = null;
+  observer.endMs = null;
+  observer.targetMs = null;
+  observer.writtenMs = null;
+  observer.restarting = false;
+  observer.playPending = false;
+  observer.onBlocked = undefined;
+  clearSelectionObserver(video, observer);
+}
+
 /**
  * Cancel any playback or pending seek. `clampToMs` is applied only after the
  * element has paused, so it becomes the latest inspection target.
@@ -96,14 +125,7 @@ export function stopSelectionPlayback(
   options: { clampToMs?: number | null } = {},
 ): void {
   const wasActive = observer.active || observer.token > 0 && observer.startMs != null;
-  observer.token += 1;
-  observer.active = false;
-  observer.startMs = null;
-  observer.endMs = null;
-  observer.targetMs = null;
-  observer.writtenMs = null;
-  observer.restarting = false;
-  clearSelectionObserver(video, observer);
+  detachSelection(video, observer);
   if (!video || !wasActive) return;
 
   video.pause();
@@ -116,10 +138,46 @@ export function stopSelectionPlayback(
   }
 }
 
+/**
+ * A real edit to the effective interval pauses bounded or ordinary native
+ * playback and leaves the element paused for explicit user action.
+ */
+export function pausePlaybackForBoundsEdit(
+  video: SelectionVideo | null,
+  observer: SelectionObserver,
+): void {
+  const wasActive = observer.active;
+  releaseNativePlayback(observer);
+  if (wasActive) stopSelectionPlayback(video, observer);
+  if (!video || video.paused) return;
+  try {
+    video.pause();
+  } catch {
+    // A detached element cannot pause playback that is no longer observable.
+  }
+}
+
+/** Record that newer native/manual playback owns the element. */
+export function claimNativePlayback(observer: SelectionObserver): void {
+  observer.nativePlayback = true;
+}
+
+export function releaseNativePlayback(observer: SelectionObserver): void {
+  observer.nativePlayback = false;
+}
+
 function atTarget(video: SelectionVideo, targetMs: number): boolean {
   return !video.seeking &&
     Number.isFinite(video.currentTime) &&
     Math.abs(video.currentTime * 1000 - targetMs) <= SAME_TARGET_MS;
+}
+
+function settledAtTarget(video: SelectionVideo, targetMs: number): boolean {
+  if (video.seeking || !Number.isFinite(video.currentTime)) return false;
+  const rate = Number.isFinite(video.playbackRate) && (video.playbackRate ?? 0) > 0
+    ? Math.max(1, video.playbackRate ?? 1)
+    : 1;
+  return Math.abs(video.currentTime * 1000 - targetMs) <= NATIVE_SEEK_CLOCK_TOLERANCE_MS * rate;
 }
 
 export function startSelectionPlayback({
@@ -135,10 +193,13 @@ export function startSelectionPlayback({
   stopSelectionPlayback(video, observer);
   const token = ++observer.token;
   observer.active = true;
+  observer.intent = "selection";
   observer.startMs = Math.max(0, startMs);
   observer.endMs = endMs;
   observer.loop = loop;
   observer.restarting = false;
+  observer.playPending = false;
+  observer.nativePlayback = false;
   observer.onBlocked = onBlocked;
 
   ensureSeekedListener(video, observer, token);
@@ -146,15 +207,113 @@ export function startSelectionPlayback({
   return true;
 }
 
-/** Loop only changes the next end decision; an in-flight restart is cancelled. */
+export interface NormalPlaybackOptions {
+  video: SelectionVideo;
+  observer: SelectionObserver;
+  startMs: number;
+  endMs: number;
+  onBlocked?(): void;
+}
+
+/**
+ * Normal source playback with Loop enabled. It is constrained to the selected
+ * interval: inside the interval it continues in place (or resumes from the
+ * current position when paused), otherwise it seeks to the interval start.
+ */
+export function startNormalPlayback({
+  video,
+  observer,
+  startMs,
+  endMs,
+  onBlocked,
+}: NormalPlaybackOptions): boolean {
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) return false;
+
+  stopSelectionPlayback(video, observer);
+  const token = ++observer.token;
+  observer.active = true;
+  observer.intent = "normal";
+  observer.startMs = Math.max(0, startMs);
+  observer.endMs = endMs;
+  observer.loop = true;
+  observer.restarting = false;
+  observer.playPending = false;
+  observer.nativePlayback = false;
+  observer.onBlocked = onBlocked;
+
+  const currentMs = Number.isFinite(video.currentTime) ? video.currentTime * 1000 : Number.NaN;
+  const inside = !video.ended && Number.isFinite(currentMs) &&
+    currentMs >= observer.startMs && currentMs < observer.endMs;
+  if (inside) {
+    if (!video.paused) {
+      attachFrameObserver(video, observer, token);
+    } else {
+      requestSeek(video, observer, token, currentMs);
+    }
+    return true;
+  }
+  requestSeek(video, observer, token, observer.startMs);
+  return true;
+}
+
+/**
+ * Loop changes: disabling during normal play restores unrestricted native
+ * source playback without pausing; Play Selection cancels pending work and
+ * finishes once/pauses at its end; pending selection starts are invalidated.
+ */
 export function updateSelectionLoop(
   video: SelectionVideo | null,
   observer: SelectionObserver,
   loop: boolean,
 ): void {
   observer.loop = loop;
-  if (!loop && observer.active && observer.restarting) {
-    stopSelectionPlayback(video, observer, { clampToMs: observer.endMs });
+  if (!observer.active) return;
+  if (observer.intent === "normal") {
+    if (!loop) {
+      if (observer.restarting) {
+        // A pending end-to-start return seek is part of the loop, not ordinary
+        // playback. Cancel it at the selected end and remain paused; the next
+        // explicit Play is unrestricted source inspection.
+        stopSelectionPlayback(video, observer, { clampToMs: observer.endMs });
+      } else {
+        restoreUnrestrictedPlayback(video, observer);
+      }
+    }
+    return;
+  }
+  if (observer.restarting) {
+    if (!loop) stopSelectionPlayback(video, observer, { clampToMs: observer.endMs });
+    return;
+  }
+  if (observer.targetMs != null || (observer.playPending && (video == null || video.paused))) {
+    stopSelectionPlayback(video, observer);
+  }
+}
+
+function restoreUnrestrictedPlayback(
+  video: SelectionVideo | null,
+  observer: SelectionObserver,
+): void {
+  const onBlocked = observer.onBlocked;
+  detachSelection(video, observer);
+  if (!video) return;
+  const token = observer.token;
+  observer.nativePlayback = true;
+  if (!video.paused) return;
+  let result: Promise<void> | void;
+  try {
+    result = video.play();
+  } catch {
+    if (observer.token === token) observer.nativePlayback = false;
+    onBlocked?.();
+    return;
+  }
+  if (result && typeof result.then === "function") {
+    void result.catch(() => {
+      if (observer.token !== token || observer.active) return;
+      observer.nativePlayback = false;
+      onBlocked?.();
+    });
   }
 }
 
@@ -178,8 +337,13 @@ function ensureSeekedListener(video: SelectionVideo, observer: SelectionObserver
       requestSeek(video, observer, token, target);
       return;
     }
+    if (!settledAtTarget(video, target)) {
+      // A user/native scrub superseded the pending controller seek. It neither
+      // settles our target nor permits playback to start outside the selection.
+      stopSelectionPlayback(video, observer);
+      return;
+    }
     observer.targetMs = null;
-    observer.restarting = false;
     playFromSettledPosition(video, observer, token);
   };
   video.addEventListener("seeked", observer.onSeeked);
@@ -236,26 +400,46 @@ function playFromSettledPosition(
   // element actually plays, and a rejected/stale play is cancelled below.
   attachFrameObserver(video, observer, token);
   if (result && typeof result.then === "function") {
+    observer.playPending = true;
     void result.then(
       () => {
-        if (observer.active && observer.token === token) return;
-        // A stale play promise must never leave the element playing.
-        try { if (!video.paused) video.pause(); } catch { /* detached */ }
+        if (!observer.active || observer.token !== token) {
+          // A stale play promise must not disturb a newer selection or
+          // native/manual playback; only undo it when nothing newer owns the
+          // element.
+          if (!observer.active && !observer.nativePlayback) {
+            try { if (!video.paused) video.pause(); } catch { /* detached */ }
+          }
+          return;
+        }
+        observer.playPending = false;
+        observer.restarting = false;
       },
       () => block(video, observer, token),
     );
+  } else {
+    observer.playPending = false;
+    observer.restarting = false;
   }
+  if (observer.restarting && !video.paused) observer.restarting = false;
 }
 
 function block(video: SelectionVideo, observer: SelectionObserver, token: number): void {
   if (!observer.active || observer.token !== token) return;
+  const onBlocked = observer.onBlocked;
   observer.active = false;
   observer.token += 1;
+  observer.startMs = null;
+  observer.endMs = null;
   observer.targetMs = null;
   observer.writtenMs = null;
   observer.restarting = false;
+  observer.playPending = false;
+  observer.nativePlayback = false;
+  observer.onBlocked = undefined;
   clearSelectionObserver(video, observer);
-  observer.onBlocked?.();
+  try { video.pause(); } catch { /* detached */ }
+  onBlocked?.();
 }
 
 function reachedEnd(video: SelectionVideo, endMs: number): boolean {

@@ -42,7 +42,15 @@ func newSyntheticSession(t *testing.T, h *harness, vocab string, targetReps int)
 		b := readBody(resp)
 		t.Fatalf("create session %d: %s", resp.StatusCode, b)
 	}
-	return decode[store.SessionDetail](t, resp)
+	detail := decode[store.SessionDetail](t, resp)
+	sourceDur := int64(10000)
+	if err := h.st.InsertAsset(context.Background(), store.MediaAsset{
+		SessionID: detail.ID, Kind: "source", RelPath: "sessions/" + detail.ID + "/source/source.webm",
+		DurationMs: &sourceDur, Format: "webm",
+	}); err != nil {
+		t.Fatalf("insert synthetic source asset: %v", err)
+	}
+	return detail
 }
 
 func readBody(resp *http.Response) string {

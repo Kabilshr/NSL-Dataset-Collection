@@ -469,6 +469,8 @@ func mapStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusNotFound, "not_found", "not found", nil)
 	case errors.Is(err, store.ErrConsentRequired):
 		writeError(w, http.StatusConflict, "consent_required", "active training consent is required", nil)
+	case errors.Is(err, store.ErrSourceDurationUnavailable):
+		writeError(w, http.StatusConflict, "state_invalid", "authoritative source duration is unavailable; annotation changes are disabled", nil)
 	case errors.Is(err, store.ErrStateInvalid):
 		writeError(w, http.StatusConflict, "state_invalid", "operation not allowed in the current state", nil)
 	case errors.Is(err, store.ErrVersionConflict):

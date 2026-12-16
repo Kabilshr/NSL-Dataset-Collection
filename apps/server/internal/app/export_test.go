@@ -60,6 +60,13 @@ func TestBuildExportRejectsTamperedClip(t *testing.T) {
 		sampleID, sess.ID, now, now); err != nil {
 		t.Fatal(err)
 	}
+	sourceDur := int64(5000)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: &sourceDur, Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 
 	clipRel := filepath.ToSlash(filepath.Join("sessions", sess.ID, "clips", sampleID+"-v1.mp4"))
 	clipAbs := filepath.Join(vol.RootPath, filepath.FromSlash(clipRel))

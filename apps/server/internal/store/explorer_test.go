@@ -352,6 +352,12 @@ func sessionVolumeID(t *testing.T, st *store.Store, sessionID string) string {
 func TestExplorerFiltersApplyBeforePagination(t *testing.T) {
 	st, sess := fixture(t)
 	ctx := context.Background()
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: ptrI64(6000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	label := 1
 	for i, rep := range []int{1, 2} {
 		media := int64(100 + i)

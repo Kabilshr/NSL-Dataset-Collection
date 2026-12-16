@@ -46,4 +46,25 @@ describe("ReviewSourcePlayer toolbar", () => {
     const html = render({ durationHintMs: 62_000 });
     expect(html).toContain("0:00.000 / 1:02.000");
   });
+
+  it("explains Loop constrains both normal Play and Play Selection when an interval is valid", () => {
+    const html = render();
+    expect(html).toContain('aria-label="Loop selection"');
+    expect(html).toContain('title="Loop normal Play and Play Selection to the selected interval"');
+    expect(html).toContain('aria-description="Loop normal Play and Play Selection to the selected interval"');
+    expect(html).not.toMatch(/<button[^>]*aria-label="Loop selection"[^>]*disabled/);
+  });
+
+  it("disables Loop with an explanation when no valid effective interval exists", () => {
+    for (const overrides of [
+      { startMs: 3000, endMs: 3000 },
+      { startMs: null, endMs: null },
+    ]) {
+      const html = render(overrides);
+      const loop = html.match(/<button[^>]*aria-label="Loop selection"[^>]*>Loop<\/button>/)?.[0] ?? "";
+      expect(loop).toContain('disabled=""');
+      expect(loop).toContain('title="Loop needs a valid selection interval"');
+      expect(loop).toContain('aria-description="Loop needs a valid selection interval"');
+    }
+  });
 });

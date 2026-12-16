@@ -103,6 +103,12 @@ func TestSampleVersionOptimisticConcurrency(t *testing.T) {
 	st.AppendEvent(ctx, ev)
 	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
 	id := samples[0].ID
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	start, end := int64(100), int64(900)
 	d, err := st.UpdateSample(ctx, id, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end})
 	if err != nil {
@@ -137,6 +143,12 @@ func TestExportExcludesRevokedConsent(t *testing.T) {
 	ev := store.Event{SessionID: sess.ID, Seq: 1, ClientEventID: "c1", Type: "next", LabelOrdinal: &label, RepetitionIndex: &rep, ClientMediaMs: &media, ClientWallMs: 1}
 	st.AppendEvent(ctx, ev)
 	samples, _, _ := st.ListSamples(ctx, sess.ID, "", "", 10, 0)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	start, end := int64(0), int64(1000)
 	d, err := st.UpdateSample(ctx, samples[0].ID, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end})
 	if err != nil {
@@ -268,6 +280,12 @@ func TestRepairUsesRejectedAttemptAsBoundary(t *testing.T) {
 	mk(1, "label_dismissed", 1, 0, 2000)
 	mk(2, "error", 1, 1, 6000) // volunteer rejected an attempt; no sample yet
 	mk(3, "next", 1, 1, 9000)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		DurationMs: ptrInt64(9000), Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := st.RepairBoundaries(ctx, sess.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -1,7 +1,11 @@
 import { describe, expect, it } from "bun:test";
 import {
+  claimNativePlayback,
   createSelectionObserver,
   handleSelectionEnded,
+  pausePlaybackForBoundsEdit,
+  releaseNativePlayback,
+  startNormalPlayback,
   startSelectionPlayback,
   stopSelectionPlayback,
   updateSelectionLoop,
@@ -107,8 +111,8 @@ function harness(options: {
     },
     fireTimeUpdate() { fire("timeupdate"); },
     fireEnded() { ended = true; paused = true; fire("ended"); },
-    resolvePlay() {
-      const resolve = pendingPlay.shift();
+    resolvePlay(index = 0) {
+      const [resolve] = pendingPlay.splice(index, 1);
       resolve?.();
     },
     writes,
@@ -237,6 +241,8 @@ describe("selection playback controller", () => {
     startSelectionPlayback({ video: h.video, observer: h.observer, startMs: 1000, endMs: 2000, loop: true });
     h.settleSeek();
     updateSelectionLoop(h.video, h.observer, false);
+    expect(h.observer.active).toBe(true);
+    expect(h.state().paused).toBe(false);
     h.advance(2);
     h.fireFrame();
     expect(h.observer.active).toBe(false);
@@ -308,5 +314,354 @@ describe("selection playback controller", () => {
     startSelectionPlayback({ video: h.video, observer: h.observer, startMs: 1200, endMs: 2200 });
     startSelectionPlayback({ video: h.video, observer: h.observer, startMs: 1400, endMs: 2400 });
     expect(h.state().seeked).toBe(1);
+  });
+
+  it("cancels instead of settling when a user scrub supersedes a pending controller seek", () => {
+    const h = harness();
+    startSelectionPlayback({ video: h.video, observer: h.observer, startMs: 2000, endMs: 3000 });
+    expect(h.state()).toMatchObject({ plays: 0, paused: true, writes: [2000] });
+
+    // The user seek wins while the controller's start seek is still pending.
+    h.video.currentTime = 9;
+    h.settleSeek();
+
+    expect(h.observer.active).toBe(false);
+    expect(h.state()).toMatchObject({
+      plays: 0,
+      paused: true,
+      frames: 0,
+      timeUpdates: 0,
+      seeked: 0,
+      time: 9,
+    });
+  });
+
+  it("cancels pending selection start work when Loop changes", () => {
+    const h = harness();
+    startSelectionPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000, loop: false,
+    });
+    expect(h.state()).toMatchObject({ plays: 0, paused: true, writes: [1000] });
+
+    updateSelectionLoop(h.video, h.observer, true);
+    h.settleSeek();
+
+    expect(h.observer.active).toBe(false);
+    expect(h.state()).toMatchObject({ plays: 0, paused: true, frames: 0, timeUpdates: 0, seeked: 0 });
+  });
+
+  it("cancels a pending play promise when Loop changes before playback starts", async () => {
+    const h = harness({ deferPlay: true });
+    startSelectionPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000, loop: false,
+    });
+    h.settleSeek();
+    expect(h.state().plays).toBe(1);
+
+    updateSelectionLoop(h.video, h.observer, true);
+    h.resolvePlay();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.observer.active).toBe(false);
+    expect(h.state()).toMatchObject({ paused: true, frames: 0, timeUpdates: 0, seeked: 0 });
+  });
+
+  it("clears all selection state when playback is blocked", async () => {
+    const h = harness({ rejectPlay: true });
+    startSelectionPlayback({
+      video: h.video, observer: h.observer, startMs: 2000, endMs: 3000, loop: true,
+      onBlocked: h.onBlocked,
+    });
+    h.settleSeek();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.observer).toMatchObject({
+      active: false,
+      startMs: null,
+      endMs: null,
+      targetMs: null,
+      writtenMs: null,
+      restarting: false,
+      playPending: false,
+      nativePlayback: false,
+    });
+    expect(h.state()).toMatchObject({ blocked: 1, frames: 0, timeUpdates: 0, seeked: 0, paused: true });
+
+    // A later stop is a no-op: the blocked attempt left no active playback intent.
+    const pausesBefore = h.state().pauses;
+    stopSelectionPlayback(h.video, h.observer);
+    expect(h.state().pauses).toBe(pausesBefore);
+  });
+
+  it("does not let an obsolete selection play promise pause a newer selection", async () => {
+    const h = harness({ deferPlay: true });
+    startSelectionPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000, loop: false,
+    });
+    h.settleSeek(); // selection A play promise is pending
+
+    startSelectionPlayback({
+      video: h.video, observer: h.observer, startMs: 3000, endMs: 4000, loop: false,
+    });
+    h.settleSeek(); // selection B play promise is pending
+    h.resolvePlay(1); // B starts first
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.observer.active).toBe(true);
+    expect(h.observer.token).toBeGreaterThan(0);
+    expect(h.observer.startMs).toBe(3000);
+    expect(h.state()).toMatchObject({ paused: false, plays: 2 });
+
+    h.resolvePlay(0); // obsolete A resolves after B is already playing
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.observer.active).toBe(true);
+    expect(h.observer.startMs).toBe(3000);
+    expect(h.state()).toMatchObject({ paused: false, plays: 2, frames: 1 });
+  });
+
+  it("does not let an obsolete selection promise pause newer native/manual playback", async () => {
+    const h = harness({ deferPlay: true });
+    startSelectionPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000, loop: false,
+    });
+    h.settleSeek(); // A pending
+    stopSelectionPlayback(h.video, h.observer);
+
+    claimNativePlayback(h.observer);
+    const manual = h.video.play(); // newer native/manual play
+    expect(manual).toBeDefined();
+    h.resolvePlay(1);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.state().paused).toBe(false);
+
+    h.resolvePlay(0); // obsolete A resolves
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(h.observer.active).toBe(false);
+    expect(h.state().paused).toBe(false);
+
+    releaseNativePlayback(h.observer);
+    stopSelectionPlayback(h.video, h.observer);
+  });
+
+  it("cancels a stale play that has no newer selection or native intent", async () => {
+    const h = harness({ deferPlay: true });
+    startSelectionPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000, loop: false,
+    });
+    h.settleSeek();
+    stopSelectionPlayback(h.video, h.observer);
+    h.resolvePlay(0);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.state()).toMatchObject({ paused: true, frames: 0 });
+  });
+
+  it("normal loop playback resumes inside the selection without seeking", () => {
+    const h = harness();
+    h.video.currentTime = 1.5;
+    h.settleSeek();
+    h.advance(1.5);
+    expect(startNormalPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000, onBlocked: h.onBlocked,
+    })).toBe(true);
+    expect(h.observer).toMatchObject({ active: true, intent: "normal", loop: true, startMs: 1000, endMs: 2000 });
+    expect(h.state()).toMatchObject({ plays: 1, paused: false, frames: 1, writes: [] });
+  });
+
+  it("normal loop playback starts at the selection start when the playhead is outside", () => {
+    const h = harness();
+    h.video.currentTime = 0.5;
+    h.settleSeek();
+    h.writes.length = 0;
+    expect(startNormalPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000,
+    })).toBe(true);
+    expect(h.state()).toMatchObject({ plays: 0, paused: true, writes: [1000], frames: 0 });
+    h.settleSeek();
+    expect(h.state()).toMatchObject({ plays: 1, paused: false, time: 1, frames: 1 });
+  });
+
+  it("enabling loop during already-playing native source observes in place without a new play or seek", () => {
+    const h = harness();
+    void h.video.play(); // ordinary native playback already started
+    h.advance(1.4);
+    const before = h.state();
+    expect(startNormalPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000,
+    })).toBe(true);
+    expect(before.plays).toBe(1);
+    expect(h.state()).toMatchObject({ plays: 1, paused: false, frames: 1, writes: [] });
+  });
+
+  it("enabling loop during native playback outside the selection seeks to its start and then loops", () => {
+    const h = harness();
+    void h.video.play();
+    h.advance(2.5); // past the end
+    expect(startNormalPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000,
+    })).toBe(true);
+    expect(h.state()).toMatchObject({ writes: [1000] });
+    h.settleSeek();
+    expect(h.state()).toMatchObject({ plays: 2, paused: false, time: 1, frames: 1 });
+
+    h.advance(2.0);
+    h.fireFrame();
+    expect(h.observer.active).toBe(true);
+    expect(h.state().writes.at(-1)).toBe(1000);
+    h.settleSeek();
+    expect(h.state()).toMatchObject({ plays: 3, paused: false, time: 1, frames: 1 });
+  });
+
+  it("disabling loop during normal loop playback restores unrestricted native playback without pausing", () => {
+    const h = harness();
+    void h.video.play();
+    h.advance(1.4);
+    startNormalPlayback({ video: h.video, observer: h.observer, startMs: 1000, endMs: 2000 });
+    expect(h.observer).toMatchObject({ active: true, intent: "normal", nativePlayback: false });
+
+    updateSelectionLoop(h.video, h.observer, false);
+
+    expect(h.observer).toMatchObject({
+      active: false, startMs: null, endMs: null, nativePlayback: true,
+    });
+    expect(h.state()).toMatchObject({ plays: 1, paused: false, frames: 0, timeUpdates: 0, seeked: 0 });
+    h.advance(2.5);
+    h.fireFrame(); // no bounded observer remains
+    expect(h.state()).toMatchObject({ paused: false, time: 2.5 });
+  });
+
+  it("disabling loop during a pending normal-loop start continues native playback", () => {
+    const h = harness();
+    h.video.currentTime = 0.5;
+    h.settleSeek();
+    h.writes.length = 0;
+    startNormalPlayback({ video: h.video, observer: h.observer, startMs: 1000, endMs: 2000 });
+    expect(h.state()).toMatchObject({ plays: 0, paused: true, writes: [1000] });
+
+    updateSelectionLoop(h.video, h.observer, false);
+
+    expect(h.observer).toMatchObject({ active: false, nativePlayback: true, startMs: null, endMs: null });
+    expect(h.state()).toMatchObject({ plays: 1, paused: false, frames: 0 });
+  });
+
+  it("disabling loop during a pending normal-loop restart cancels the return seek and pauses at the selected end", () => {
+    const h = harness();
+    void h.video.play();
+    h.advance(1.4);
+    startNormalPlayback({
+      video: h.video, observer: h.observer, startMs: 1000, endMs: 2000, onBlocked: h.onBlocked,
+    });
+    expect(h.state()).toMatchObject({ paused: false, frames: 1 });
+
+    h.advance(2.0);
+    h.fireFrame();
+    expect(h.observer).toMatchObject({
+      active: true, intent: "normal", loop: true, restarting: true,
+    });
+    expect(h.state().writes.at(-1)).toBe(1000);
+    expect(h.state()).toMatchObject({ paused: false });
+
+    updateSelectionLoop(h.video, h.observer, false);
+    expect(h.observer).toMatchObject({
+      active: false,
+      startMs: null,
+      endMs: null,
+      restarting: false,
+      nativePlayback: false,
+    });
+    expect(h.state()).toMatchObject({
+      time: 2,
+      paused: true,
+      frames: 0,
+      timeUpdates: 0,
+      seeked: 0,
+      plays: 1,
+    });
+
+    // The stale restart settlement must not return to the start or resume.
+    h.settleSeek();
+    expect(h.observer.active).toBe(false);
+    expect(h.state()).toMatchObject({
+      time: 2,
+      paused: true,
+      frames: 0,
+      timeUpdates: 0,
+      seeked: 0,
+      plays: 1,
+    });
+
+    // The next ordinary Play with Loop off is unrestricted source playback.
+    void h.video.play();
+    expect(h.state()).toMatchObject({ paused: false, plays: 2 });
+    h.advance(2.5);
+    h.fireFrame();
+    expect(h.observer.active).toBe(false);
+    expect(h.state()).toMatchObject({ time: 2.5, paused: false, frames: 0 });
+  });
+
+  it("pauses ordinary native Loop-off playback and clears native ownership on a bounds edit", () => {
+    const h = harness();
+    claimNativePlayback(h.observer);
+    void h.video.play();
+    h.advance(1.4);
+    expect(h.state()).toMatchObject({ paused: false, plays: 1 });
+
+    pausePlaybackForBoundsEdit(h.video, h.observer);
+
+    expect(h.observer).toMatchObject({
+      active: false,
+      nativePlayback: false,
+    });
+    expect(h.state()).toMatchObject({
+      time: 1.4,
+      paused: true,
+      frames: 0,
+      timeUpdates: 0,
+      seeked: 0,
+      plays: 1,
+    });
+    h.advance(1.8);
+    h.fireFrame();
+    expect(h.state()).toMatchObject({ time: 1.8, paused: true, plays: 1 });
+  });
+
+  it("pauses bounded selection playback and normal-loop playback on a bounds edit", () => {
+    const selection = harness();
+    startSelectionPlayback({
+      video: selection.video, observer: selection.observer, startMs: 1000, endMs: 2000, loop: true,
+    });
+    selection.settleSeek();
+    pausePlaybackForBoundsEdit(selection.video, selection.observer);
+    expect(selection.observer.active).toBe(false);
+    expect(selection.state()).toMatchObject({ paused: true, frames: 0, timeUpdates: 0, seeked: 0 });
+
+    const normal = harness();
+    void normal.video.play();
+    normal.advance(1.4);
+    startNormalPlayback({
+      video: normal.video, observer: normal.observer, startMs: 1000, endMs: 2000,
+    });
+    pausePlaybackForBoundsEdit(normal.video, normal.observer);
+    expect(normal.observer).toMatchObject({ active: false, nativePlayback: false });
+    expect(normal.state()).toMatchObject({
+      paused: true, frames: 0, timeUpdates: 0, seeked: 0, plays: 1,
+    });
+  });
+
+  it("refuses invalid normal-loop bounds without touching playback", () => {
+    const h = harness();
+    expect(startNormalPlayback({
+      video: h.video, observer: h.observer, startMs: 3000, endMs: 2000,
+    })).toBe(false);
+    h.advance(1.2);
+    expect(h.state()).toMatchObject({ plays: 0, paused: true, frames: 0, writes: [] });
+    expect(h.observer.active).toBe(false);
   });
 });

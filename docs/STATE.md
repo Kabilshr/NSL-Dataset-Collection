@@ -1,5 +1,153 @@
 # Project state
 
+## Review Editor reliability repair (2026-12-16)
+
+- Phase 0 verified the original checkout is `main` at `80bfab5`; the only
+  pre-existing worktree change is `opencode.jsonc` and must remain untouched.
+  No worktrees were created. The `127.0.0.1:8787` server and served frontend
+  initially identified as `80bfab5` and used this checkout's `data` directory;
+  the server was left running. After coordinator ran `bun run build` for
+  verification, the running Go process still reports commit/build `80bfab5`
+  but dynamically serves the newly rebuilt `apps/web/dist` (current main entry
+  `assets/index-B0pRwSKa.js`, current CSS `assets/index-he6qgYuP.css`, latest
+  build metadata). No production
+  restart was performed. Thus the live API process still has pre-change backend
+  code while static UI reflects the working tree; do not treat this as an
+  integrated production rollout. There is also an isolated QA server on an
+  ephemeral port.
+- No research database or participant records were queried or changed. Browser
+  mutations, if needed, must use synthetic isolated data. Playwright Chromium is
+  installed; Firefox is unavailable in the local executable/cache locations
+  checked so far. The named 2026-12-16 screen recording is not in the checkout
+  (searched through depth 3); use the written observations and synthetic repro.
+- Backend implemented fail-closed source-duration validation for positive
+  boundary/approval mutations, deterministic latest-source selection and
+  source-duration-aware session summaries. Coordinator reran
+  `go test ./internal/store ./internal/api ./internal/app -count=1` and
+  `go vet ./...`; both passed before the second review findings. Metadata-only
+  Undo/Redo remains available without duration; boundary-changing history fails
+  closed.
+- Frontend implemented stale-play recovery, Loop enforcement for normal Play and
+  Play Selection, unified effective bounds, selected-start seeking and control
+  state. Coordinator ran `bun test apps/web/src` (469 pass, 3013 assertions),
+  `bun run typecheck` and `bun run build`; all exited 0. Build emitted the
+  existing dynamic/static import chunking warning.
+- Coordinator chose the stricter review-contract interpretation: if attempt and
+  capture bounds are both present but malformed/disjoint, their contradiction
+  means there is no trusted window. Do not fall back to the broader capture
+  window. Updated contract and decision log.
+- Coordinator ran `bun run qa:browser:served --grep "review"` on isolated
+  `bun run start` data. Initial run had 27/28; the only failure was a test setup
+  that selected an already-settled start and then expected cancellation of a
+  nonexistent pending seek. The test now seeks 500 ms off-start before arming
+  the gate; the focused case passed 1/1 and the review-matched suite passed
+  28/28.
+- At the initial implementation milestone, `bun run qa:recovery` passed
+  (13/13, 78 assertions). `bun run test` passed
+  contract check (63 paths/47 schemas/47 refs), typecheck, all Go tests/vet and
+  469 web tests. Full isolated direct-server Chromium passed 44/44. Full
+  served-start Chromium passed 43/44: one existing offline-connect-src camera
+  test failed “camera busy”; running it alone passed 1/1. This suggests a
+  sequence/resource interaction, but that run's root cause was unproven. A
+  later full served-start rerun passed 48/48 (see below); no skips/retries were
+  added. Firefox and physical playback remain unverified.
+- Independent read-only review found: (P1) Undo/Redo can restore `reviewed`
+  without re-running current approval checks; (P1) disjoint attempt/capture
+  bounds broaden to capture; (P2) last-valid draft updates only from End input;
+  (P2) disabling Loop during a normal-loop restart leaves the return seek
+  pending. Reviewer did not inspect diff/blame; coordinator confirmed the
+  disjoint fallback code itself predates this patch, but it contradicted the
+  governing contract. These findings were addressed below.
+- Coordinator additionally confirmed live Start/End/range edits do not pause
+  ordinary Loop-off playback, contrary to the media-playback trim invariant.
+  Contract/decision log now require valid last-draft tracking across fields and
+  slider, approval-history revalidation, fail-closed contradictory windows,
+  restart cancellation, and pause-on-trim.
+- Backend has returned fixes for approval-restoring Undo/Redo validation and
+  contradictory/malformed attempt windows; it reports red/green synthetic store
+  and API coverage plus `go test ./... -count=1` and `go vet ./...` passing.
+  Coordinator reviewed the core history/window diff and independently ran
+  `go test ./internal/store ./internal/api -count=1`; both packages passed.
+  Coordinator also independently ran `go test ./... -count=1` and `go vet ./...`;
+  all packages passed and vet exited successfully. The updated contract passes
+  `bun run contracts:check` (63 paths, 47 schemas, 47 refs).
+  Backend/frontend/QA changes are integrated in the working tree. All four
+  reviewer findings plus the input-blur effective-interval gap were addressed.
+  A second independent read-only review identified one additional backend
+  history-reactivation gap, fixed below. Keep the active server
+  running, do not stage/commit protected `opencode.jsonc`, and do not claim
+  Firefox or physical playback acceptance.
+- QA completed its `scripts/qa`-only assignment: three served-browser cases now
+  cover latest unsaved Start/range bounds, pending normal-loop restart
+  cancellation, and pausing ordinary playback when trim begins. QA reports
+  `git diff --check`, Bun browser-spec bundling and typecheck pass; no browser
+  suite was run. Coordinator reviewed the test assertions and requested fixes
+  for slider track targeting and the expected Loop-off boundary seek; QA has
+  returned those corrections; the coordinator has since executed the regression
+  cases as part of the review-matched browser suite below.
+- Frontend changes were reviewed and independently verified with
+  `bun test apps/web/src` (480 pass, 3054 assertions), `bun run typecheck`,
+  browser-spec Bun bundling, and `bun run build` from the prior integrated pass.
+  The coordinator found that invalid raw Start/End values were still used by
+  input blur to seek; added a browser regression, observed it fail against the
+  old handler, then changed blur seeks to use the current effective interval.
+  The focused browser regression passes.
+- Coordinator's first updated full review-matched served-browser run had 30/32:
+  one geometry test still expected persisted bounds after a valid unsaved slider
+  edit, and another treated the End-field blur seek as proof that Play Selection
+  had emitted playback frames. Updated both expectations to the locked
+  last-valid contract and explicit playback evidence. A separate trim-playback
+  browser test used an end beyond the trusted window; brought it inside the
+  window. The fresh review-matched served suite now passes 32/32, including all
+  four current draft, restart, trim-pause and same-sample-refresh cases.
+- `bun run test` passed after backend/frontend integration (contracts,
+  typecheck, all Go tests/vet, and 480 web tests); this run included the
+  effective-bound blur fix. `bun run qa:recovery` passed 13/13 (78 assertions).
+- The full served-start Chromium suite then passed **48/48** in 4.1 minutes,
+  including camera, review, export, and recovery-browser flows; the previously
+  intermittent offline-connect-src/fake-camera case passed this run. The
+  review-matched subset also passed 32/32. Do not infer Firefox or physical
+  camera/media acceptance from these Chromium synthetic/actual-camera tests.
+- Post-suite contract review identified that invalid raw input could begin a
+  trim without changing effective bounds, so the previous helper failed to
+  pause. Updated it to pause on every same-sample user edit-version increment;
+  rerenders, same-sample refreshes and sample switches remain non-pausing.
+  The new unit test was observed failing before the helper change, then passed;
+  the targeted served trim-pause case passes with a first-keystroke-empty edit.
+  A fresh full served Chromium rerun passed 48/48 after this frontend change.
+- Final independent review then found the analogous history hole: Undo/Redo
+  reactivating a non-reviewed state (including a manual negative) skipped
+  current duration/overlap/rejected-attempt validation. A new synthetic Redo
+  test failed before the fix by successfully reactivating after source removal.
+  History validation now gates every inactive-to-active transition and runs
+  the same current trusted-window (where applicable), source-bounds, active
+  overlap and rejected-attempt checks; reviewed restoration and safe metadata
+  history/downgrades retain their distinct behavior. Added synthetic coverage
+  for missing duration, overlap, and rejected attempts. The first integrated Go
+  run also exposed that an existing API restoration fixture's 5-second source
+  was shorter than its 10-second history interval; the fixture now supplies a
+  20-second synthetic duration for the valid-restoration branch, while
+  unavailable-duration branches remain unchanged.
+- Following that fixture correction, `bun run test` passed: contracts (63
+  paths/47 schemas/47 refs), typecheck, all Go tests, `go vet ./...`, and 480
+  web tests / 3054 assertions. `bun run qa:recovery` passed 13/13 / 78
+  assertions, and `git diff --check` was clean. Full served Chromium passed
+  48/48 immediately before the latest backend history-only fix; the focused
+  synthetic store/API tests and final integrated Go suite include that fix.
+- Final `bun run build` passed after the history fix, building the web bundle and
+  server binary. It emitted the existing Vite static/dynamic import chunking
+  warning for `recording/browser.ts`; no new dependency was introduced.
+- UI review inspected synthetic screenshots at 1512×982, 1440×900, 1280×800,
+  and 1024×768. The visible selection and neighboring overview segments render;
+  viewport document widths equal viewport widths at all four sizes, and the
+  persistent action bar remains within the viewport.
+- The independent read-only reviewer completed and its sole confirmed finding
+  was fixed; no second reviewer pass has been requested for this minimal final
+  backend follow-up. Work remains uncommitted. Before commit, inspect the final
+  diff and status for generated artifacts/secrets, stage only intended source,
+  tests and docs, and create a Conventional Commit checkpoint. Never stage or
+  commit protected `opencode.jsonc`.
+
 ## Pause/resume source-duration investigation (2026-12-15)
 
 - Started at `8ed2961`; preserve the unrelated `opencode.jsonc` modification.

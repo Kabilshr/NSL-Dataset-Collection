@@ -646,7 +646,7 @@ func (s *Store) BulkTrimApply(ctx context.Context, sessionID string, in BulkTrim
 		}
 		if len(plan.writes) > 0 {
 			_, covUndo, covRedo, cerr := s.reconcileCoverageTx(ctx, tx, sessionID, NegativeCoverageOptions{releases: plan.releases})
-			if cerr != nil && !errors.Is(cerr, ErrNotFound) {
+			if cerr != nil && !errors.Is(cerr, ErrNotFound) && !errors.Is(cerr, ErrSourceDurationUnavailable) {
 				return cerr
 			}
 			undoEntries = append(undoEntries, covUndo...)

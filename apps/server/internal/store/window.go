@@ -110,16 +110,17 @@ func (t *sessionTimeline) captureWindow(anchorEventID string) (int64, int64, boo
 func sourceDurationMs(ctx context.Context, q queryer, sessionID string) (int64, error) {
 	var v sql.NullInt64
 	err := q.QueryRowContext(ctx,
-		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source' ORDER BY created_at_ms DESC LIMIT 1`,
+		`SELECT duration_ms FROM media_assets WHERE session_id=? AND kind='source'
+		 ORDER BY created_at_ms DESC, rowid DESC LIMIT 1`,
 		sessionID).Scan(&v)
 	if err == sql.ErrNoRows {
-		return 0, nil
+		return 0, ErrSourceDurationUnavailable
 	}
 	if err != nil {
 		return 0, err
 	}
 	if !v.Valid || v.Int64 <= 0 {
-		return 0, nil
+		return 0, ErrSourceDurationUnavailable
 	}
 	return v.Int64, nil
 }
@@ -149,16 +150,23 @@ func validWindowBounds(start, end sql.NullInt64, sourceMs int64) bool {
 // deriveTrustedWindow implements the locked priority:
 //  1. valid stored attempt bounds, conservatively intersected with a
 //     trustworthy anchor-derived capture window when both exist;
-//  2. the capture window alone when the attempt bounds are absent, malformed or
-//     disjoint;
-//  3. valid stored automatic proposal bounds only when neither attempt nor
-//     capture bounds exist.
+//  2. the verified capture window alone when the attempt bounds are absent;
+//  3. valid stored automatic proposal bounds only when both attempt and
+//     capture metadata are absent.
 //
-// A missing window is explicit (OK=false); callers must reject positive
-// boundary changes and approvals.
+// Attempt bounds that are present but incomplete, malformed, or disjoint from
+// verified capture bounds are a contradiction: the window is untrusted and
+// never falls back to the broader capture range or proposal. A missing window
+// is explicit (OK=false); callers must reject positive boundary changes and
+// approvals.
 func deriveTrustedWindow(in windowInput, sourceMs int64, tl *sessionTimeline) trustedWindow {
 	if in.LabelOrdinal <= 0 {
 		// Manual negatives are reviewer claims, not attempted reproductions.
+		return trustedWindow{}
+	}
+	if sourceMs <= 0 {
+		// No authoritative upper bound: fail closed instead of exposing or
+		// trusting an unbounded edit window.
 		return trustedWindow{}
 	}
 	var capture trustedWindow
@@ -170,7 +178,13 @@ func deriveTrustedWindow(in windowInput, sourceMs int64, tl *sessionTimeline) tr
 			capture = trustedWindow{Start: start, End: end, Source: EditWindowCapture, OK: true}
 		}
 	}
+	attemptPresent := in.AttemptStart.Valid || in.AttemptEnd.Valid
 	attemptOK := validWindowBounds(in.AttemptStart, in.AttemptEnd, sourceMs)
+	if attemptPresent && !attemptOK {
+		// Partial or malformed persisted attempt bounds conflict with the
+		// contract: never fall back to capture or proposal.
+		return trustedWindow{}
+	}
 	proposalOK := validWindowBounds(in.AutoStart, in.AutoEnd, sourceMs)
 
 	switch {
@@ -182,12 +196,13 @@ func deriveTrustedWindow(in windowInput, sourceMs int64, tl *sessionTimeline) tr
 		if capture.End < end {
 			end = capture.End
 		}
-		if end > start {
-			return trustedWindow{Start: start, End: end, Source: EditWindowAttempt, OK: true}
+		if end <= start {
+			// Persisted attempt and verified capture bounds are disjoint; their
+			// contradiction yields no trusted window rather than the broader
+			// capture range.
+			return trustedWindow{}
 		}
-		// The two sources disagree; the timeline capture window is authoritative
-		// and still conservative.
-		return capture
+		return trustedWindow{Start: start, End: end, Source: EditWindowAttempt, OK: true}
 	case attemptOK:
 		return trustedWindow{Start: in.AttemptStart.Int64, End: in.AttemptEnd.Int64, Source: EditWindowAttempt, OK: true}
 	case capture.OK:

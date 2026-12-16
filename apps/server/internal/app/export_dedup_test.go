@@ -61,6 +61,13 @@ func TestBuildExportDeduplicatesDuplicateSourceAssetRows(t *testing.T) {
 	if err != nil || len(samples) != 1 {
 		t.Fatalf("samples=%d err=%v", len(samples), err)
 	}
+	sourceDur := int64(1000)
+	if err := st.InsertAsset(ctx, store.MediaAsset{
+		SessionID: sess.ID, Kind: "source", RelPath: "sessions/" + sess.ID + "/source/source.webm",
+		Bytes: 10, SHA256: "source-initial", DurationMs: &sourceDur, Format: "webm",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	start, end := int64(100), int64(900)
 	detail, err := st.UpdateSample(ctx, samples[0].ID, store.SampleUpdate{ExpectedVersion: 1, StartMs: &start, EndMs: &end})
 	if err != nil {
@@ -89,7 +96,6 @@ func TestBuildExportDeduplicatesDuplicateSourceAssetRows(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Simulate duplicate source registrations left by a retried finalize.
-	sourceDur := int64(1000)
 	for i := 0; i < 2; i++ {
 		if err := st.InsertAsset(ctx, store.MediaAsset{
 			SessionID: sess.ID, Kind: "source",
