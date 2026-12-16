@@ -53,8 +53,11 @@ describe("EventSender", () => {
 
   it("reports an explicit overflow when the bounded event queue is full", () => {
     const sender = new EventSender({ maxQueued: 1, send: async () => ({}) });
-    sender.enqueue(event(1));
-    sender.enqueue(event(2));
+    expect(sender.full).toBe(false);
+    expect(sender.enqueue(event(1))).toBe(true);
+    expect(sender.full).toBe(true);
+    expect(sender.enqueue(event(2))).toBe(false);
     expect(sender.currentFailure?.code).toBe("event");
+    expect(sender.capacity).toBe(1);
   });
 });

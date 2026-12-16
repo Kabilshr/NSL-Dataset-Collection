@@ -53,6 +53,14 @@ export class EventSender {
     return this.items.length;
   }
 
+  get capacity(): number {
+    return this.maxQueued;
+  }
+
+  get full(): boolean {
+    return this.items.length >= this.maxQueued;
+  }
+
   get sent(): number {
     return this.sentCount;
   }
@@ -61,16 +69,18 @@ export class EventSender {
     return this.failure;
   }
 
-  enqueue(event: EventInput): void {
-    if (this.items.length >= this.maxQueued) {
+  /** Returns false when the bounded queue is full; the caller must fail visibly. */
+  enqueue(event: EventInput): boolean {
+    if (this.full) {
       const failure = engineFailure("event", `Event queue overflow (${this.maxQueued} events).`);
       this.failure = failure;
       this.onFailure?.(failure);
       this.onChange();
-      return;
+      return false;
     }
     this.items.push(event);
     this.kick();
+    return true;
   }
 
   kick(): void {

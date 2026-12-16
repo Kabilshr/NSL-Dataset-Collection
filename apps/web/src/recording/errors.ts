@@ -23,12 +23,13 @@ export function engineFailure(code: EngineErrorCode, error: unknown, detail?: un
  */
 export function isRetryableTransportError(error: unknown): boolean {
   if (typeof error === "object" && error !== null) {
-    const candidate = error as { retryable?: unknown; status?: unknown };
+    const candidate = error as { retryable?: unknown; status?: unknown; name?: unknown };
     if (typeof candidate.retryable === "boolean") return candidate.retryable;
     if (typeof candidate.status === "number") {
       const status = candidate.status;
       return status === 0 || status === 408 || status === 429 || status >= 500;
     }
+    if (candidate.name === "TimeoutError" || candidate.name === "AbortError") return true;
   }
   // fetch() rejects with TypeError on connection failures.
   return error instanceof TypeError;

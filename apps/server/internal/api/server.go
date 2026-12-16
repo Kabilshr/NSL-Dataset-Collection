@@ -36,6 +36,11 @@ type Server struct {
 
 const maxJSONBody = 4 << 20
 
+// Static UI documents, worker scripts, WASM loaders/models, and fallbacks are
+// same-origin only. In particular this blocks third-party telemetry fetches
+// embedded in the MediaPipe browser bundle.
+const uiContentSecurityPolicy = "connect-src 'self'"
+
 func New(a *app.App, version, devOrigin, dataDir string, log *slog.Logger) (*Server, error) {
 	secret, err := loadSecret(dataDir)
 	if err != nil {
@@ -410,6 +415,7 @@ func firstAsset(index []byte, ext string) string {
 }
 
 func (s *Server) handleStatic(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy", uiContentSecurityPolicy)
 	// index.html must revalidate so a new build is picked up; hashed assets are
 	// safe to cache forever.
 	if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, "/index.html") {

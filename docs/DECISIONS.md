@@ -4,6 +4,20 @@ Accepted: React/Vite/Bun, Go, SQLite, FFmpeg, on-demand Python/uv/MediaPipe; loc
 configurable external storage; three parallel development subagents by default; one
 processing worker by default; no fixed trimming.
 
+## Recording pause and quality monitoring (2026-12-16)
+
+- Preserve a single recorder/container across native pause, resume and
+  recoverable backpressure. When that continuity cannot be assured, fail
+  visibly instead of concatenating independent WebM documents. Keep the
+  capture-clock/source-duration mismatch guard and human approval requirement.
+- Keep camera quality monitoring enabled, but move its local model inference off
+  the recording main thread. Limit work to one in-flight frame and surface
+  unavailable monitoring honestly; never fabricate a healthy measurement.
+- The identified historical two-document source remains unchanged. A plausible
+  near-contiguous timestamp mapping is not proof of an exact join or absence of
+  gaps; any recovery requires a separately approved, versioned derived asset,
+  verified provenance and human review.
+
 ## Human-readable generated clip filenames (2026-12-15)
 
 - Use `PARTICIPANT_LABEL.mp4` for the first distinct sample and persistent

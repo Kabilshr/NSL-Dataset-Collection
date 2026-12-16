@@ -23,11 +23,13 @@ export function VolunteerIntro({
   settings,
   onStart,
   error,
+  startDisabled = false,
 }: {
   session: SessionDetail;
   settings: Settings;
   onStart: () => void;
   error: string | null;
+  startDisabled?: boolean;
 }) {
   const plan = sessionPlan(session);
   const reps = plan.totalRepetitions || (session.labels?.length ?? 0) * settings.targetRepetitions;
@@ -81,7 +83,7 @@ export function VolunteerIntro({
             {error}
           </p>
         ) : null}
-        <Button type="button" variant="primary" size="lg" onClick={onStart}>
+        <Button type="button" variant="primary" size="lg" onClick={onStart} disabled={startDisabled}>
           सुरु गर्नुहोस् / Start
         </Button>
       </div>

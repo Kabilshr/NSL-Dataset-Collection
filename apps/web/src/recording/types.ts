@@ -81,7 +81,7 @@ export interface RecordingTransport {
 
 export interface RecordingEngineOptions {
   sessionId: string;
-  /** Continue numbering after a crash/reload: last durable chunk seq (default 0). */
+  /** Last durable chunk seq from an existing session; a non-zero value makes start() fail visibly instead of appending another container. */
   initialChunkSeq?: number;
   /** Continue numbering after a crash/reload: last durable event seq (default 0). */
   initialEventSeq?: number;

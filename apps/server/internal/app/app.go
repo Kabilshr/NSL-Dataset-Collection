@@ -138,33 +138,39 @@ func (a *App) concatFinalize(ctx context.Context, j store.Job) error {
 	if err != nil {
 		return err
 	}
-	full := make([]string, 0, len(chunks))
+	volumeRoot, err := os.OpenRoot(root)
+	if err != nil {
+		return err
+	}
+	defer volumeRoot.Close()
+	chunkFiles := make([]media.RegisteredChunk, 0, len(chunks))
 	for _, c := range chunks {
-		abs, err := a.abs(root, c.RelPath)
-		if err != nil {
-			return jobs.Permanent(err)
-		}
-		full = append(full, abs)
+		chunkFiles = append(chunkFiles, media.RegisteredChunk{Path: c.RelPath, Bytes: c.Bytes, SHA256: c.SHA256})
 	}
 	outRel := a.sourceRel(p.SessionID)
-	outAbs, err := a.abs(root, outRel)
-	if err != nil {
-		return jobs.Permanent(err)
-	}
 	started := store.NowMs()
-	bytes, sum, err := media.ConcatBytes(full, outAbs)
+	bytes, sum, err := media.ConcatRegisteredChunks(volumeRoot, chunkFiles, outRel)
 	if err != nil {
-		_ = a.Store.FailSession(ctx, p.SessionID, "finalize failed: "+err.Error())
-		return jobs.Permanent(err)
+		return a.handleConcatFinalizeError(ctx, p.SessionID, err)
 	}
-	if chunks[len(chunks)-1].ClientMediaMs > 0 {
-		_ = a.Store.SetAssetDuration(ctx, p.SessionID, "source", chunks[len(chunks)-1].ClientMediaMs+1000)
-	}
-	_ = a.Store.DeleteAssets(ctx, p.SessionID, "source")
-	if err := a.Store.InsertAsset(ctx, store.MediaAsset{
-		SessionID: p.SessionID, Kind: "source", RelPath: outRel, Bytes: bytes, SHA256: sum, Format: "webm",
-	}); err != nil {
-		return err
+	existing, existingErr := a.Store.Asset(ctx, p.SessionID, "source", "")
+	matchesRegistration := existingErr == nil &&
+		existing.RelPath == outRel && existing.Bytes == bytes &&
+		strings.EqualFold(existing.SHA256, sum) && existing.Format == "webm"
+	if !matchesRegistration {
+		if chunks[len(chunks)-1].ClientMediaMs > 0 {
+			if err := a.Store.SetAssetDuration(ctx, p.SessionID, "source", chunks[len(chunks)-1].ClientMediaMs+1000); err != nil {
+				return err
+			}
+		}
+		if err := a.Store.DeleteAssets(ctx, p.SessionID, "source"); err != nil {
+			return err
+		}
+		if err := a.Store.InsertAsset(ctx, store.MediaAsset{
+			SessionID: p.SessionID, Kind: "source", RelPath: outRel, Bytes: bytes, SHA256: sum, Format: "webm",
+		}); err != nil {
+			return err
+		}
 	}
 	a.Log.Info("source finalized", "session", p.SessionID, "bytes", bytes, "ms", store.NowMs()-started)
 	if _, err := a.Store.EnqueueJob(ctx, "probe_source", "probe:"+p.SessionID, sessionPayload{p.SessionID}); err != nil {
@@ -172,6 +178,20 @@ func (a *App) concatFinalize(ctx context.Context, j store.Job) error {
 	}
 	a.Bus.Publish("session", map[string]any{"sessionId": p.SessionID, "stage": "source_written"})
 	return nil
+}
+
+// handleConcatFinalizeError keeps the session finalizing and returns a
+// retryable error when the source was already published but a durability step
+// failed. Retry can verify/reuse the exact source without marking success first.
+// Errors before publication remain visible permanent session failures.
+func (a *App) handleConcatFinalizeError(ctx context.Context, sessionID string, err error) error {
+	if errors.Is(err, media.ErrSourcePublished) {
+		return err
+	}
+	if failErr := a.Store.FailSession(ctx, sessionID, "finalize failed: "+err.Error()); failErr != nil {
+		return errors.Join(err, failErr)
+	}
+	return jobs.Permanent(err)
 }
 
 func (a *App) probeSource(ctx context.Context, j store.Job) error {
@@ -188,9 +208,21 @@ func (a *App) probeSource(ctx context.Context, j store.Job) error {
 	if err != nil {
 		return err
 	}
-	abs, err := a.abs(root, asset.RelPath)
+	volumeRoot, err := os.OpenRoot(root)
 	if err != nil {
-		return jobs.Permanent(err)
+		return err
+	}
+	abs, verifyErr := media.VerifyRootFile(volumeRoot, asset.RelPath, asset.Bytes, asset.SHA256)
+	closeErr := volumeRoot.Close()
+	if verifyErr != nil {
+		reason := "source verification failed: " + verifyErr.Error()
+		_ = a.Store.FailSession(ctx, p.SessionID, reason)
+		return jobs.Permanent(errors.New(reason))
+	}
+	if closeErr != nil {
+		reason := "source verification failed: " + closeErr.Error()
+		_ = a.Store.FailSession(ctx, p.SessionID, reason)
+		return jobs.Permanent(errors.New(reason))
 	}
 	dur, err := a.Tools.ProbeDurationMs(ctx, abs)
 	if err != nil {
@@ -203,7 +235,20 @@ func (a *App) probeSource(ctx context.Context, j store.Job) error {
 	// Guard against silent capture loss: the client capture clock must agree with
 	// the decoded media. Pause/resume that restarted MediaRecorder produced a
 	// container much shorter than the counted activity (NSL02: 25.8 s vs 61.8 s).
-	if captureMs, cerr := a.Store.MaxChunkMediaMs(ctx, p.SessionID); cerr == nil && captureMs-dur > 2000 {
+	captureMs, cerr := a.Store.MaxChunkMediaMs(ctx, p.SessionID)
+	if cerr != nil {
+		reason := "capture verification failed: " + cerr.Error()
+		_ = a.Store.FailSession(ctx, p.SessionID, reason)
+		a.Bus.Publish("session", map[string]any{"sessionId": p.SessionID, "stage": "capture_verification_failed"})
+		return jobs.Permanent(errors.New(reason))
+	}
+	if captureMs <= 0 {
+		reason := fmt.Sprintf("capture verification failed: recording clock is missing or non-positive (%d ms)", captureMs)
+		_ = a.Store.FailSession(ctx, p.SessionID, reason)
+		a.Bus.Publish("session", map[string]any{"sessionId": p.SessionID, "stage": "capture_verification_failed"})
+		return jobs.Permanent(errors.New(reason))
+	}
+	if captureMs-dur > 2000 {
 		reason := fmt.Sprintf("captured media (%d ms) is much shorter than the recording clock (%d ms); the source is incomplete and no samples were approved", dur, captureMs)
 		_ = a.Store.FailSession(ctx, p.SessionID, reason)
 		a.Bus.Publish("session", map[string]any{"sessionId": p.SessionID, "stage": "capture_mismatch"})

@@ -1,5 +1,304 @@
 # Project state
 
+## Pause/resume source-duration investigation (2026-12-15)
+
+- Started at `8ed2961`; preserve the unrelated `opencode.jsonc` modification.
+  User explicitly authorizes read-only investigation of the two identified
+  failed probe jobs and their session/media, but no historical mutation or
+  automatic approval. Tests must use synthetic recordings only.
+- Both jobs refer to the same failed session. Read-only metadata reports 55
+  durable chunk rows numbered 1–55 and 34 events. The finish event clock is
+  55,236 ms; registered source duration is 43,744 ms. Pause and resume event
+  wall times are 687 ms apart, not 11,492 ms, and event segmentIndex changes
+  from 1 to 2. Read-only ffprobe reports a packet timestamp reset from 11.408 s
+  to 0 and an unknown-length WebM element; do not assume paused time alone
+  explains the guard failure or alter the source.
+- Read-only streaming hash check: all 55 rows are contiguous and each file
+  matches its registered byte count and SHA-256; concatenating their bytes
+  hashes identically to the registered source. Chunks 1 and 12 start with EBML
+  headers, establishing two WebM documents in the source. The ten samples are
+  pending, not approved. The pause event wall time is much later than the last
+  first-segment chunk wall time, so event timestamps alone must not be assumed
+  to describe the full pause.
+- Client start-to-finish wall interval is 78,448 ms (server
+  started/ended interval 78,768 ms). The 11→12 chunk wall interval is 23,723 ms
+  while its capture-clock interval is 1,092 ms. Reported pause/resume event
+  wall delta alone is 687 ms, so actual total pause/active wall durations are
+  not yet established; the 55,236 ms capture clock is not wall elapsed.
+- Explore, frontend and backend are investigating in parallel, read-only; hold
+  implementation until the active timebase and container contract are agreed.
+  Independent reviewer and synthetic real-media acceptance remain required.
+- Explore traced the previous one-recorder fix (`492914c`): the engine checks
+  optional recorder `pause`/`resume`, but the production wrapper exposes neither,
+  so it stops and starts new WebM recorders. Other stop/restart paths exist for
+  backpressure, upload retry and reload and must not silently concatenate
+  independent documents. The video specialist is assessing the observed
+  discontinuity and potential recovery read-only.
+- Contract for remediation: native pause/resume must keep the original recorder
+  and source-relative active clock, wait for final data and durable uploads,
+  and fail visibly instead of appending independent containers where continuity
+  cannot be maintained. Keep the existing duration-mismatch guard. Frontend owns
+  recorder implementation and unit tests; backend owns finalization container
+  guard and synthetic Go tests; coordinator owns browser acceptance and docs.
+- Read-only video investigation: segment A (chunks 1–11) decodes 333 frames,
+  nominal span 11.441 s; segment B (chunks 12–55) decodes 1,310 frames,
+  span 43.744 s. Both start with keyframes and have matching VP8 parameters.
+  Combined nominal span 55.185 s is 51 ms below the 55.236 s active clock;
+  this supports potential recovery but does not prove the exact join offset or
+  absence of a gap/overlap. Segment A contains duplicate PTS and up to 384 ms
+  inter-frame gaps. Any future recovery needs explicit approval, a new derived
+  asset, verified timestamp mapping/provenance, and human review; no source or
+  historical annotations changed.
+- `nsl-qa` owns synthetic real-MediaRecorder browser acceptance in
+  `scripts/qa`; frontend and backend remain on disjoint implementation files.
+- QA's pre-fix browser run reproduced two WebM headers in a two-pause synthetic
+  source; one-pause setup failed before media assertions, and uninterrupted
+  capture passed. Finish while paused was observed supported in the existing
+  UI. QA added downstream sample, playback, approval and export assertions;
+  those must be run after building the integrated changes.
+- Backend reports a streaming second-WebM-header guard and registered-chunk
+  size/hash verification. Existing source files are reused only when they match
+  the verified single-container stream, preserving crash-window recovery; a
+  different source is never overwritten. Agent-reported Go tests passed; an
+  independent read-only reviewer is checking the patch and coordinator gates
+  remain pending.
+- After integrating reported frontend/backend changes, `bun run build` passed
+  with the existing Vite import warning. First focused browser run
+  `bun run qa:browser --grep 'actual camera MediaRecorder continuity'` failed:
+  uninterrupted passed; one pause timed out at collection start; two pauses
+  passed header/timestamp assertions but playback test hit undefined
+  `seekSeconds`; finish while paused remained `finalizing` at the polling
+  deadline. QA is investigating without relaxing assertions/timeouts. This is
+  not a passed acceptance gate.
+- The independent backend reviewer identified integrity blockers in the new
+  guard: unsafe symlink/temp publication paths, non-atomic no-replace fallback,
+  unbounded oversized chunk reads, incomplete-header detection limitations,
+  and pre-existing probe/registration retry weaknesses. Backend is addressing
+  these with synthetic regression tests; do not accept the first implementation.
+- Backend reports a further revision with bounded registered-chunk reads,
+  root-confined paths and exclusive random temporary files, atomic hard-link
+  no-replace publication, matched-source registration preservation, and
+  fail-closed capture-clock reads. The reviewer is rechecking; hard-link
+  unsupported volumes now fail visibly. The scanner cannot guarantee detection
+  of malformed/incomplete/nonstandard headers, which remains a limitation and
+  must not be represented as a complete container parser.
+- Backend follow-up review closed most initial hardening findings in source but
+  flagged empty/zero capture-clock metadata, unverified/unconfined probe reads,
+  ignored publication durability errors and orphan temp files. Hard-link-only
+  publication also breaks volumes without hard links (notably some external
+  filesystems); backend is assessing portable safe publication and testable
+  fixes. These remain blockers, not accepted guarantees.
+- Backend reports zero/missing clock rejection, root-constrained checksum
+  verification before probe, platform-specific atomic no-replace publication,
+  checked cleanup/sync and further synthetic regressions. Linux/Windows are
+  cross-compiled only; external exFAT/FAT runtime support remains unverified.
+  Probe verification has a local TOCTOU window, interrupted random temp files
+  can remain, and header scanning remains heuristic. Follow-up independent
+  review is underway. Synthetic QA fixture clocks need updating to reflect
+  actual media duration before integration gates.
+- Subsequent backend review found the attempted native no-replace rename uses
+  unconfined absolute paths after streaming, reopening a symlink race; errors
+  after publication can also leave a failed, unregistered source outside
+  normal recovery. Backend is remediating these before acceptance. QA updated
+  synthetic complete-video fixture clocks to reflect actual generated duration.
+- Backend now reports pinned-directory-handle publication (root-relative
+  atomic rename on Darwin/Linux, confined hard-link fallback), and retryable
+  post-publication failures that retain `finalizing` and reuse only verified
+  sources. Synthetic regressions cover a parent symlink swap and sync/registration
+  failure recovery. Independent follow-up review is pending. Windows/external
+  filesystem runtime behavior, orphan temp files after abrupt crashes, and
+  ffprobe's path-based TOCTOU remain explicitly unverified/limited.
+- Read-only backend follow-up review closed both rooted publication and
+  post-publication retry blockers in source; probe's path-based TOCTOU,
+  crash-orphaned temp files and unverified Windows/external-volume support
+  remain limitations. Integration tests have not yet been rerun.
+- Independent frontend review found serious finish-retry event sequence gaps
+  and event-delivery failures not surfacing during recording, plus reload guard,
+  controller error handling and recorder-stop edge cases. Frontend is
+  investigating and remediating with synthetic tests. QA also observed one
+  non-monotonic PTS run and an intermittent resume timeout; neither cause is
+  established. Further product and real-media acceptance remain blocked.
+- Frontend reports fixes for finish retries, event failure visibility, recorder
+  stop handling and reload/error-state handling, with synthetic unit tests.
+  Independent re-review is underway. Its synthetic Chromium experiment
+  reproduced one duplicate VP9 packet timestamp in eight runs even with one
+  container; do not claim strictly monotonic PTS without a passing real-media
+  gate or silently weaken that assertion. A fresh integrated build passed, and
+  the focused browser gate has been started against it.
+- Frontend re-review found the first remediation still did not finalize the
+  server session after retrying a failed finish, and overlapping event/upload
+  failures could overwrite a user's pause intent. Misleading duplicate error
+  messaging and invalid reload starts were also found. Frontend is correcting
+  these; acceptance remains blocked.
+- Fresh focused browser gate against the latest built revision failed 3/4:
+  uninterrupted timed out after End click, one-pause stayed finalizing at the
+  polling deadline, and the two-pause case measured only 609 ms between
+  persisted pause/resume wall events after a 1,300 ms pause. Finish-while-paused
+  passed. The short event wall delta resembles the affected session and is under
+  investigation; do not claim the pause timebase or full acceptance is fixed.
+- Frontend traced the short wall delta to awaiting the server pause/resume
+  request before pausing/resuming the recorder: the test observed server state
+  before the actual recorder transition. Frontend reports a local-transition
+  first fix with reconciliation, plus follow-up finish retry/pause-intent
+  changes and synthetic tests. This explanation and implementation still need
+  independent review and an integrated browser rerun.
+- Frontend reports further fixes for queued explicit pause targets, local
+  recorder errors and stale session continuations. A new integrated
+  `bun run build` passed with the pre-existing Vite import warning; the focused
+  real-MediaRecorder browser gate is running, and final frontend read-only
+  re-review is pending. No acceptance result is claimed yet.
+- Follow-up frontend review found two further pause concurrency defects: an
+  earlier queue outcome can overwrite a later pending click, and resuming into
+  backpressure is misclassified as a failed local transition, skipping the
+  server resume. Frontend is adding failing-first regression coverage and fixes;
+  do not accept the current frontend revision.
+- Focused real-MediaRecorder gate on the preceding integrated build failed
+  2/4: one-pause and finish-while-paused passed; uninterrupted remained
+  `finalizing` at the polling deadline, and the two-pause case failed the
+  strict increasing packet-PTS assertion. QA is inspecting retained synthetic
+  artifacts; do not weaken the assertion or claim acceptance.
+- Independent frontend review confirms the two reported pause-queue defects
+  are closed in source. A new integrated build passed; the focused browser
+  continuity cases are running with added synthetic job/log and packet
+  diagnostics, retaining the strict timestamp assertion and existing deadlines.
+- That gate failed 2/4: uninterrupted and one-pause passed; two-pause and
+  finish-while-paused timed out at the Next control before media assertions.
+  QA is investigating early UI failure diagnostics. No full acceptance or
+  final commit should be claimed.
+- A subsequent diagnostic synthetic two-pause run reached review/approval but
+  export processing failed: the requested 1,500 ms clip decoded to 149 ms.
+  FFprobe packets show a 29.153 s gap (2.962 s to 32.115 s); only four packets
+  fall in the selected interval. This is real missing/sparse synthetic capture
+  evidence, not a reason to weaken clip validation. Its cause is unconfirmed;
+  frontend is investigating the retained synthetic artifacts.
+- Frontend's synthetic artifact analysis found the 29 s packet gap occurred
+  *before* the first pause while the engine was active, with no event or
+  segment transition during it. The one-recorder pause/resume timestamps align
+  in that run; standalone synthetic controls did not reproduce the gap.
+  Renderer/encoder starvation is a hypothesis, not yet a confirmed cause;
+  quality-monitor cost is a possible contributor. QA is gathering synthetic
+  heartbeat, recorder and inference timing without disabling features or
+  weakening checks.
+- QA's next focused real-media run failed strict PTS monotonicity: 11 adjacent
+  equal timestamps at 1.287 s among 46 packets, no reversals. Diagnostics also
+  found a 24.765 s main-thread long task beginning shortly after the second
+  recorder pause, but do not identify its cause or attribute it to quality
+  inference. Frontend is comparing synthetic browser codec/timebase behavior;
+  no acceptance assertion has been relaxed.
+- Frontend reports controlled synthetic comparisons: with the existing quality
+  monitor enabled, VP8 and VP9 both reproduced 25–35 s renderer stalls and PTS
+  anomalies; with it disabled both controls were clean. Exact initialization vs
+  inference cost was not isolated; no physical-camera claim. User chose to
+  **keep quality monitoring** and investigate a safe nonblocking implementation
+  rather than disable it. Frontend owns quality-worker design/implementation,
+  QA owns synthetic acceptance design. Truthful unavailable states and bounded
+  frame/worker lifecycle are required; do not weaken assertions.
+- Frontend reports a module quality worker with one in-flight transferable frame,
+  10 s startup and 5 s inference deadlines, explicit unavailable states and
+  cleanup. Agent-reported synthetic VP8/VP9 real-model controls showed
+  advancing samples without PTS duplicates or long renderer stalls. The worker
+  loads a local wasm loader using `Function`, so independent security/CSP,
+  bounded-lifecycle and privacy review is required before accepting it. QA is
+  adding real-model monitoring acceptance; coordinator has not verified these
+  agent-reported results.
+- Independent quality-worker review found blockers: `createImageBitmap` can
+  hang before the inference watchdog starts; fetching/executing loader code
+  through `new Function` is incompatible with strict CSP; repeated detection
+  errors can leave stale healthy status. Worker cleanup/camera-swap cases also
+  need hardening. Frontend is remediating; this worker is not accepted.
+- Frontend reports remediation: frame capture shares the inference deadline;
+  a classic worker loads same-origin static assets without dynamic evaluation;
+  repeated detection errors become unavailable; dispose is acknowledged with
+  a bounded fallback; camera-source changes discard stale frames. Agent reports
+  synthetic production VP8/VP9 real-model controls passed. Vite dev mode cannot
+  currently load the classic IIFE due to asset transformation; frontend is
+  fixing it, and an independent re-review is underway. No coordinator gate yet.
+- Worker re-review found the eval, timeout, detect-error, dispose and camera
+  swap issues addressed in code. Persistent zero-size captures can still leave
+  stale `running` status, and unavailable metrics can retain old healthy
+  values; frontend is correcting these. CSP with WebAssembly allowances,
+  physical browsers/cameras and non-root hosting remain unverified.
+- After the worker truthfulness changes, coordinator ran `bun run build`
+  (passed, existing Vite warning), `bun run test` (413 web tests plus
+  contracts/typecheck/Go/vet passed), `bun run qa:recovery` (13/13) and focused
+  `bun run qa:browser --grep 'actual camera MediaRecorder continuity'` (4/4).
+  Latest independent worker review additionally found a persistent
+  disconnected/unready/ended video can retain `running` status; frontend is
+  fixing it and all relevant gates must be rerun for the final revision.
+- Final quality unready-video change was independently reviewed: no new major
+  worker defect identified; stream outage is detected on sampling ticks and
+  may take the 5 s grace plus up to one interval. Coordinator reran
+  `bun run build`, `bun run test` (416 web tests, contracts/typecheck/Go/vet),
+  `bun run qa:recovery` (13/13), and focused real-camera continuity cases
+  (4/4 direct, 4/4 served); all passed. Broader `bun run qa:browser` failed
+  1/27: landmark-toggle test saw no acknowledged chunk by its deadline.
+  QA is investigating. Do not claim the full browser gate passed.
+- QA reproduced that landmark-toggle failure: synthetic MediaRecorder emitted
+  no dataavailable for ~12.85 s while the renderer had a 12.238 s long task;
+  the delayed fragment then uploaded with HTTP 201. The live landmark overlay
+  uses synchronous main-thread inference and is a lead, not a proven cause.
+  Frontend is gathering controlled synthetic evidence; no assertions changed.
+- Controlled full-app synthetic comparison confirmed Outline interference:
+  quality worker enabled in both runs; Outline off had maximum 52 ms long task,
+  Outline on had 14,371 ms long task and 14,198 ms source packet gap. Frontend
+  is moving the existing optional overlay's inference to a bounded worker,
+  retaining visible unavailable behavior and the existing UI; QA is extending
+  synthetic real-media acceptance. Do not disable monitoring or weaken gates.
+- The existing Outline overlay now has a worker implementation (agent report);
+  independent review is in progress. Coordinator ran a fresh build, the
+  strengthened focused Outline browser test (1/1), `bun run test` (424 web
+  tests plus contracts/typecheck/Go/vet) and `bun run qa:recovery` (13/13); all
+  passed. Full direct and served browser suites each passed 27/27.
+  `bun run qa:load 1` passed with a 60,000 ms synthetic source; this is an
+  accelerated file upload, not physical-camera or browser-memory endurance.
+  Review found the existing UI paused quality monitoring during Outline,
+  contrary to the user's explicit choice; frontend reports changing both to
+  remain active and fixed outline error/empty-result handling. Those changes
+  have not yet passed coordinator verification.
+- Independent review also found reachable MediaPipe telemetry code in the
+  dependency. No actual external delivery was verified; it must not be allowed.
+  Backend and frontend are implementing enforced same-origin `connect-src` for
+  served and dev worker/document responses, with synthetic browser egress tests
+  owned by QA. Previous green gates predate these changes and must be rerun.
+- Integrated build with CSP and concurrent quality/Outline passed the focused
+  Outline test. The first synthetic CSP test observed an enforced `connect-src`
+  violation, but failed because the test expected only the blocked origin and
+  Chromium supplied the full synthetic URL; QA is fixing that test oracle
+  before checking worker contexts. This does not establish the complete privacy
+  gate as passed.
+- On the latest CSP/concurrent-monitor revision, coordinator ran `bun run
+  build`, `bun run test` (430 web tests, contracts/typecheck/Go/vet),
+  `bun run qa:recovery` (13/13), and the full direct `bun run qa:browser`
+  (28/28), all passed. The direct suite includes synthetic document and both
+  real worker contexts requiring enforced `connect-src` violations without
+  external network dispatch, plus advancing quality samples with Outline on.
+  Full served browser suite also passed 28/28. Independent egress/Outline review
+  found two quality truthfulness defects: empty landmark groups can count as
+  presence, and camera swaps can temporarily retain the prior source's healthy
+  observations. Frontend is adding tests/fixes; these passes predate that change.
+  CSP `connect-src 'self'` blocks the observed dependency fetch mechanism but
+  is not a general default-deny policy for every possible browser egress vector.
+- Independent re-review found those two quality truthfulness defects fixed.
+  On the final code, coordinator reran `bun run build`, `bun run test` (434
+  web tests, contracts/typecheck/Go/vet), `bun run qa:recovery` (13/13),
+  `bun run qa:browser` (28/28) and `bun run qa:browser:served` (28/28); all
+  passed. Synthetic tests cover no pause, one pause, differently sized multiple
+  pauses near a repetition, finish immediately after resume, finish while
+  paused, timestamp checks, playback/seek and approved export. The real camera,
+  Firefox/Safari, external-volume runtime behavior and target-device endurance
+  remain unverified. Build retains its pre-existing Vite import warning.
+- Fresh worker-inclusive build passed. Focused browser gate passed one-pause and
+  two-pause (the latter including real model samples, playback and export), but
+  failed uninterrupted and finish-while-paused at finalization deadline.
+  Synthetic diagnostics show `concat_finalize` succeeded and `probe_source`
+  remained running in both; backend is investigating. No gate is claimed passed.
+- Backend investigation reports 4/4 synthetic continuity cases and 10/10
+  additional focused repetitions passing sequentially; this is agent-reported
+  rather than coordinator verification. Failure logs showed 2.8–4.7 s startup
+  for `ffmpeg -version` and QA selected an x86_64 local binary on arm64;
+  transient process-launch contention is plausible, not proven. No timeouts or
+  assertions were changed and no deterministic server defect was identified.
+
 ## Human-readable generated clip filenames (2026-12-15)
 
 - Started from `d543ec9`; the sole pre-existing working-tree change is

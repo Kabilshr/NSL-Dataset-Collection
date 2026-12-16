@@ -77,8 +77,8 @@ func recordSession(t *testing.T, h *harness, p store.Participant, importID strin
 	detail := decode[store.SessionDetail](t, resp)
 	started := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil))
 
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=%d",
-		detail.ID, sum(video), time.Now().UnixMilli())
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=%d&wallMs=%d",
+		detail.ID, sum(video), mediaMs, time.Now().UnixMilli())
 	if r := h.do("POST", url, bytes.NewReader(video), map[string]string{
 		"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream",
 	}); r.StatusCode != 201 {

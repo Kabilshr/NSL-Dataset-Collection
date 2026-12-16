@@ -67,7 +67,9 @@ test("hard restart drops a missing registered tail, preserves the durable prefix
     generateVideo(video, 4);
     const bytes = new Uint8Array(await Bun.file(video).arrayBuffer());
     for (const [index, payload] of [bytes, new TextEncoder().encode("Synthetic tail to remove")].entries()) {
-      const ack = await chunk(server, session, index + 1, payload);
+      // The retained first chunk is the complete four-second generated video;
+      // the second is a corrupt tail, not additional captured media.
+      const ack = await chunk(server, session, index + 1, payload, undefined, 4_000);
       expect(ack.status).toBe(201);
       expect((await ack.json()).durable).toBe(true);
     }

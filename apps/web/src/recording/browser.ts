@@ -1,5 +1,5 @@
 import type { RecordingProfile } from "@nsl/contracts";
-import type { RecorderFactory, RecorderHandlers } from "./types";
+import type { RecorderFactory, RecorderHandlers, RecorderLike } from "./types";
 
 export interface VideoDevice {
   deviceId: string;
@@ -79,7 +79,7 @@ export function createRecorderFactory(stream: MediaStream, videoBitsPerSecond: n
     };
     recorder.onstop = () => handlers.onStop();
 
-    return {
+    const wrapped: RecorderLike = {
       start: (timesliceMs: number) => recorder.start(timesliceMs),
       stop: () => {
         if (recorder.state !== "inactive") recorder.stop();
@@ -88,6 +88,16 @@ export function createRecorderFactory(stream: MediaStream, videoBitsPerSecond: n
         return recorder.state;
       },
     };
+    // Keep the same native MediaRecorder across pauses so one WebM container
+    // spans the session. Only expose suspend controls when the browser has
+    // them; the engine must fail visibly rather than restart a new container.
+    if (typeof recorder.pause === "function") {
+      wrapped.pause = () => recorder.pause();
+    }
+    if (typeof recorder.resume === "function") {
+      wrapped.resume = () => recorder.resume();
+    }
+    return wrapped;
   };
 }
 

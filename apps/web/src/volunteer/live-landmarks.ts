@@ -1,12 +1,25 @@
 import type {
-  FaceLandmarker,
   FaceLandmarkerResult,
-  HandLandmarker,
   HandLandmarkerResult,
   NormalizedLandmark,
-  PoseLandmarker,
   PoseLandmarkerResult,
 } from "@mediapipe/tasks-vision";
+import { qualityWorkerAssets } from "../recording/quality-assets";
+import {
+  LANDMARK_DISPOSE_TIMEOUT_MS,
+  LANDMARK_INFERENCE_TIMEOUT_MS,
+  MAX_CONSECUTIVE_LANDMARK_ERRORS,
+  type LandmarkWorkerAssets,
+  type LandmarkWorkerPort,
+  type LandmarkWorkerResponse,
+} from "./live-landmarks-protocol";
+
+export {
+  LANDMARK_DISPOSE_TIMEOUT_MS,
+  LANDMARK_INFERENCE_TIMEOUT_MS,
+  MAX_CONSECUTIVE_LANDMARK_ERRORS,
+} from "./live-landmarks-protocol";
+export type { LandmarkWorkerPort } from "./live-landmarks-protocol";
 
 /**
  * Optional browser-side landmark guide.
@@ -295,11 +308,6 @@ function closeTasksQuietly(tasks: LandmarkTasks | null | undefined): void {
   }
 }
 
-function modelUrl(name: string): string {
-  const origin = typeof location === "undefined" ? "http://localhost" : location.origin;
-  return new URL(`/models/${name}`, origin).href;
-}
-
 function shortReason(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   const firstLine = text.split("\n")[0]?.trim() || "unknown error";
@@ -335,67 +343,6 @@ function withDeadline<T>(work: Promise<T>, ms: number, message: string, onLate?:
   });
 }
 
-/**
- * Loads the same local MediaPipe tasks used by quality monitoring, preferring
- * the GPU delegate and falling back to CPU once. No external URL is contacted.
- *
- * The task set is intentionally separate from the always-on quality monitor:
- * the optional guide can be created and disposed without disturbing the
- * quality monitor's own task lifecycle or sampling cadence.
- */
-async function createMediaPipeTasks(): Promise<LandmarkTasks> {
-  const vision = await import("@mediapipe/tasks-vision");
-  const [loader, binary] = await Promise.all([
-    import("@mediapipe/tasks-vision/vision_wasm_internal.js?url"),
-    import("@mediapipe/tasks-vision/vision_wasm_internal.wasm?url"),
-  ]);
-  const fileset = { wasmLoaderPath: loader.default, wasmBinaryPath: binary.default };
-
-  let lastError: unknown = new Error("landmark models unavailable");
-  for (const delegate of ["GPU", "CPU"] as const) {
-    let face: FaceLandmarker | undefined;
-    let hand: HandLandmarker | undefined;
-    let pose: PoseLandmarker | undefined;
-    try {
-      face = await vision.FaceLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: modelUrl("face_landmarker.task"), delegate },
-        runningMode: "VIDEO",
-        numFaces: 1,
-      });
-      hand = await vision.HandLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: modelUrl("hand_landmarker.task"), delegate },
-        runningMode: "VIDEO",
-        numHands: 2,
-      });
-      pose = await vision.PoseLandmarker.createFromOptions(fileset, {
-        baseOptions: { modelAssetPath: modelUrl("pose_landmarker_lite.task"), delegate },
-        runningMode: "VIDEO",
-        numPoses: 1,
-      });
-      return {
-        face,
-        hand,
-        pose,
-        connections: {
-          hand: vision.HandLandmarker.HAND_CONNECTIONS,
-          pose: vision.PoseLandmarker.POSE_CONNECTIONS,
-          faceOval: vision.FaceLandmarker.FACE_LANDMARKS_FACE_OVAL,
-          faceEyes: [
-            ...vision.FaceLandmarker.FACE_LANDMARKS_LEFT_EYE,
-            ...vision.FaceLandmarker.FACE_LANDMARKS_RIGHT_EYE,
-          ],
-          faceLips: vision.FaceLandmarker.FACE_LANDMARKS_LIPS,
-        },
-        close: () => closeQuietly(face, hand, pose),
-      };
-    } catch (error) {
-      lastError = error;
-      closeQuietly(face, hand, pose);
-    }
-  }
-  throw lastError;
-}
-
 export interface LandmarkOverlayOptions {
   video: HTMLVideoElement;
   canvas: HTMLCanvasElement;
@@ -405,17 +352,58 @@ export interface LandmarkOverlayOptions {
   pixelRatio?: () => number;
   requestFrame?: (callback: (time: number) => void) => number;
   cancelFrame?: (handle: number) => void;
+  /** Existing unit-test seam only; production uses the worker path and never falls back here. */
   loadTasks?: () => Promise<LandmarkTasks>;
   draw?: (ctx: CanvasRenderingContext2D, frame: LandmarkFrame, layout: OverlayLayout, connections: LandmarkConnections) => void;
   /** Test seam; a real browser canvas supplies its own 2D context. */
   context?: CanvasRenderingContext2D | null;
 }
 
+export interface LandmarkOverlayRuntime {
+  createWorker(): LandmarkWorkerPort;
+  loadAssets(): Promise<LandmarkWorkerAssets>;
+  grabFrame(video: HTMLVideoElement): Promise<ImageBitmap>;
+  setTimeout(handler: () => void, ms: number): number;
+  clearTimeout(id: number): void;
+}
+
+const defaultLandmarkRuntime: LandmarkOverlayRuntime = {
+  createWorker: () => {
+    if (typeof Worker === "undefined") throw new Error("Web Workers are unavailable");
+    return new Worker(new URL("./live-landmarks.worker.ts", import.meta.url)) as unknown as LandmarkWorkerPort;
+  },
+  loadAssets: async () => qualityWorkerAssets,
+  grabFrame: async (video) => {
+    if (typeof createImageBitmap !== "function") throw new Error("createImageBitmap is unavailable");
+    return createImageBitmap(video);
+  },
+  setTimeout: (handler, ms) => globalThis.setTimeout(handler, ms) as unknown as number,
+  clearTimeout: (id) => globalThis.clearTimeout(id),
+};
+
+interface CaptureSource {
+  stream: unknown;
+  trackId: string | null;
+  track: MediaStreamTrack | null;
+}
+
+function safeCloseBitmap(frame: ImageBitmap | undefined): void {
+  try {
+    frame?.close();
+  } catch {
+    // A frame may already have been transferred/closed; cleanup is best-effort.
+  }
+}
+
+interface LegacyOverlayOptions extends LandmarkOverlayOptions {
+  loadTasks: () => Promise<LandmarkTasks>;
+}
+
 /**
- * Creates a lazily loaded, single-flight landmark overlay. Creation begins
- * model loading; disposal releases every task and cancels the frame loop.
+ * Synchronous legacy engine retained for existing unit-test seams. Production
+ * createLandmarkOverlay never selects this path.
  */
-export function createLandmarkOverlay(options: LandmarkOverlayOptions): LandmarkOverlay {
+function createLegacyLandmarkOverlay(options: LegacyOverlayOptions): LandmarkOverlay {
   const { video, canvas } = options;
   const frameIntervalMs = Math.max(0, options.frameIntervalMs ?? DEFAULT_FRAME_INTERVAL_MS);
   const now = options.now ?? (() => performance.now());
@@ -437,7 +425,7 @@ export function createLandmarkOverlay(options: LandmarkOverlayOptions): Landmark
       }
       window.cancelAnimationFrame(handle);
     });
-  const loadTasks = options.loadTasks ?? createMediaPipeTasks;
+  const loadTasks = options.loadTasks;
   const draw = options.draw ?? drawLandmarkFrame;
   const context = options.context !== undefined ? options.context : canvas.getContext("2d");
 
@@ -612,6 +600,474 @@ export function createLandmarkOverlay(options: LandmarkOverlayOptions): Landmark
     // No subscribers exist yet; snapshot() is truthful immediately.
     status = "unavailable";
     reason = "2D canvas unavailable";
+  }
+
+  return overlay;
+}
+
+
+export function createLandmarkOverlay(options: LandmarkOverlayOptions): LandmarkOverlay {
+  if (options.loadTasks) {
+    return createLegacyLandmarkOverlay({ ...options, loadTasks: options.loadTasks });
+  }
+  return createLandmarkOverlayWithRuntime(options, defaultLandmarkRuntime);
+}
+
+/**
+ * Creates the off-main-thread landmark overlay. Frame capture is bounded to
+ * one in-flight ImageBitmap; worker/model failures become a visible
+ * unavailable guide and never fall back to main-thread inference.
+ */
+export function createLandmarkOverlayWithRuntime(
+  options: LandmarkOverlayOptions,
+  runtime: LandmarkOverlayRuntime = defaultLandmarkRuntime,
+): LandmarkOverlay {
+  const { video, canvas } = options;
+  const frameIntervalMs = Math.max(0, options.frameIntervalMs ?? DEFAULT_FRAME_INTERVAL_MS);
+  const now = options.now ?? (() => performance.now());
+  const pixelRatio = options.pixelRatio ?? (() => (typeof window === "undefined" ? 1 : window.devicePixelRatio || 1));
+  const requestFrame =
+    options.requestFrame ??
+    ((callback: (time: number) => void) => {
+      if (typeof window === "undefined" || typeof window.requestAnimationFrame !== "function") {
+        return setTimeout(() => callback(now()), 16) as unknown as number;
+      }
+      return window.requestAnimationFrame(callback);
+    });
+  const cancelFrame =
+    options.cancelFrame ??
+    ((handle: number) => {
+      if (typeof window === "undefined" || typeof window.cancelAnimationFrame !== "function") {
+        clearTimeout(handle as unknown as ReturnType<typeof setTimeout>);
+        return;
+      }
+      window.cancelAnimationFrame(handle);
+    });
+  const draw = options.draw ?? drawLandmarkFrame;
+  const context = options.context !== undefined ? options.context : canvas.getContext("2d");
+
+  let disposed = false;
+  let status: LandmarkOverlayStatus = context ? "loading" : "unavailable";
+  let reason: string | undefined = context ? undefined : "2D canvas unavailable";
+  let worker: LandmarkWorkerPort | null = null;
+  let shuttingDown = false;
+  let connections: LandmarkConnections | null = null;
+  let handle: number | null = null;
+  let frames = 0;
+  let lastFrameAtMs: number | null = null;
+  let lastInferenceMs = 0;
+  let passAtMs = 0;
+  let outlineVisible = false;
+  let outlineSource: CaptureSource | null = null;
+  let consecutiveDetectErrors = 0;
+  let startupTimer: number | null = null;
+  let inferenceTimer: number | null = null;
+  let disposeTimer: number | null = null;
+  let inFlight = false;
+  let nextRequestId = 0;
+  let pendingRequestId: number | null = null;
+  let pendingAtMs: number | null = null;
+  let pendingSource: CaptureSource | null = null;
+  const allowPass = createFrameThrottle(frameIntervalMs);
+  const listeners = new Set<(snapshot: LandmarkOverlaySnapshot) => void>();
+
+  function snapshot(): LandmarkOverlaySnapshot {
+    const copy: LandmarkOverlaySnapshot = { status, frames, lastFrameAtMs };
+    if (reason !== undefined) copy.reason = reason;
+    return copy;
+  }
+
+  function publish(): void {
+    if (listeners.size === 0) return;
+    const current = snapshot();
+    for (const listener of [...listeners]) {
+      try {
+        listener(current);
+      } catch {
+        // A broken subscriber must not stop rendering or other subscribers.
+      }
+    }
+  }
+
+  function update(next: LandmarkOverlayStatus, nextReason?: string): void {
+    status = next;
+    reason = nextReason;
+    publish();
+  }
+
+  function clearCanvas(): void {
+    try {
+      context?.clearRect(0, 0, canvas.width, canvas.height);
+    } catch {
+      // Cleaning a detached canvas is best-effort.
+    }
+  }
+
+  function schedule(): void {
+    if (disposed || status !== "running" || handle !== null) return;
+    handle = requestFrame(tick);
+  }
+
+  function hideOutline(): void {
+    if (!outlineVisible && outlineSource === null) return;
+    outlineVisible = false;
+    outlineSource = null;
+    clearCanvas();
+  }
+
+  function currentSource(): CaptureSource {
+    const stream = (video as unknown as { srcObject?: unknown }).srcObject ?? null;
+    let track: MediaStreamTrack | null = null;
+    if (stream && typeof (stream as MediaStream).getVideoTracks === "function") {
+      track = (stream as MediaStream).getVideoTracks()[0] ?? null;
+    }
+    return { stream, trackId: track?.id ?? null, track };
+  }
+
+  function sourceIsCurrent(source: CaptureSource): boolean {
+    if (video.isConnected === false) return false;
+    if (source.track && source.track.readyState === "ended") return false;
+    const current = currentSource();
+    return current.stream === source.stream && current.trackId === source.trackId;
+  }
+
+  function clearActiveTimers(): void {
+    if (startupTimer !== null) {
+      runtime.clearTimeout(startupTimer);
+      startupTimer = null;
+    }
+    if (inferenceTimer !== null) {
+      runtime.clearTimeout(inferenceTimer);
+      inferenceTimer = null;
+    }
+  }
+
+  function terminateWorkerNow(): void {
+    if (disposeTimer !== null) {
+      runtime.clearTimeout(disposeTimer);
+      disposeTimer = null;
+    }
+    const current = worker;
+    worker = null;
+    shuttingDown = false;
+    if (current === null) return;
+    try {
+      current.terminate();
+    } catch {
+      // Termination is best-effort cleanup.
+    }
+  }
+
+  function shutdownWorker(): void {
+    const current = worker;
+    if (current === null) return;
+    shuttingDown = true;
+    if (disposeTimer !== null) {
+      runtime.clearTimeout(disposeTimer);
+      disposeTimer = null;
+    }
+    try {
+      current.postMessage({ type: "dispose" });
+    } catch {
+      terminateWorkerNow();
+      return;
+    }
+    disposeTimer = runtime.setTimeout(() => {
+      disposeTimer = null;
+      terminateWorkerNow();
+    }, LANDMARK_DISPOSE_TIMEOUT_MS);
+  }
+
+  function failUnavailable(error: unknown): void {
+    if (disposed) return;
+    clearActiveTimers();
+    if (handle !== null) {
+      cancelFrame(handle);
+      handle = null;
+    }
+    inFlight = false;
+    pendingRequestId = null;
+    pendingAtMs = null;
+    pendingSource = null;
+    hideOutline();
+    status = "unavailable";
+    reason = shortReason(error);
+    shutdownWorker();
+    publish();
+  }
+
+  function finishRequest(requestId: number): void {
+    if (pendingRequestId !== requestId) return;
+    pendingRequestId = null;
+    pendingAtMs = null;
+    pendingSource = null;
+    inFlight = false;
+    if (inferenceTimer !== null) {
+      runtime.clearTimeout(inferenceTimer);
+      inferenceTimer = null;
+    }
+  }
+
+  function detectionHasLandmarks(detection: {
+    face: { faceLandmarks: unknown[] } | null;
+    hand: { landmarks: unknown[] } | null;
+    pose: { landmarks: unknown[] } | null;
+  }): boolean {
+    const has = (groups: unknown[] | undefined) =>
+      Array.isArray(groups) && groups.some((group) => Array.isArray(group) && group.length > 0);
+    return (
+      has(detection.face?.faceLandmarks) ||
+      has(detection.hand?.landmarks) ||
+      has(detection.pose?.landmarks)
+    );
+  }
+
+  function frameFromDetection(
+    detection: { face: { faceLandmarks: unknown[] } | null; hand: { landmarks: unknown[] } | null; pose: { landmarks: unknown[] } | null },
+    atMs: number,
+  ): LandmarkFrame {
+    return {
+      face: detection.face ? ({ faceLandmarks: detection.face.faceLandmarks } as unknown as FaceLandmarkerResult) : null,
+      hand: detection.hand ? ({ landmarks: detection.hand.landmarks } as unknown as HandLandmarkerResult) : null,
+      pose: detection.pose ? ({ landmarks: detection.pose.landmarks } as unknown as PoseLandmarkerResult) : null,
+      atMs,
+    };
+  }
+
+  function handleResponse(response: LandmarkWorkerResponse): void {
+    if (response.type === "disposed") {
+      if (shuttingDown) terminateWorkerNow();
+      return;
+    }
+    if (disposed || shuttingDown || worker === null || !response || typeof response !== "object") return;
+    if (response.type === "ready") {
+      if (status !== "loading") return;
+      if (startupTimer !== null) {
+        runtime.clearTimeout(startupTimer);
+        startupTimer = null;
+      }
+      connections = response.connections as LandmarkConnections;
+      status = "running";
+      reason = undefined;
+      publish();
+      schedule();
+      return;
+    }
+    if (response.type === "unavailable") {
+      const message =
+        typeof response.reason === "string" && response.reason.trim()
+          ? response.reason
+          : "landmark worker unavailable";
+      failUnavailable(new Error(message));
+      return;
+    }
+    if (response.type === "result") {
+      if (response.requestId !== pendingRequestId) return;
+      const atMs = pendingAtMs ?? now();
+      const source = pendingSource;
+      const sourceCurrent = source !== null && sourceIsCurrent(source);
+      finishRequest(response.requestId);
+      if (!sourceCurrent) {
+        hideOutline();
+        return;
+      }
+      const detection = response.detection;
+      consecutiveDetectErrors = 0;
+      if (!detection || !detectionHasLandmarks(detection)) {
+        hideOutline();
+        return;
+      }
+      const frame = frameFromDetection(detection, atMs);
+      try {
+        const dpr = clampPixelRatio(pixelRatio());
+        const layout = layoutFor(canvas, video, dpr);
+        if (context && connections) draw(context, frame, layout, connections);
+        outlineVisible = true;
+        outlineSource = source;
+        frames += 1;
+        lastFrameAtMs = atMs;
+        publish();
+      } catch {
+        hideOutline();
+      }
+      return;
+    }
+    if (response.type === "detect-error") {
+      if (response.requestId !== pendingRequestId) return;
+      finishRequest(response.requestId);
+      hideOutline();
+      consecutiveDetectErrors += 1;
+      if (consecutiveDetectErrors >= MAX_CONSECUTIVE_LANDMARK_ERRORS) {
+        failUnavailable(
+          new Error(`landmark detection failed ${consecutiveDetectErrors} consecutive times`),
+        );
+      }
+    }
+  }
+
+  function tick(_frameTime: number): void {
+    handle = null;
+    if (disposed || status !== "running") return;
+    if (outlineVisible && outlineSource !== null && !sourceIsCurrent(outlineSource)) {
+      hideOutline();
+    }
+    const atMs = now();
+    if (!allowPass(atMs)) {
+      schedule();
+      return;
+    }
+    if (!isVideoReady(video)) {
+      hideOutline();
+      schedule();
+      return;
+    }
+    if (inFlight) {
+      schedule();
+      return;
+    }
+
+    passAtMs = atMs;
+    const timestamp = nextMonotonicTimestamp(passAtMs, lastInferenceMs);
+    lastInferenceMs = timestamp;
+    const requestId = ++nextRequestId;
+    const source = currentSource();
+    inFlight = true;
+    pendingRequestId = requestId;
+    pendingAtMs = passAtMs;
+    pendingSource = source;
+    inferenceTimer = runtime.setTimeout(() => {
+      if (disposed || pendingRequestId !== requestId) return;
+      failUnavailable(new Error("landmark inference timed out"));
+    }, LANDMARK_INFERENCE_TIMEOUT_MS);
+    schedule();
+
+    let grab: Promise<ImageBitmap>;
+    try {
+      grab = runtime.grabFrame(video);
+    } catch (error) {
+      failUnavailable(error instanceof Error ? error : new Error(String(error)));
+      return;
+    }
+    void Promise.resolve(grab)
+      .then((frame) => {
+        if (
+          disposed ||
+          status !== "running" ||
+          worker === null ||
+          shuttingDown ||
+          pendingRequestId !== requestId
+        ) {
+          safeCloseBitmap(frame);
+          return;
+        }
+        if (!sourceIsCurrent(source)) {
+          safeCloseBitmap(frame);
+          hideOutline();
+          finishRequest(requestId);
+          return;
+        }
+        if (!frame || frame.width <= 0 || frame.height <= 0) {
+          safeCloseBitmap(frame);
+          finishRequest(requestId);
+          return;
+        }
+        try {
+          worker.postMessage(
+            { type: "detect", requestId, timestampMs: timestamp, frame },
+            [frame as unknown as Transferable],
+          );
+        } catch (error) {
+          safeCloseBitmap(frame);
+          failUnavailable(error instanceof Error ? error : new Error(String(error)));
+        }
+      })
+      .catch((error: unknown) => {
+        if (disposed || pendingRequestId !== requestId) return;
+        failUnavailable(error instanceof Error ? error : new Error(String(error)));
+      });
+  }
+
+  const overlay: LandmarkOverlay = {
+    snapshot,
+    subscribe(cb) {
+      if (disposed) return () => {};
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    },
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      clearActiveTimers();
+      if (handle !== null) {
+        cancelFrame(handle);
+        handle = null;
+      }
+      inFlight = false;
+      pendingRequestId = null;
+      pendingAtMs = null;
+      pendingSource = null;
+      consecutiveDetectErrors = 0;
+      clearCanvas();
+      outlineVisible = false;
+      outlineSource = null;
+      status = "idle";
+      reason = undefined;
+      shutdownWorker();
+      listeners.clear();
+    },
+  };
+
+  if (!context) {
+    status = "unavailable";
+    reason = "2D canvas unavailable";
+    return overlay;
+  }
+
+  status = "loading";
+  publish();
+  try {
+    const created = runtime.createWorker();
+    worker = created;
+    created.addEventListener("message", (event) => {
+      if (worker !== created) return;
+      const data = (event as { data?: LandmarkWorkerResponse } | undefined)?.data;
+      if (data) handleResponse(data);
+    });
+    created.addEventListener("error", (event) => {
+      if (worker !== created || disposed || shuttingDown) return;
+      const record = event as { error?: unknown; message?: unknown } | undefined;
+      const error =
+        record?.error instanceof Error
+          ? record.error
+          : new Error(typeof record?.message === "string" ? record.message : "landmark worker error");
+      failUnavailable(error);
+    });
+    created.addEventListener("messageerror", () => {
+      if (worker !== created || disposed || shuttingDown) return;
+      failUnavailable(new Error("landmark worker message error"));
+    });
+    startupTimer = runtime.setTimeout(() => {
+      if (disposed || status !== "loading") return;
+      failUnavailable(new Error("landmark models timed out"));
+    }, MODEL_LOAD_TIMEOUT_MS);
+    void runtime
+      .loadAssets()
+      .then((assets) => {
+        if (disposed || worker !== created || shuttingDown) return;
+        try {
+          created.postMessage({ type: "init", ...assets });
+        } catch (error) {
+          failUnavailable(error instanceof Error ? error : new Error(String(error)));
+        }
+      })
+      .catch((error: unknown) => {
+        if (disposed || worker !== created || shuttingDown) return;
+        failUnavailable(error instanceof Error ? error : new Error(String(error)));
+      });
+  } catch (error) {
+    failUnavailable(error instanceof Error ? error : new Error(String(error)));
   }
 
   return overlay;

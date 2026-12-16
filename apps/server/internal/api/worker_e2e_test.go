@@ -23,8 +23,8 @@ func TestWorkerFeaturePipeline(t *testing.T) {
 	}
 	root, _ := filepath.Abs("../../../../")
 	vc := vision.Client{
-		Python: filepath.Join(root, "workers/vision/.venv/bin/python"),
-		Script: filepath.Join(root, "workers/vision/worker.py"),
+		Python:    filepath.Join(root, "workers/vision/.venv/bin/python"),
+		Script:    filepath.Join(root, "workers/vision/worker.py"),
 		ModelsDir: filepath.Join(root, "workers/vision/models"),
 	}
 	if !vc.Available() {
@@ -39,7 +39,7 @@ func TestWorkerFeaturePipeline(t *testing.T) {
 	detail := decode[store.SessionDetail](t, resp)
 	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
 	started := decode[store.SessionDetail](t, resp)
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=1", detail.ID, sum(video))
 	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}).Body.Close()
 	ev := map[string]any{"seq": 1, "clientEventId": "e1", "type": "next", "labelOrdinal": 1, "repetitionIndex": 1, "mediaMs": 1500, "wallMs": 1}
 	b, _ := json.Marshal(ev)

@@ -16,10 +16,10 @@ export function RecordingView({ controller }: { controller: VolunteerController 
   const [landmarksOn, setLandmarksOn] = useState(false);
   const attached = useRef<MediaStream | null>(null);
 
-  const { detail, position, currentLabel, presentationLabel, restCue, recordedMs, samplesRecorded, snapshot, stream, engineState } =
+  const { detail, position, currentLabel, presentationLabel, restCue, recordedMs, samplesRecorded, snapshot, stream, engineState, error } =
     controller;
   const liveStream = stream ?? null;
-  const quality = useQualityMonitor(videoRef, Boolean(liveStream) && !landmarksOn);
+  const quality = useQualityMonitor(videoRef, Boolean(liveStream));
   const landmark = useLandmarkGuide(videoRef, landmarksOn && Boolean(liveStream));
 
   useEffect(() => {
@@ -48,6 +48,9 @@ export function RecordingView({ controller }: { controller: VolunteerController 
   const recording = engineState === "recording";
   const paused = engineState === "paused";
   const degraded = engineState === "error" || engineState === "backpressured";
+  const engineError =
+    engineState === "error" ? (snapshot?.lastError?.message ?? "Recording stopped because of an error.") : null;
+  const controllerError = error && error !== engineError ? error : null;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -153,7 +156,7 @@ export function RecordingView({ controller }: { controller: VolunteerController 
           <div className="banner banner-error" style={{ position: "absolute", bottom: 0, left: 0, right: 0, borderRadius: 0 }}>
             <span>
               {engineState === "error"
-                ? (snapshot?.lastError?.message ?? "Recording stopped because an upload failed.")
+                ? (engineError ?? "Recording stopped because an upload failed.")
                 : "अपलोड ढिलो — रेकर्डिङ स्वतः फेरि सुरु हुन्छ / Upload backlog full — recording resumes automatically."}
             </span>
             {engineState === "error" ? (
@@ -226,6 +229,12 @@ export function RecordingView({ controller }: { controller: VolunteerController 
           </div>
         ) : null}
       </div>
+
+      {controllerError ? (
+        <div className="banner banner-error" role="alert" style={{ borderRadius: 0, margin: 0 }}>
+          <span>{controllerError}</span>
+        </div>
+      ) : null}
 
       {diagnosticsOpen && snapshot ? (
         <div className="diagnostics" role="dialog" aria-label="Operator diagnostics">

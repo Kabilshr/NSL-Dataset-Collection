@@ -17,11 +17,12 @@ contracts, paths and acceptance evidence.
 - `Locate` checks an explicit path, then `PATH`, then walks up to eight parent
   directories for `.tools/ffmpeg/<name>`. `Available` requires both `ffmpeg` and
   `ffprobe`.
-- `ConcatBytes` concatenates MediaRecorder fragments in order as raw bytes
-  (they are continuations of one container). It writes `<out>.part` through a
-  1 MiB `bufio` over `io.MultiWriter(file, sha256)`, `Sync`s the file, renames,
-  then syncs the directory. A missing chunk fails with
-  `chunk missing: <base>` and removes the partial file.
+- Finalization verifies registered chunk sizes and SHA-256 while concatenating
+  fragments of one MediaRecorder container. It rejects detected second WebM
+  headers, writes through a bounded buffer to a unique temp file, syncs and
+  publishes without replacing an existing source. A verified identical source
+  can be reused on retry. Header scanning is a bounded heuristic, not a complete
+  parser; abrupt crashes may leave orphan source temp files.
 - `ProbeDurationMs` uses `ffprobe` JSON (`format` + `stream`) with a 60 s
   timeout. A non-positive duration falls back to the last video packet
   `pts_time + duration_time` with a 120 s timeout, returning

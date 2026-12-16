@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type Worker } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { artifacts, csv, json, longNepali, recorderReviewFixture, reviewFixture, sandbox, startRecording, vocabulary, type Server } from "./fixture";
@@ -7,16 +7,69 @@ import { findBin, toolEnv } from "../lib/tools";
 let box: Awaited<ReturnType<typeof sandbox>>;
 let server: Server;
 let importId: string;
+let diagnosticSessionId: string | undefined;
+let diagnosticRequests: Array<Record<string, unknown>> = [];
 
 test.beforeEach(async ({ page }) => {
+  diagnosticSessionId = undefined;
+  diagnosticRequests = [];
   box = await sandbox();
   server = await box.start();
   importId = await vocabulary(server);
   await page.route((url) => url.origin !== server.address, (route) => route.abort());
 });
 
-test.afterEach(async ({ context }) => {
+test.afterEach(async ({ context, page }, testInfo) => {
   try {
+    if ((testInfo.title.startsWith("actual camera MediaRecorder continuity:") ||
+      testInfo.title.startsWith("landmark toggle on the fake camera")) && testInfo.status !== testInfo.expectedStatus) {
+      const diagnostics: Record<string, unknown> = { sessionId: diagnosticSessionId };
+      diagnostics.requests = diagnosticRequests;
+      try {
+        diagnostics.ui = await page.evaluate(() => ({
+          url: location.href,
+          text: document.body.innerText,
+          buttons: Array.from(document.querySelectorAll("button"), (button) => ({
+            text: button.innerText, disabled: button.disabled,
+            ariaDisabled: button.getAttribute("aria-disabled"),
+          })),
+        }));
+      } catch (error) {
+        diagnostics.uiError = String(error);
+      }
+      try {
+        const trace = await page.evaluate(() => (window as any).__qaCaptureTrace ?? null);
+        await Bun.write(testInfo.outputPath("capture-timing.json"), JSON.stringify(trace, null, 2));
+      } catch (error) {
+        diagnostics.captureTraceError = String(error);
+      }
+      if (diagnosticSessionId) {
+        try {
+          const session = await server.api(`/sessions/${diagnosticSessionId}`);
+          const timeline = await server.api(`/sessions/${diagnosticSessionId}/timeline`);
+          diagnostics.session = { state: session.state, sourceDurationMs: session.sourceDurationMs, durationMs: session.durationMs };
+          diagnostics.timeline = { events: timeline.events, chunks: timeline.chunks };
+        } catch (error) {
+          diagnostics.sessionError = String(error);
+        }
+      }
+      try {
+        const { jobs } = await server.api("/jobs");
+        diagnostics.jobs = jobs.map((job: any) => ({
+          id: job.id, kind: job.kind, state: job.state, attempts: job.attempts,
+          maxAttempts: job.maxAttempts, lastError: job.lastError,
+          runAfterMs: job.runAfterMs, createdAtMs: job.createdAtMs, updatedAtMs: job.updatedAtMs,
+        }));
+      } catch (error) {
+        diagnostics.jobsError = String(error);
+      }
+      try {
+        await Bun.write(testInfo.outputPath("failure-diagnostics.json"), JSON.stringify(diagnostics, null, 2));
+        await Bun.write(testInfo.outputPath("failure-server.log"), server.logs());
+      } catch (error) {
+        console.error("Failed to retain synthetic failure diagnostics:", error);
+      }
+    }
     await context.close();
     await server?.stop();
   } finally {
@@ -311,6 +364,7 @@ async function openFakeCamera(page: Page) {
   const response = await saved;
   expect(response.ok()).toBe(true);
   const { session, participant } = await response.json();
+  diagnosticSessionId = session.id;
   const persisted = await server.api(`/sessions/${session.id}`);
   expect(persisted.participantId).toBe(participant.id);
   expect(persisted.labels.map((label: any) => label.signId)).toEqual(["QA1", "QA2"]);
@@ -369,7 +423,51 @@ test("four viewport screenshots: populated admin and review panels, camera and r
   await expect.poll(async () => (await server.api(`/sessions/${recordedId}`)).state).toBe("completed");
 });
 
-test("landmark toggle on the fake camera does not replace the stream or advance recording", async ({ page }) => {
+test("landmark toggle on the fake camera does not replace the stream or advance recording", async ({ page }, testInfo) => {
+  await page.addInitScript(() => {
+    const trace = { heartbeat: [] as number[], longTasks: [] as Array<{ startMs: number; durationMs: number }>,
+      recorder: [] as Array<{ type: string; wallMs: number; state: string; bytes?: number }>,
+      quality: [] as Array<{ status: string; samples: number; lastSampleAtMs: number | null }> };
+    (window as any).__qaCaptureTrace = trace;
+    window.addEventListener("nsl:quality", (event) => {
+      const snapshot = (event as CustomEvent).detail;
+      trace.quality.push({ status: snapshot.status, samples: snapshot.metrics.samples,
+        lastSampleAtMs: snapshot.metrics.lastSampleAtMs });
+    });
+    window.setInterval(() => trace.heartbeat.push(Date.now()), 250);
+    try {
+      new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) trace.longTasks.push({
+          startMs: Math.round(performance.timeOrigin + entry.startTime), durationMs: entry.duration,
+        });
+      }).observe({ type: "longtask", buffered: true });
+    } catch { /* Long Tasks API is optional. */ }
+    const start = MediaRecorder.prototype.start;
+    MediaRecorder.prototype.start = function (...args: Parameters<MediaRecorder["start"]>) {
+      for (const type of ["start", "dataavailable", "pause", "resume", "stop", "error"]) {
+        this.addEventListener(type, (event) => trace.recorder.push({
+          type, wallMs: Date.now(), state: this.state,
+          ...(event instanceof BlobEvent ? { bytes: event.data.size } : {}),
+        }));
+      }
+      return start.apply(this, args);
+    };
+  });
+  page.on("request", (request) => {
+    if (/\/api\/v1\/sessions\/[^/]+\/chunks$/.test(new URL(request.url()).pathname)) {
+      diagnosticRequests.push({ type: "request", wallMs: Date.now(), method: request.method() });
+    }
+  });
+  page.on("response", (response) => {
+    if (/\/api\/v1\/sessions\/[^/]+\/chunks$/.test(new URL(response.url()).pathname)) {
+      diagnosticRequests.push({ type: "response", wallMs: Date.now(), status: response.status() });
+    }
+  });
+  page.on("requestfailed", (request) => {
+    if (/\/api\/v1\/sessions\/[^/]+\/chunks$/.test(new URL(request.url()).pathname)) {
+      diagnosticRequests.push({ type: "failed", wallMs: Date.now(), error: request.failure()?.errorText });
+    }
+  });
   const id = await openFakeCamera(page);
   const prepOutline = button(page, /Outline/);
   await expect(prepOutline).toHaveAttribute("aria-pressed", "false");
@@ -393,6 +491,18 @@ test("landmark toggle on the fake camera does not replace the stream or advance 
   await expect(page.locator("canvas")).toBeVisible();
   await expect(recordingOutline).not.toHaveAttribute("aria-busy", "true", { timeout: 15_000 });
   await expect(page.getByText(/Outline unavailable/)).toHaveCount(0);
+  const qualityStartIndex = await page.evaluate(() => (window as any).__qaCaptureTrace.quality.length);
+  await expect.poll(() => page.evaluate((startIndex) => {
+    const samples = (window as any).__qaCaptureTrace.quality.slice(startIndex)
+      .filter((sample: any) => sample.status === "running" && sample.lastSampleAtMs !== null);
+    return samples.some((sample: any, index: number) => samples.slice(index + 1).some((later: any) =>
+      later.samples > sample.samples && later.lastSampleAtMs > sample.lastSampleAtMs));
+  }, qualityStartIndex)).toBe(true);
+  await expect(recordingOutline).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByText(/Outline unavailable/)).toHaveCount(0);
+  const chunksBeforeOutlineObservation = (await server.api(`/sessions/${id}/timeline`)).chunks.length;
+  await expect.poll(async () => (await server.api(`/sessions/${id}/timeline`)).chunks.length)
+    .toBeGreaterThan(chunksBeforeOutlineObservation);
   await recordingOutline.click();
   await expect(page.locator("canvas")).toBeHidden();
   expect(await page.locator("video").evaluate((element: HTMLVideoElement) =>
@@ -405,6 +515,84 @@ test("landmark toggle on the fake camera does not replace the stream or advance 
   const source = await server.request(`/sessions/${id}/source`, { headers: { Range: "bytes=0-15" } });
   expect(source.status).toBe(206);
   expect((await source.arrayBuffer()).byteLength).toBe(16);
+  const trace = await page.evaluate(() => (window as any).__qaCaptureTrace);
+  await Bun.write(testInfo.outputPath("outline-capture-timing.json"), JSON.stringify(trace, null, 2));
+  const starts = trace.recorder.filter((event: any) => event.type === "start");
+  const stops = trace.recorder.filter((event: any) => event.type === "stop");
+  expect(starts).toHaveLength(1);
+  expect(stops).toHaveLength(1);
+  const activeStart = starts[0].wallMs;
+  const activeEnd = stops[0].wallMs;
+  const heartbeat = trace.heartbeat.filter((wallMs: number) => wallMs >= activeStart && wallMs <= activeEnd);
+  expect(heartbeat.length).toBeGreaterThan(1);
+  const heartbeatGaps = heartbeat.slice(1).map((wallMs: number, index: number) => wallMs - heartbeat[index]);
+  expect(Math.max(...heartbeatGaps)).toBeLessThan(2000);
+  expect(trace.longTasks.filter((task: any) => task.startMs < activeEnd &&
+    task.startMs + task.durationMs > activeStart).every((task: any) => task.durationMs < 2000)).toBe(true);
+  const fullSource = await server.request(`/sessions/${id}/source`);
+  expect(fullSource.ok).toBe(true);
+  const sourcePath = join(box.dir, "outline-source.webm");
+  await Bun.write(sourcePath, await fullSource.arrayBuffer());
+  const ffprobe = findBin("ffprobe");
+  if (!ffprobe) throw new Error("FFprobe is required");
+  const probe = Bun.spawnSync([ffprobe, "-v", "error", "-select_streams", "v:0",
+    "-show_entries", "packet=pts_time", "-of", "json", sourcePath], { env: toolEnv() });
+  expect(probe.exitCode, probe.stderr.toString()).toBe(0);
+  await Bun.write(testInfo.outputPath("outline-source-packets.json"), probe.stdout);
+  const packets = JSON.parse(probe.stdout.toString()).packets as Array<{ pts_time: string }>;
+  const pts = packets.map((packet) => Number(packet.pts_time) * 1000);
+  expect(pts.length).toBeGreaterThan(1);
+  expect(pts.every(Number.isFinite)).toBe(true);
+  expect(pts.slice(1).every((value, index) => value > pts[index] && value - pts[index] < 2000)).toBe(true);
+});
+
+test("document and real camera workers enforce offline connect-src before network", async ({ page, context }) => {
+  const attempted: string[] = [];
+  await context.route((url) => url.origin !== server.address, async (route) => {
+    attempted.push(route.request().url());
+    await route.abort();
+  });
+  await page.route((url) => url.origin !== server.address, async (route) => {
+    attempted.push(route.request().url());
+    await route.abort();
+  });
+  const id = await openFakeCamera(page);
+  // The safety route must never be the reason fetch fails: require the browser's
+  // enforced CSP violation for each execution context and zero routed requests.
+  const probe = async (target: Page | Worker) => target.evaluate(async () => {
+    const url = "https://telemetry.invalid/nsl-synthetic-csp-probe";
+    const violation = new Promise<{ directive: string; disposition: string; blocked: string }>((resolve) => {
+      globalThis.addEventListener("securitypolicyviolation", (event: Event) => {
+        const csp = event as SecurityPolicyViolationEvent;
+        if (csp.effectiveDirective === "connect-src") {
+          resolve({ directive: csp.effectiveDirective, disposition: csp.disposition, blocked: csp.blockedURI });
+        }
+      }, { once: true });
+    });
+    const rejected = await fetch(url).then(() => false, () => true);
+    const observed = await Promise.race([violation, new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000))]);
+    return { rejected, violation: observed };
+  });
+  const assertBlocked = async (target: Page | Worker) => {
+    const result = await probe(target);
+    expect(result.rejected).toBe(true);
+    expect(result.violation).toEqual({ directive: "connect-src", disposition: "enforce", blocked: "https://telemetry.invalid/nsl-synthetic-csp-probe" });
+  };
+  await assertBlocked(page);
+  await expect.poll(() => page.workers().some((worker) => /quality\.worker/.test(worker.url()))).toBe(true);
+  await assertBlocked(page.workers().find((worker) => /quality\.worker/.test(worker.url()))!);
+  await button(page, /Start/).click();
+  await expect.poll(async () => (await server.api(`/sessions/${id}/timeline`)).events.map((event: any) => event.type))
+    .toContain("label_shown");
+  await page.keyboard.press("Enter");
+  await expect(button(page, /Next Space/)).toBeEnabled();
+  await button(page, /Outline/).click();
+  await expect(button(page, /Outline/)).not.toHaveAttribute("aria-busy", "true", { timeout: 15_000 });
+  await expect(page.getByText(/Outline unavailable/)).toHaveCount(0);
+  await expect.poll(() => page.workers().some((worker) => /live-landmarks\.worker/.test(worker.url()))).toBe(true);
+  await assertBlocked(page.workers().find((worker) => /live-landmarks\.worker/.test(worker.url()))!);
+  expect(attempted).toEqual([]);
+  expect((await server.api(`/sessions/${id}`)).state).toBe("recording");
 });
 
 test("camera check keeps Start stable while advisory framing samples fluctuate", async ({ page }) => {
@@ -485,6 +673,236 @@ test("fake camera keyboard controls persist events and a readable source", async
   expect(response.status).toBe(206);
   expect((await response.arrayBuffer()).byteLength).toBe(16);
 });
+
+for (const scenario of ["uninterrupted", "one pause", "pause near repetition and finish immediately after resume", "finish while paused"] as const) {
+  test(`actual camera MediaRecorder continuity: ${scenario}`, async ({ page }, testInfo) => {
+    await page.addInitScript(() => {
+      type Trace = { heartbeat: Array<{ wallMs: number; perfMs: number }>; longTasks: Array<{ wallMs: number; durationMs: number }>;
+        recorder: Array<{ type: string; wallMs: number; perfMs: number; state: string; bytes?: number }>;
+        quality: Array<{ wallMs: number; status: string; samples: number; lastSampleAtMs: number | null; warning: string }> };
+      const previous = sessionStorage.getItem("qa-capture-trace");
+      const trace: Trace = previous ? JSON.parse(previous) : { heartbeat: [], longTasks: [], recorder: [], quality: [] };
+      (window as any).__qaCaptureTrace = trace;
+      window.addEventListener("nsl:quality", (event) => {
+        const snapshot = (event as CustomEvent).detail;
+        trace.quality.push({ wallMs: Date.now(), status: snapshot.status,
+          samples: snapshot.metrics.samples, lastSampleAtMs: snapshot.metrics.lastSampleAtMs, warning: snapshot.warning });
+      });
+      window.setInterval(() => trace.heartbeat.push({ wallMs: Date.now(), perfMs: performance.now() }), 250);
+      try {
+        new PerformanceObserver((list) => {
+          for (const entry of list.getEntries()) {
+            trace.longTasks.push({ wallMs: Math.round(performance.timeOrigin + entry.startTime), durationMs: entry.duration });
+          }
+        }).observe({ type: "longtask", buffered: true });
+      } catch { /* Long Tasks API is optional. */ }
+      const start = MediaRecorder.prototype.start;
+      MediaRecorder.prototype.start = function (...args: Parameters<MediaRecorder["start"]>) {
+        for (const type of ["start", "dataavailable", "pause", "resume", "stop", "error"]) {
+          this.addEventListener(type, (event) => {
+            trace.recorder.push({
+              type, wallMs: Date.now(), perfMs: performance.now(), state: this.state,
+              ...(event instanceof BlobEvent ? { bytes: event.data.size } : {}),
+            });
+          });
+        }
+        return start.apply(this, args);
+      };
+      window.addEventListener("pagehide", () => sessionStorage.setItem("qa-capture-trace", JSON.stringify(trace)));
+    });
+    const id = await openFakeCamera(page);
+    await button(page, /Start/).click();
+    const eventTypes = async () => (await server.api(`/sessions/${id}/timeline`)).events.map((event: any) => event.type);
+    await expect.poll(eventTypes).toContain("label_shown");
+    await page.keyboard.press("Enter");
+    await expect(button(page, /Next Space/)).toBeEnabled();
+    await expect.poll(eventTypes).toContain("label_dismissed");
+    await expect.poll(async () => (await server.api(`/sessions/${id}/timeline`)).chunks.length).toBeGreaterThan(0);
+    if (scenario === "pause near repetition and finish immediately after resume") {
+      await expect.poll(() => page.evaluate(() => {
+        const trace = (window as any).__qaCaptureTrace;
+        const started = trace.recorder.find((event: any) => event.type === "start");
+        const samples = trace.quality.filter((sample: any) => started && sample.wallMs >= started.wallMs &&
+          sample.status === "running" && sample.lastSampleAtMs >= started.perfMs);
+        return samples.some((sample: any, index: number) => samples.slice(index + 1).some((later: any) =>
+          later.samples > sample.samples && later.lastSampleAtMs > sample.lastSampleAtMs));
+      })).toBe(true);
+      await expect(button(page, /Next Space/)).toBeEnabled();
+      await page.keyboard.press("v");
+      await expect.poll(async () => (await server.api(`/sessions/${id}`)).state).toBe("paused");
+      await page.waitForTimeout(1300);
+      await page.keyboard.press("p");
+      await expect.poll(async () => (await server.api(`/sessions/${id}`)).state).toBe("recording");
+    }
+    await button(page, /Next Space/).click();
+    await expect.poll(async () => (await server.api(`/sessions/${id}/timeline`)).events.map((e: any) => e.type)).toContain("next");
+    if (scenario !== "uninterrupted") {
+      await page.keyboard.press("v");
+      await expect.poll(async () => (await server.api(`/sessions/${id}`)).state).toBe("paused");
+      await page.waitForTimeout(2200);
+      if (scenario !== "finish while paused") {
+        await page.keyboard.press("p");
+        await expect.poll(async () => (await server.api(`/sessions/${id}`)).state).toBe("recording");
+      }
+    } else {
+      await page.waitForTimeout(1200);
+    }
+    await expect(button(page, /End E/)).toBeEnabled();
+    await button(page, /End E/).click();
+    await button(page, /End session/).click();
+    try {
+      await expect.poll(async () => (await server.api(`/sessions/${id}`)).state).toBe("completed");
+    } catch (error) {
+      // Preserve only synthetic-session diagnostics before afterEach stops the
+      // loopback server and removes its isolated database and storage.
+      const diagnostics: Record<string, unknown> = { sessionId: id };
+      try {
+        const session = await server.api(`/sessions/${id}`);
+        diagnostics.session = { state: session.state, sourceDurationMs: session.sourceDurationMs, durationMs: session.durationMs };
+        const { jobs } = await server.api("/jobs");
+        diagnostics.jobs = jobs.map((job: any) => ({
+          id: job.id, kind: job.kind, state: job.state, attempts: job.attempts,
+          maxAttempts: job.maxAttempts, lastError: job.lastError,
+          runAfterMs: job.runAfterMs, createdAtMs: job.createdAtMs, updatedAtMs: job.updatedAtMs,
+        }));
+      } catch (diagnosticError) {
+        diagnostics.captureError = String(diagnosticError);
+      }
+      try {
+        await Bun.write(testInfo.outputPath("finalization-diagnostics.json"), JSON.stringify(diagnostics, null, 2));
+        await Bun.write(testInfo.outputPath("synthetic-server.log"), server.logs());
+      } catch (diagnosticError) {
+        console.error("Failed to retain synthetic finalization diagnostics:", diagnosticError);
+      }
+      throw error;
+    }
+
+    const timeline = await server.api(`/sessions/${id}/timeline`);
+    if (scenario === "pause near repetition and finish immediately after resume") {
+      const recorderEvents = await page.evaluate(() => (window as any).__qaCaptureTrace.recorder);
+      expect(recorderEvents.filter((event: any) => event.type === "start")).toHaveLength(1);
+      expect(recorderEvents.filter((event: any) => event.type === "pause")).toHaveLength(2);
+      expect(recorderEvents.filter((event: any) => event.type === "resume")).toHaveLength(2);
+    }
+    await Bun.write(testInfo.outputPath("capture-timing.json"),
+      JSON.stringify(await page.evaluate(() => (window as any).__qaCaptureTrace), null, 2));
+    const finish = timeline.events.find((event: any) => event.type === "finish");
+    const next = timeline.events.find((event: any) => event.type === "next");
+    expect(finish.mediaMs).toBeGreaterThan(next.mediaMs);
+    const pauses = timeline.events.filter((event: any) => event.type === "pause");
+    const resumes = timeline.events.filter((event: any) => event.type === "resume");
+    const expectedPauses = scenario === "uninterrupted" ? 0 : scenario === "pause near repetition and finish immediately after resume" ? 2 : 1;
+    expect(pauses).toHaveLength(expectedPauses);
+    expect(resumes).toHaveLength(expectedPauses - (scenario === "finish while paused" ? 1 : 0));
+    for (let index = 0; index < resumes.length; index++) {
+      expect(resumes[index].wallMs - pauses[index].wallMs).toBeGreaterThan(1000);
+      expect(Math.abs(resumes[index].mediaMs - pauses[index].mediaMs)).toBeLessThan(250);
+    }
+    const response = await server.request(`/sessions/${id}/source`);
+    expect(response.ok).toBe(true);
+    const bytes = Buffer.from(await response.arrayBuffer());
+    const header = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
+    let headers = 0;
+    for (let offset = 0; (offset = bytes.indexOf(header, offset)) !== -1; offset += header.length) headers++;
+    expect(headers).toBe(1);
+    const source = join(box.dir, "camera-continuity.webm");
+    await Bun.write(source, bytes);
+    const ffprobe = findBin("ffprobe");
+    if (!ffprobe) throw new Error("FFprobe is required");
+    const probe = Bun.spawnSync([ffprobe, "-v", "error", "-select_streams", "v:0",
+      "-show_entries", "packet=pts_time,duration_time", "-of", "json", source], { env: toolEnv() });
+    expect(probe.exitCode, probe.stderr.toString()).toBe(0);
+    const packetPath = testInfo.outputPath("source-packet-timestamps.json");
+    await Bun.write(packetPath, probe.stdout);
+    await testInfo.attach("source packet timestamps", { path: packetPath, contentType: "application/json" });
+    const packets = JSON.parse(probe.stdout.toString()).packets as Array<{ pts_time: string; duration_time?: string }>;
+    expect(packets.length).toBeGreaterThan(1);
+    const timestamps = packets.map((packet) => Number(packet.pts_time) * 1000);
+    expect(timestamps.every(Number.isFinite)).toBe(true);
+    expect(timestamps.slice(1).every((value, index) => value > timestamps[index])).toBe(true);
+    const mediaEnd = timestamps.at(-1)! + Number(packets.at(-1)!.duration_time ?? 0) * 1000;
+    expect(Math.abs(finish.mediaMs - mediaEnd)).toBeLessThan(1000);
+    expect(next.mediaMs).toBeLessThanOrEqual(mediaEnd + 1000);
+
+    if (scenario === "pause near repetition and finish immediately after resume") {
+      await expect.poll(async () => {
+        const { samples } = await server.api(`/samples?sessionId=${id}`);
+        return samples.find((sample: any) => sample.labelOrdinal === next.labelOrdinal &&
+          sample.repetitionIndex === next.repetitionIndex)?.state;
+      }).toBe("proposed");
+      const { samples } = await server.api(`/samples?sessionId=${id}`);
+      const sample = samples.find((item: any) => item.labelOrdinal === next.labelOrdinal &&
+        item.repetitionIndex === next.repetitionIndex);
+      expect(sample.attemptStartMs).toBe(0);
+      expect(sample.attemptEndMs).toBe(next.mediaMs);
+      expect(sample.startMs).toBeGreaterThanOrEqual(sample.attemptStartMs);
+      expect(sample.endMs).toBeLessThanOrEqual(sample.attemptEndMs);
+      expect(sample.endMs).toBeGreaterThan(sample.startMs);
+
+      await visit(page, `review/${id}`);
+      const video = page.locator("video");
+      await expect(video).toHaveCount(1);
+      await expect(page.getByLabel("Start (ms)", { exact: true })).toHaveValue(String(sample.startMs));
+      await expect(page.getByLabel("End (ms)", { exact: true })).toHaveValue(String(sample.endMs));
+      const seekSeconds = Math.max(0, (pauses[0].mediaMs - 200) / 1000);
+      await video.evaluate((element: HTMLVideoElement, target) => { element.currentTime = target; }, seekSeconds);
+      await expect.poll(() => video.evaluate((element: HTMLVideoElement, target) =>
+        !element.seeking && Math.abs(element.currentTime - target) < 0.25, seekSeconds)).toBe(true);
+      const playback = await presentedFrameProbe(page);
+      try {
+        await video.evaluate((element: HTMLVideoElement) => element.play());
+        await expect.poll(async () => (await playback.evaluate((probe) => probe.frames))
+          .filter((frame) => !frame.paused && !frame.seeking && frame.mediaMs > seekSeconds * 1000 + 200).length)
+          .toBeGreaterThan(1);
+      } finally {
+        await video.evaluate((element: HTMLVideoElement) => element.pause());
+        await playback.evaluate((probe) => probe.stop());
+        await playback.dispose();
+      }
+      await button(page, "Approve & Next").click();
+      await expect.poll(async () => (await server.api(`/samples/${sample.id}`)).state).toBe("reviewed");
+      const reviewed = await server.api(`/samples/${sample.id}`);
+      expect(reviewed).toMatchObject({ startMs: sample.startMs, endMs: sample.endMs });
+      await page.reload();
+      expect(await server.api(`/samples/${sample.id}`)).toMatchObject({
+        state: "reviewed", startMs: sample.startMs, endMs: sample.endMs, version: reviewed.version,
+      });
+      const creation = page.waitForResponse((result) =>
+        result.url().endsWith("/api/v1/exports") && result.request().method() === "POST", { timeout: 45_000 });
+      await button(page, "Export Approved Clips").click();
+      const created = await creation;
+      expect(created.ok()).toBe(true);
+      const { id: exportId } = await created.json();
+      await expect.poll(async () => (await server.api(`/exports/${exportId}`)).state, { timeout: 30_000 }).toBe("succeeded");
+      const manifest = await server.api(`/exports/${exportId}/manifest`);
+      expect(manifest.clips).toHaveLength(1);
+      expect(manifest.clips[0]).toMatchObject({
+        sampleId: sample.id, startMs: sample.startMs, endMs: sample.endMs, annotationVersion: reviewed.version,
+      });
+      expect(await server.post(`/exports/${exportId}/validate`)).toMatchObject({ valid: true, clips: 1 });
+      const listing = await server.api(`/explorer/exports/${exportId}/files`);
+      const exported = listing.files.find((file: any) => file.path === manifest.clips[0].relpath);
+      expect(exported).toMatchObject({ kind: "clip", present: true, sha256: manifest.clips[0].sha256 });
+      const clipUrl = new URL(exported.url, server.address);
+      expect(clipUrl.origin).toBe(server.address);
+      const clipResponse = await server.request(clipUrl.pathname.replace(/^\/api\/v1/, "") + clipUrl.search);
+      expect(clipResponse.ok).toBe(true);
+      const clipBytes = await clipResponse.arrayBuffer();
+      expect(new Bun.CryptoHasher("sha256").update(clipBytes).digest("hex")).toBe(manifest.clips[0].sha256);
+      const clipPath = join(box.dir, "paused-export.mp4");
+      await Bun.write(clipPath, clipBytes);
+      const clipProbe = Bun.spawnSync([ffprobe, "-v", "error", "-show_entries", "format=duration:stream=codec_type,codec_name",
+        "-of", "json", clipPath], { env: toolEnv() });
+      expect(clipProbe.exitCode, clipProbe.stderr.toString()).toBe(0);
+      const clipMeta = JSON.parse(clipProbe.stdout.toString());
+      expect(clipMeta.streams).toEqual([{ codec_name: "h264", codec_type: "video" }]);
+      expect(Math.abs(Number(clipMeta.format.duration) * 1000 - (sample.endMs - sample.startMs))).toBeLessThan(120);
+      const unchanged = await server.request(`/sessions/${id}/source`);
+      expect(new Bun.CryptoHasher("sha256").update(await unchanged.arrayBuffer()).digest("hex"))
+        .toBe(new Bun.CryptoHasher("sha256").update(bytes).digest("hex"));
+    }
+  });
+}
 
 test("Review navigation opens a session queue with split progress and keeps deep links", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);

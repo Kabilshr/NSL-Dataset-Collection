@@ -96,7 +96,7 @@ export async function sandbox() {
       }
       const post = (path: string, body?: unknown, headers?: HeadersInit) =>
         api(path, json("POST", body, headers));
-      return { address, request, api, post, stop, pid: proc.pid };
+      return { address, request, api, post, stop, pid: proc.pid, logs: () => logs };
     };
     return { dir, db, start, clean: () => rmSync(dir, { recursive: true, force: true }) };
   } catch (error) {
@@ -160,9 +160,9 @@ export function generateVideo(path: string, seconds: number, moving = true, visu
   if (run.exitCode !== 0) throw new Error(`FFmpeg fixture failed: ${run.stderr}`);
 }
 
-export function chunk(server: Server, { id, token }: { id: string; token: string }, seq: number, body: Uint8Array<ArrayBuffer>, hash?: string) {
+export function chunk(server: Server, { id, token }: { id: string; token: string }, seq: number, body: Uint8Array<ArrayBuffer>, hash?: string, mediaMs = 0) {
   const sha = hash ?? new Bun.CryptoHasher("sha256").update(body).digest("hex");
-  return server.request(`/sessions/${id}/chunks?seq=${seq}&sha256=${sha}&mediaMs=0&wallMs=1`, {
+  return server.request(`/sessions/${id}/chunks?seq=${seq}&sha256=${sha}&mediaMs=${mediaMs}&wallMs=1`, {
     method: "POST", headers: { "X-NSL-Ingest": token, "Content-Type": "application/octet-stream" }, body,
   });
 }
@@ -197,19 +197,26 @@ export async function recorderReviewFixture(page: Page, server: Server, importId
     paint();
     const stream = canvas.captureStream(15);
     const recorder = new MediaRecorder(stream, { mimeType: "video/webm;codecs=vp8" });
-    const blobs: Blob[] = [];
-    recorder.ondataavailable = ({ data }) => { if (data.size) blobs.push(data); };
+    const blobs: Array<{ data: Blob; mediaMs: number }> = [];
+    let captureStart = 0;
+    let captureStop = Infinity;
+    recorder.ondataavailable = ({ data }) => {
+      if (data.size) blobs.push({ data, mediaMs: Math.round(Math.min(performance.now(), captureStop) - captureStart) });
+    };
     const stopped = new Promise<void>((resolve, reject) => {
       recorder.onstop = () => resolve();
       recorder.onerror = () => reject(new Error("Synthetic MediaRecorder failed"));
     });
     const timer = window.setInterval(paint, 60);
     try {
+      captureStart = performance.now();
       recorder.start(500);
       await new Promise<void>((resolve) => window.setTimeout(resolve, 12_000));
+      captureStop = performance.now();
       recorder.stop();
       await stopped;
-      return Promise.all(blobs.map(async (blob) => Array.from(new Uint8Array(await blob.arrayBuffer()))));
+      return Promise.all(blobs.map(async ({ data, mediaMs }) =>
+        ({ bytes: Array.from(new Uint8Array(await data.arrayBuffer())), mediaMs })));
     } finally {
       window.clearInterval(timer);
       stream.getTracks().forEach((track) => track.stop());
@@ -217,7 +224,7 @@ export async function recorderReviewFixture(page: Page, server: Server, importId
   });
   if (parts.length === 0) throw new Error("MediaRecorder produced no video data");
   for (const [index, part] of parts.entries()) {
-    const response = await chunk(server, session, index + 1, Uint8Array.from(part));
+    const response = await chunk(server, session, index + 1, Uint8Array.from(part.bytes), undefined, part.mediaMs);
     if (!response.ok) throw new Error(`Recorder fixture ingest: ${response.status} ${await response.text()}`);
     await response.body?.cancel();
   }
@@ -246,7 +253,7 @@ export async function reviewFixture(
   const path = join(dir, videoName);
   generateVideo(path, 24, true, visualMarker);
   const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
-  const response = await chunk(server, session, 1, bytes);
+  const response = await chunk(server, session, 1, bytes, undefined, 24_000);
   if (!response.ok) throw new Error(`Fixture ingest: ${response.status} ${await response.text()}`);
   await response.body?.cancel();
   for (const [i, ms] of (visualMarker ? [4500, 7800, 13500, 18000] : [4500, 9000, 13500, 18000]).entries()) {

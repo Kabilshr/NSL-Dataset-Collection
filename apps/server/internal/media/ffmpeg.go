@@ -3,6 +3,7 @@ package media
 import (
 	"bufio"
 	"context"
+	cryptorand "crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -68,62 +69,421 @@ func (t Tool) Version(ctx context.Context) string {
 	return strings.TrimSpace(line)
 }
 
+// RegisteredChunk is one durable chunk file and its registered size/checksum.
+// Path is absolute for ConcatBytes, or root-relative for ConcatRegisteredChunks.
+type RegisteredChunk struct {
+	Path   string
+	Bytes  int64
+	SHA256 string
+}
+
 // ConcatBytes concatenates MediaRecorder fragments in order and returns the sha256.
 // Fragments of one recording are raw continuations, so byte concatenation is correct.
 func ConcatBytes(paths []string, out string) (int64, string, error) {
-	if len(paths) == 0 {
-		return 0, "", errors.New("no chunks to concatenate")
+	chunks := make([]RegisteredChunk, len(paths))
+	for i, p := range paths {
+		chunks[i] = RegisteredChunk{Path: p}
 	}
-	if err := os.MkdirAll(filepath.Dir(out), 0o755); err != nil {
+	dir := filepath.Dir(out)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return 0, "", err
 	}
-	tmp := out + ".part"
-	f, err := os.Create(tmp)
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return 0, "", err
+	}
+	defer root.Close()
+	return concatChunks(root, func(p string) (io.ReadCloser, error) {
+		return os.Open(p)
+	}, chunks, false, filepath.Base(out))
+}
+
+// ConcatRegisteredChunks is ConcatBytes plus verification that each chunk file
+// still matches its registered size and SHA-256, confined to root. If out
+// already exists it is accepted only when its bytes exactly match the verified
+// chunk stream and the stream is a single WebM document; the existing file is
+// never modified.
+func ConcatRegisteredChunks(root *os.Root, chunks []RegisteredChunk, out string) (int64, string, error) {
+	if root == nil {
+		return 0, "", errors.New("volume root is required")
+	}
+	cleanOut, err := cleanRootRel(out)
+	if err != nil {
+		return 0, "", err
+	}
+	cleanChunks := make([]RegisteredChunk, len(chunks))
+	for i, ch := range chunks {
+		cleanPath, err := cleanRootRel(ch.Path)
+		if err != nil {
+			return 0, "", err
+		}
+		ch.Path = cleanPath
+		cleanChunks[i] = ch
+	}
+	return concatChunks(root, func(p string) (io.ReadCloser, error) {
+		return root.Open(p)
+	}, cleanChunks, true, cleanOut)
+}
+
+func cleanRootRel(rel string) (string, error) {
+	if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") {
+		return "", fmt.Errorf("path must be relative to the volume root: %q", rel)
+	}
+	clean := filepath.Clean(filepath.FromSlash(rel))
+	if clean == "." || clean == ".." || strings.HasPrefix(clean, ".."+string(filepath.Separator)) {
+		return "", fmt.Errorf("path escapes volume root: %q", rel)
+	}
+	for _, part := range strings.Split(clean, string(filepath.Separator)) {
+		if part == ".." {
+			return "", fmt.Errorf("path escapes volume root: %q", rel)
+		}
+	}
+	return clean, nil
+}
+
+// ErrSourcePublished marks failures after the source file was atomically
+// published but before its directory durability step completed. Callers must
+// keep the session recoverable and retry rather than marking it permanently failed.
+var ErrSourcePublished = errors.New("source published; durability step failed")
+
+// syncSourceDirectory is a package hook for synthetic durability-failure tests.
+var syncSourceDirectory = syncDirectoryHandle
+
+func concatChunks(root *os.Root, openChunk func(string) (io.ReadCloser, error), chunks []RegisteredChunk, verifyRegistered bool, outRel string) (int64, string, error) {
+	if len(chunks) == 0 {
+		return 0, "", errors.New("no chunks to concatenate")
+	}
+	if err := ensureRootParentDirs(root, outRel, true); err != nil {
+		return 0, "", err
+	}
+	dirRoot, dirFile, outBase, err := openPinnedSourceDir(root, outRel)
+	if err != nil {
+		return 0, "", err
+	}
+	closed := false
+	defer func() {
+		if !closed {
+			_ = dirFile.Close()
+			_ = dirRoot.Close()
+		}
+	}()
+	finish := func() error {
+		closed = true
+		if err := dirFile.Close(); err != nil {
+			_ = dirRoot.Close()
+			return err
+		}
+		return dirRoot.Close()
+	}
+
+	if info, err := dirRoot.Lstat(outBase); err == nil {
+		total, sum, reuseErr := reuseExistingConcat(dirRoot, openChunk, chunks, verifyRegistered, outBase, info)
+		if reuseErr != nil {
+			return 0, "", reuseErr
+		}
+		if err := syncSourceDirectory(dirFile); err != nil {
+			return 0, "", fmt.Errorf("%w: directory sync failed: %v", ErrSourcePublished, err)
+		}
+		if err := finish(); err != nil {
+			return 0, "", fmt.Errorf("%w: directory close failed: %v", ErrSourcePublished, err)
+		}
+		return total, sum, nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return 0, "", err
+	}
+
+	tmpBase, f, err := createDirTemp(dirRoot)
+	if err != nil {
+		return 0, "", err
+	}
+	w := bufio.NewWriterSize(f, 1<<20)
+	total, sum, err := streamConcat(openChunk, chunks, verifyRegistered, w)
+	if err != nil {
+		f.Close()
+		return 0, "", removeTempAfterFailure(dirRoot, tmpBase, err)
+	}
+	if err := w.Flush(); err != nil {
+		f.Close()
+		return 0, "", removeTempAfterFailure(dirRoot, tmpBase, err)
+	}
+	if err := f.Sync(); err != nil {
+		f.Close()
+		return 0, "", removeTempAfterFailure(dirRoot, tmpBase, err)
+	}
+	if err := f.Close(); err != nil {
+		return 0, "", removeTempAfterFailure(dirRoot, tmpBase, err)
+	}
+	if err := publishRootFile(dirRoot, int(dirFile.Fd()), tmpBase, outBase); err != nil {
+		return 0, "", removeTempAfterFailure(dirRoot, tmpBase, err)
+	}
+	if err := syncSourceDirectory(dirFile); err != nil {
+		return 0, "", fmt.Errorf("%w: directory sync failed: %v", ErrSourcePublished, err)
+	}
+	if err := finish(); err != nil {
+		return 0, "", fmt.Errorf("%w: directory close failed: %v", ErrSourcePublished, err)
+	}
+	return total, sum, nil
+}
+
+// openPinnedSourceDir opens a root confined to the source directory and an
+// already-open directory handle. All later temporary-file, link, rename, and
+// sync operations are relative to these handles, so a parent symlink swapped
+// after long streaming cannot redirect them.
+func openPinnedSourceDir(root *os.Root, outRel string) (*os.Root, *os.File, string, error) {
+	dirRel := filepath.Dir(outRel)
+	dirRoot, err := root.OpenRoot(dirRel)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	dirFile, err := dirRoot.Open(".")
+	if err != nil {
+		dirRoot.Close()
+		return nil, nil, "", err
+	}
+	return dirRoot, dirFile, filepath.Base(outRel), nil
+}
+
+func rootAbsPath(root *os.Root, rel string) string {
+	rootName := root.Name()
+	if !filepath.IsAbs(rootName) {
+		if abs, err := filepath.Abs(rootName); err == nil {
+			rootName = abs
+		}
+	}
+	return filepath.Join(rootName, rel)
+}
+
+func publishRootFile(dirRoot *os.Root, dirFD int, tmpBase, outBase string) error {
+	return publishNoReplace(outBase,
+		func() error { return renameNoReplaceAt(dirFD, tmpBase, outBase) },
+		func() error { return dirRoot.Link(tmpBase, outBase) },
+		func() error { return dirRoot.Remove(tmpBase) },
+	)
+}
+
+// VerifyRootFile confines rel beneath root, rejects symlink/non-regular path
+// components, and verifies the exact registered size and SHA-256 before
+// returning the confined path for an external reader such as ffprobe.
+func VerifyRootFile(root *os.Root, rel string, expectedBytes int64, expectedSHA256 string) (string, error) {
+	if root == nil {
+		return "", errors.New("volume root is required")
+	}
+	cleanRel, err := cleanRootRel(rel)
+	if err != nil {
+		return "", err
+	}
+	if err := ensureRootParentDirs(root, cleanRel, false); err != nil {
+		return "", err
+	}
+	info, err := root.Lstat(cleanRel)
+	if err != nil {
+		return "", err
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("source is not a regular file or is a symlink: %s", cleanRel)
+	}
+	if expectedBytes < 0 || expectedBytes >= maxInt64 {
+		return "", fmt.Errorf("source registration has invalid size %d", expectedBytes)
+	}
+	if expectedSHA256 == "" {
+		return "", errors.New("source registration has no checksum")
+	}
+	if info.Size() != expectedBytes {
+		return "", fmt.Errorf("source size %d differs from registration %d", info.Size(), expectedBytes)
+	}
+	f, err := root.Open(cleanRel)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	n, copyErr := io.Copy(h, io.LimitReader(f, expectedBytes+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if n != expectedBytes {
+		return "", fmt.Errorf("source bytes %d differ from registration %d", n, expectedBytes)
+	}
+	got := hex.EncodeToString(h.Sum(nil))
+	if !strings.EqualFold(got, expectedSHA256) {
+		return "", fmt.Errorf("source checksum differs from registration")
+	}
+	return rootAbsPath(root, cleanRel), nil
+}
+
+func removeTempAfterFailure(root *os.Root, tmpRel string, cause error) error {
+	if removeErr := root.Remove(tmpRel); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		return errors.Join(cause, fmt.Errorf("temporary source cleanup failed for %s: %w", tmpRel, removeErr))
+	}
+	return cause
+}
+
+func ensureRootParentDirs(root *os.Root, outRel string, create bool) error {
+	dir := filepath.Dir(outRel)
+	if dir == "." || dir == "" {
+		return nil
+	}
+	cur := ""
+	for _, part := range strings.Split(dir, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		if part == ".." {
+			return fmt.Errorf("source path escapes volume root: %s", outRel)
+		}
+		if cur == "" {
+			cur = part
+		} else {
+			cur = filepath.Join(cur, part)
+		}
+		info, err := root.Lstat(cur)
+		if errors.Is(err, os.ErrNotExist) {
+			if !create {
+				return fmt.Errorf("source parent directory missing: %s", cur)
+			}
+			if err := root.Mkdir(cur, 0o755); err != nil {
+				return err
+			}
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("source path contains symlink: %s", cur)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("source parent is not a directory: %s", cur)
+		}
+	}
+	return nil
+}
+
+func createDirTemp(dirRoot *os.Root) (string, *os.File, error) {
+	for attempt := 0; attempt < 128; attempt++ {
+		var nonce [8]byte
+		if _, err := cryptorand.Read(nonce[:]); err != nil {
+			return "", nil, err
+		}
+		name := ".source-" + hex.EncodeToString(nonce[:]) + ".part"
+		f, err := dirRoot.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0o644)
+		if err == nil {
+			return name, f, nil
+		}
+		if !errors.Is(err, os.ErrExist) {
+			return "", nil, err
+		}
+	}
+	return "", nil, errors.New("could not allocate temporary source file")
+}
+
+func reuseExistingConcat(root *os.Root, openChunk func(string) (io.ReadCloser, error), chunks []RegisteredChunk, verifyRegistered bool, outRel string, info os.FileInfo) (int64, string, error) {
+	// outRel is the source basename relative to the pinned source directory root.
+	if !info.Mode().IsRegular() {
+		return 0, "", fmt.Errorf("source already exists and is not a regular file; refusing to overwrite %s", outRel)
+	}
+	total, sum, err := streamConcat(openChunk, chunks, verifyRegistered, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	mismatch := func() (int64, string, error) {
+		return 0, "", fmt.Errorf("source already exists with different bytes than the registered chunk stream; refusing to overwrite %s", outRel)
+	}
+	if total != info.Size() {
+		return mismatch()
+	}
+	f, err := root.Open(outRel)
 	if err != nil {
 		return 0, "", err
 	}
 	h := sha256.New()
-	w := bufio.NewWriterSize(io.MultiWriter(f, h), 1<<20)
+	limit := info.Size()
+	if limit < 0 || limit >= maxInt64 {
+		f.Close()
+		return mismatch()
+	}
+	n, copyErr := io.Copy(h, io.LimitReader(f, limit+1))
+	closeErr := f.Close()
+	if copyErr != nil {
+		return 0, "", copyErr
+	}
+	if closeErr != nil {
+		return 0, "", closeErr
+	}
+	if n != total || hex.EncodeToString(h.Sum(nil)) != sum {
+		return mismatch()
+	}
+	return total, sum, nil
+}
+
+const maxInt64 = int64(^uint64(0) >> 1)
+
+// streamConcat reads the chunk stream once, tracking the overall hash, per-chunk
+// hash/size when requested, and the single-document WebM guard. A nil sink
+// performs read-only verification.
+func streamConcat(openChunk func(string) (io.ReadCloser, error), chunks []RegisteredChunk, verifyRegistered bool, sink io.Writer) (int64, string, error) {
+	overall := sha256.New()
+	// A single MediaRecorder document starts with one EBML header and continues
+	// across fragments. A second complete EBML/WebM header means independent
+	// recorder restarts were raw-concatenated and their timestamps reset.
+	scanner := &webMEBMLScanner{}
 	var total int64
-	for _, p := range paths {
-		in, err := os.Open(p)
+	for _, ch := range chunks {
+		in, err := openChunk(ch.Path)
 		if err != nil {
-			f.Close()
-			os.Remove(tmp)
-			return 0, "", fmt.Errorf("chunk missing: %s: %w", filepath.Base(p), err)
+			return 0, "", fmt.Errorf("chunk missing: %s: %w", filepath.Base(ch.Path), err)
 		}
-		n, err := io.Copy(w, in)
-		in.Close()
-		if err != nil {
-			f.Close()
-			os.Remove(tmp)
-			return 0, "", err
+		extra := []io.Writer{overall, scanner}
+		if sink != nil {
+			extra = append([]io.Writer{sink}, extra...)
+		}
+		n, _, copyErr := copyChunk(in, ch, verifyRegistered, extra...)
+		closeErr := in.Close()
+		if copyErr != nil {
+			return 0, "", copyErr
+		}
+		if closeErr != nil {
+			return 0, "", closeErr
 		}
 		total += n
 	}
-	if err := w.Flush(); err != nil {
-		f.Close()
-		os.Remove(tmp)
+	return total, hex.EncodeToString(overall.Sum(nil)), nil
+}
+
+// copyChunk copies one chunk through the provided writers and its own chunk
+// hash. Registered chunks are read through LimitReader(expected+1) so an
+// oversized file cannot cause an unbounded read before failing size validation.
+func copyChunk(in io.Reader, ch RegisteredChunk, verifyRegistered bool, extra ...io.Writer) (int64, string, error) {
+	var src io.Reader = in
+	if verifyRegistered {
+		if ch.Bytes < 0 || ch.Bytes >= maxInt64 {
+			return 0, "", fmt.Errorf("chunk %s has invalid registered size %d", filepath.Base(ch.Path), ch.Bytes)
+		}
+		src = io.LimitReader(in, ch.Bytes+1)
+	}
+	chunkHash := sha256.New()
+	writers := append([]io.Writer{}, extra...)
+	writers = append(writers, chunkHash)
+	n, err := io.Copy(io.MultiWriter(writers...), src)
+	if err != nil {
 		return 0, "", err
 	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		os.Remove(tmp)
-		return 0, "", err
+	got := hex.EncodeToString(chunkHash.Sum(nil))
+	if verifyRegistered {
+		if n > ch.Bytes {
+			return 0, "", fmt.Errorf("chunk %s exceeds registered size %d", filepath.Base(ch.Path), ch.Bytes)
+		}
+		if n != ch.Bytes {
+			return 0, "", fmt.Errorf("chunk %s size %d differs from registration %d", filepath.Base(ch.Path), n, ch.Bytes)
+		}
+		if !strings.EqualFold(got, ch.SHA256) {
+			return 0, "", fmt.Errorf("chunk %s checksum differs from registration", filepath.Base(ch.Path))
+		}
 	}
-	if err := f.Close(); err != nil {
-		os.Remove(tmp)
-		return 0, "", err
-	}
-	if err := os.Rename(tmp, out); err != nil {
-		os.Remove(tmp)
-		return 0, "", err
-	}
-	if dir, err := os.Open(filepath.Dir(out)); err == nil {
-		dir.Sync()
-		dir.Close()
-	}
-	return total, hex.EncodeToString(h.Sum(nil)), nil
+	return n, got, nil
 }
 
 // ProbeDurationMs validates decodability and returns the container duration.

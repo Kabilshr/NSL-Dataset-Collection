@@ -14,23 +14,23 @@ This skill owns the end-to-end NSL contract and recovery evidence.
 
 ## Capture and queue (browser)
 
-- One `MediaRecorder` per recording segment. Prefer
+- One `MediaRecorder` per recording. Use native
   `MediaRecorder.pause()`/`resume()` so pause does not reset container
-  timestamps; fall back to a new segment only when pause is unavailable.
-  Every event carries `segmentIndex`.
+  timestamps; fail visibly if the same recorder cannot continue rather than
+  appending another container. Every event carries `segmentIndex`.
 - Timeslice default `1000 ms`, clamped `250–2000 ms`
   (`apps/web/src/recording/engine.ts`). Request small chunks, but never assume
   timeslice boundaries are exact.
 - Bounded FIFO: `8` chunks / `16 MiB` by default
   (`apps/web/src/recording/queue.ts`). Hold at most `2` pending fragments; when
-  the queue is full, enter an explicit backpressure state and stop the recorder.
+  the queue is full, enter an explicit backpressure state and pause the recorder.
   Nothing is dropped silently. Auto-resume only when the queue drains below half
   of both watermarks.
 - Uploads are strictly sequential: one in-flight chunk, same head chunk, cached
   SHA-256, `5` attempts, exponential backoff `250 ms` → `8 s`. Preserve order.
 - `finish()` waits up to `8 s` for stop, then drains the queue and events; a
   failure must reject visibly.
-- The capture clock is monotonic per active segment. Record `mediaMs` and
+- The capture clock is monotonic active recording time. Record `mediaMs` and
   `wallMs`; never treat wall-clock gaps as sign duration. A reload starts a new
   recorder and is not proven continuous.
 - No audio by default. Request the configured resolution/bitrate; record the
@@ -118,8 +118,8 @@ bun run test
   `ClientMediaMs`.
 - The documented 10 s `storage/health` polling and 512 MiB stop do not match the
   code (15 s `/health`; only the 2 GiB pre-session gate).
-- Recovery truncates to a durable prefix; it does not resume the same
-  MediaRecorder stream. Resumed-segment timestamp continuity is unverified.
+- Recovery truncates to a durable prefix; a reload cannot resume the same
+  MediaRecorder stream and cannot append a new container to saved chunks.
 - Physical 30/60-minute camera memory, OS/power loss, real drive removal and
   Safari/MP4 remain unverified. Accelerated synthetic uploads are not endurance
   evidence.

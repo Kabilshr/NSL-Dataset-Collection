@@ -67,6 +67,7 @@ export function VolunteerApp({ sessionId, onExit }: { sessionId: string; onExit:
           session={controller.detail}
           settings={settings}
           error={error}
+          startDisabled={controller.startBlocked}
           onStart={() => {
             controller.resetToCamera();
           }}

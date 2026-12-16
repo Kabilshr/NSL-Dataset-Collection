@@ -192,7 +192,7 @@ func TestEndToEndSyntheticCollection(t *testing.T) {
 		t.Fatal("start must return ingest token")
 	}
 
-	chunkURL := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=%d", detail.ID, sum(video), time.Now().UnixMilli())
+	chunkURL := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=%d", detail.ID, sum(video), time.Now().UnixMilli())
 	resp = h.do("POST", chunkURL, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/octet-stream"})
 	if resp.StatusCode != 201 {
 		b, _ := io.ReadAll(resp.Body)
@@ -210,7 +210,7 @@ func TestEndToEndSyntheticCollection(t *testing.T) {
 	resp.Body.Close()
 
 	// Reject sequence gap
-	badURL := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=3&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	badURL := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=3&sha256=%s&mediaMs=1500&wallMs=1", detail.ID, sum(video))
 	resp = h.do("POST", badURL, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/octet-stream"})
 	if resp.StatusCode != 422 {
 		t.Fatalf("gap should be 422, got %d", resp.StatusCode)
@@ -371,7 +371,7 @@ func TestExportRoundTripWithExactCutAndPrivacy(t *testing.T) {
 	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
 	started := decode[store.SessionDetail](t, resp)
 
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=%d", detail.ID, sum(video), time.Now().UnixMilli())
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=%d", detail.ID, sum(video), time.Now().UnixMilli())
 	r := h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"})
 	if r.StatusCode != 201 {
 		b, _ := io.ReadAll(r.Body)
@@ -544,7 +544,7 @@ func TestExportExcludesAfterConsentRevocation(t *testing.T) {
 	detail := decode[store.SessionDetail](t, resp)
 	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
 	started := decode[store.SessionDetail](t, resp)
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=1", detail.ID, sum(video))
 	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}).Body.Close()
 	ev := map[string]any{"seq": 1, "clientEventId": "e1", "type": "next", "labelOrdinal": 1, "repetitionIndex": 1, "mediaMs": 1400, "wallMs": 1}
 	b, _ := json.Marshal(ev)
@@ -636,7 +636,7 @@ func TestSessionStateMachineAndPauseResume(t *testing.T) {
 		t.Fatalf("double pause must be 409, got %d", r.StatusCode)
 	}
 	// In-flight chunk is accepted while paused (recorder drain), then resume.
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=1", detail.ID, sum(video))
 	if r := h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}); r.StatusCode != 201 {
 		t.Fatalf("in-flight chunk while paused: %d", r.StatusCode)
 	}
@@ -650,7 +650,7 @@ func TestSessionStateMachineAndPauseResume(t *testing.T) {
 		t.Fatalf("double finish must be 409, got %d", r.StatusCode)
 	}
 	// Uploads after finalization are rejected.
-	url2 := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=2&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	url2 := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=2&sha256=%s&mediaMs=1500&wallMs=1", detail.ID, sum(video))
 	if r := h.do("POST", url2, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}); r.StatusCode != 409 {
 		t.Fatalf("chunk after finish must be 409, got %d", r.StatusCode)
 	}
@@ -691,7 +691,7 @@ func TestVolunteerEventSequence(t *testing.T) {
 	resp = h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil)
 	started := decode[store.SessionDetail](t, resp)
 	token := started.IngestToken
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=1", detail.ID, sum(video))
 	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/octet-stream"}).Body.Close()
 
 	// Exact sequence the volunteer UI produces: presentation, dismiss, reps.
@@ -863,7 +863,7 @@ func TestCollectionFlowAndPrivacy(t *testing.T) {
 		bb, _ := io.ReadAll(r.Body)
 		t.Fatalf("session start %d: %s", r.StatusCode, bb)
 	}
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", started.Session.ID, sum(video))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=1", started.Session.ID, sum(video))
 	if r := h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/octet-stream"}); r.StatusCode != 201 {
 		bb, _ := io.ReadAll(r.Body)
 		t.Fatalf("chunk %d: %s", r.StatusCode, bb)
@@ -1013,7 +1013,7 @@ func TestFullFiveLabelSyntheticSession(t *testing.T) {
 	}
 	token := started.Session.IngestToken
 	h.do("POST", "/api/v1/sessions/"+started.Session.ID+"/start", nil, nil).Body.Close()
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", started.Session.ID, sum(video))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=1", started.Session.ID, sum(video))
 	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": token, "Content-Type": "application/octet-stream"}).Body.Close()
 
 	// Exactly the volunteer event sequence: presentation, dismissal, 2 reps each.
@@ -1122,7 +1122,7 @@ func TestStorageFailureSurfacesClearly(t *testing.T) {
 		`INSERT INTO volumes(id, label, root_path, mode, created_at_ms) VALUES('vol_missing','gone','/nowhere','external',0)`)
 	_, _ = db.ExecContext(context.Background(), `UPDATE sessions SET volume_id='vol_missing' WHERE id=?`, detail.ID)
 	_, _ = db.ExecContext(context.Background(), `DELETE FROM volumes WHERE id='vol_missing'`)
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=1", detail.ID, sum(video))
 	r := h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"})
 	if r.StatusCode != 503 {
 		b, _ := io.ReadAll(r.Body)
@@ -1165,7 +1165,7 @@ func TestProcessingVersionSafetyAndLandmarks(t *testing.T) {
 	body, _ := json.Marshal(map[string]any{"participantId": p.ID, "vocabularyImportId": imp.ID})
 	detail := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions", bytes.NewReader(body), map[string]string{"Content-Type": "application/json"}))
 	started := decode[store.SessionDetail](t, h.do("POST", "/api/v1/sessions/"+detail.ID+"/start", nil, nil))
-	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=0&wallMs=1", detail.ID, sum(video))
+	url := fmt.Sprintf("/api/v1/sessions/%s/chunks?seq=1&sha256=%s&mediaMs=1500&wallMs=1", detail.ID, sum(video))
 	h.do("POST", url, bytes.NewReader(video), map[string]string{"X-NSL-Ingest": started.IngestToken, "Content-Type": "application/octet-stream"}).Body.Close()
 	ev := map[string]any{"seq": 1, "clientEventId": "e1", "type": "next", "labelOrdinal": 1, "repetitionIndex": 1, "mediaMs": 1500, "wallMs": 1}
 	b, _ := json.Marshal(ev)

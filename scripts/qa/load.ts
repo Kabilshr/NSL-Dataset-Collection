@@ -97,7 +97,10 @@ for (const minutes of durations) {
       for (let offset = 0; offset < bytes; offset += chunkLimit) {
         const block = new Uint8Array(await media.slice(offset, offset + chunkLimit).arrayBuffer());
         const start = performance.now();
-        const response = await chunk(server, session, ++seq, block);
+        // Byte offsets do not determine timestamps. Only the last block
+        // completes the generated source, whose exact duration is known.
+        const mediaMs = offset + block.length === bytes ? minutes * 60_000 : 0;
+        const response = await chunk(server, session, ++seq, block, undefined, mediaMs);
         const ack = await response.json();
         assert.equal(response.status, 201, JSON.stringify(ack));
         assert.equal(ack.seq, seq);
