@@ -4,6 +4,24 @@ Accepted: React/Vite/Bun, Go, SQLite, FFmpeg, on-demand Python/uv/MediaPipe; loc
 configurable external storage; three parallel development subagents by default; one
 processing worker by default; no fixed trimming.
 
+## Administrative UX redesign (2026-12-17)
+
+- Use a compact collapsible sidebar for Collect, Recordings, Vocabulary, Dataset
+  (Explorer), and Exports, with Settings anchored at the bottom. Do not promote
+  Review to primary navigation; preserve `#/review/<sessionId>` deep links and
+  map generic `#/review` to the Recordings picker.
+- Keep Explorer's backend category values and query contracts unchanged while
+  presenting the positive category as “Signs” and negative category as
+  “Unknown”. This is a label-only presentation mapping; it does not reclassify
+  rejected samples or mutate annotations.
+- Search on Recordings is explicitly scoped to the most recent page returned by
+  its existing bounded sessions API until a supported server search/pagination
+  contract exists. Do not imply it searches all historical sessions or
+  fabricate review-coverage aggregates.
+- Keep local physical storage paths and runtime diagnostics out of default
+  tables. Reveal exact paths under an explicit details disclosure; never imply
+  registered asset sizes equal whole-volume usage.
+
 ## Review interval initialization and trim saves (2026-12-17)
 
 - Keep integer, half-open source intervals. A 1 ms difference between two

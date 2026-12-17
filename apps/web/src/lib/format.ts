@@ -36,12 +36,18 @@ export function formatTimestamp(ms: number | undefined | null): string {
 
 export function formatDateTime(epochMs: number | undefined | null): string {
   if (!epochMs) return "—";
-  return new Date(epochMs).toLocaleString();
+  return new Intl.DateTimeFormat(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  }).format(new Date(epochMs));
 }
 
 export function formatDate(epochMs: number | undefined | null): string {
   if (!epochMs) return "—";
-  return new Date(epochMs).toLocaleDateString();
+  return new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", year: "numeric" }).format(new Date(epochMs));
 }
 
 export function shortSha(sha: string | undefined | null): string {

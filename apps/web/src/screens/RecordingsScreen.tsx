@@ -48,6 +48,7 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
       .filter((session) => !query || `${session.participantCode ?? ""} ${session.participantId}`.toLowerCase().includes(query))
       .sort((a, b) => (b.startedAtMs ?? 0) - (a.startedAtMs ?? 0));
   }, [search, sessions, status]);
+  const history = visible.filter((session) => !ACTIVE_STATES.includes(session.state));
 
   return (
     <div className="stack">
@@ -100,8 +101,14 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
 
       <section>
         <h2 className="recordings-section-title">All recordings</h2>
-        {visible.length === 0 ? (
-          <p className="empty">{sessions.length === 0 ? "No recordings yet. Start a new recording to begin." : "No recordings match these filters."}</p>
+        {history.length === 0 ? (
+          <p className="empty">
+            {sessions.length === 0
+              ? "No recordings yet. Start a new recording to begin."
+              : visible.length === 0
+                ? "No recordings match these filters."
+                : "No completed recordings match this status."}
+          </p>
         ) : (
           <Table>
             <THead>
@@ -114,7 +121,7 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
               </TR>
             </THead>
             <TBody>
-              {visible.filter((session) => !ACTIVE_STATES.includes(session.state)).map((session) => (
+              {history.map((session) => (
                 <TR key={session.id}>
                   <TD>
                     <span>{session.participantCode ?? "Participant"}</span>

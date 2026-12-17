@@ -2,9 +2,11 @@
 
 ## Administrative UX redesign (2026-12-17)
 
-- Current checkout: local `main` at `2b193c173bcc07ade714aa0ec02d47b67ff1472c`,
-  27 commits ahead of `origin/main`. The only pre-existing working-tree change
-  is `opencode.jsonc`; inspected its diff and left it untouched. Recent playback
+- Current checkout: local `main`, with three committed redesign milestones
+  (`f884baa`, `c2fdd9c`, `0de7ba8`); this current verified batch is staged for a
+  local checkpoint. Branch is ahead of `origin/main`; nothing is pushed. The
+  unrelated `opencode.jsonc` working-tree change is protected and unstaged.
+  Recent playback
   reliability/editor work is committed (`23a2e9b`, `26877c8`, `446333e`) and
   protected from this visual redesign.
 - `localhost:8787` was not listening. A later Vite-only visual check was
@@ -19,10 +21,10 @@
   substitute providers, no subagents were dispatched; coordinator is proceeding
   directly without changing model config.
 - Initial inventory: hash routes cover Collect, Vocabulary, Recordings, Review
-  queue/editor, Explorer, Exports, Settings and separate Volunteer. Existing
-  app shell is a stacked header and horizontal nav; lazy loading is already
-  present for admin routes. Existing shared UI primitives are under
-  `apps/web/src/components/ui/`; no lucide dependency exists.
+  editor, Explorer, Exports, Settings and separate Volunteer. Admin routes
+  already use lazy loading. Shared UI primitives are under
+  `apps/web/src/components/ui/`; `lucide-react` was already an existing
+  dependency.
 - Shell milestone committed as `f884baa` (`feat(web): add compact admin sidebar shell`):
   replacing the horizontal admin nav with a
   collapsible local-preference sidebar, keeping historical `#/review` useful by
@@ -57,7 +59,48 @@
   No subagent because all
   configured role agents resolve to opencode-go rather than the requested
   OpenAI provider.
-- Current Git commit is `c2fdd9c`; one earlier checkpoint is `f884baa`.
+- Synthetic browser acceptance: full direct `bun run qa:browser` on the final
+  UI completed 69/69 against fresh synthetic database/storage and loopback
+  fixtures. It covered review playback/editor, recording/recovery, changed
+  route semantics, responsive layout, and the new mobile sidebar interaction.
+  A focused rerun after the final CSS/settings changes passed 5/5.
+- Inspected synthetic screenshots for Recordings, Dataset, Exports, Vocabulary,
+  Settings, Collect, Review, camera preparation and volunteer presentation/
+  recording. No physical participant/camera acceptance is claimed.
+- Inspected synthetic Dataset, Vocabulary, Exports and Settings screenshots
+  from the current browser capture. Found Dataset category tabs were stretching
+  full-width after the shared nav style change, and Settings exposed the local
+  absolute storage root in the main table. Fixed the tab sizing and moved the
+  path into explicit Details with a Copy path action.
+- This verified source follow-up replaces the shell's text glyphs with
+  existing Lucide icons and adds safe localStorage fallback plus a mobile
+  collapse/Escape/scrim acceptance case. Fresh `bun run typecheck`,
+  `bun test apps/web/src` (510/510, 3225 assertions), and `git diff --check`
+  pass. The Settings storage-path disclosure/copy action and test, tighter
+  Dataset category tabs, and sentence-case field/table headings are included
+  in a fresh production build and the focused 5/5 browser rerun. The viewport
+  gate expands the storage path at each size to check horizontal overflow.
+- Also inspected synthetic Collect, Review, camera-check and volunteer
+  presentation/recording captures. Review/media editor and volunteer recording
+  code remain unchanged. Visual capture showed Collect's 620px form was left
+  aligned in a wide workspace; centered it to match the specified focused form.
+- Final `bun run test` passed contracts (63 paths/47 schemas/47 refs), TypeScript,
+  all Go tests, vet, and 510 frontend tests / 3225 assertions. `bun run
+  qa:recovery` passed 13/13 / 78 assertions. Production build passed with the
+  existing Vite warning that `recording/browser.ts` is both statically and
+  dynamically imported. The full direct browser suite passed 69/69.
+- Full `bun run qa:browser:served` completed 67/69. Two protected Review timing
+  assertions failed: the empty-intersection test observed no `playing` rVFC
+  frames during its sample window, and the loop-precision test observed a
+  34.4 ms native seeked-clock error against an 8 ms tolerance. No assertions,
+  playback implementation or timeouts were weakened/changed. The other 67
+  served tests passed. Record these as unresolved timing-gate failures, not
+  product acceptance.
+- Visual scope is still a partial redesign, not the full requested overhaul:
+  advanced Dataset filter/group/inspector redesign, context menus and review
+  progress, Vocabulary/Exports/Settings workflow restructuring, additional
+  Collect refinement, accessibility sweep and final before/after comparison
+  remain. See next phase in this document after checkpoint.
 
 ## Review interval initialization, playback and trim persistence (2026-12-17)
 

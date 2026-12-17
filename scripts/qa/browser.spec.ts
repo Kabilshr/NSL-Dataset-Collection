@@ -1015,8 +1015,8 @@ async function openFakeCamera(page: Page) {
 test("four viewport screenshots: populated admin and review panels, camera and recording", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   for (const [route, marker] of [
-    ["collect", "New volunteer"], ["vocabulary", "Import vocabulary"], ["recordings", "History"],
-    ["explorer", "Explorer"], ["exports", "Dataset export"], ["settings", "Storage volumes"],
+    ["collect", "New volunteer"], ["vocabulary", "Import vocabulary"], ["recordings", "All recordings"],
+    ["explorer", "Dataset"], ["exports", "Exports"], ["settings", "Storage volumes"],
   ]) {
     await visit(page, route);
     await expect(page.getByRole("heading", { name: marker, exact: true })).toBeVisible();
@@ -1547,18 +1547,12 @@ for (const scenario of ["uninterrupted", "one pause", "pause near repetition and
   });
 }
 
-test("Review navigation opens a session queue with split progress and keeps deep links", async ({ page }) => {
+test("generic Review route opens Recordings and review stays reachable from a recording", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
-  await visit(page, "recordings");
-  await page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Review", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Review", exact: true })).toBeVisible();
-  const table = page.getByRole("table", { name: "Sessions ready for review" });
-  await expect(table.getByRole("row")).toHaveCount(2);
-  await expect(table.getByRole("columnheader", { name: "Positive signs" })).toBeVisible();
-  await expect(table.getByRole("columnheader", { name: "Negative samples" })).toBeVisible();
-  await expect(table.getByRole("group", { name: /Positive signs reviewed 0 of 4/ })).toBeVisible();
-  await expect(table.getByRole("group", { name: /Negative samples reviewed 0 of/ })).toBeVisible();
-  await table.getByRole("button", { name: /review for NSL/ }).click();
+  await visit(page, "review");
+  await expect(page.getByRole("heading", { name: "Recordings", exact: true })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Review", exact: true }).first().click();
   await expect(page.locator("video")).toBeVisible();
   expect(new URL(page.url()).hash).toBe(`#/review/${id}`);
   await page.reload();
@@ -5468,9 +5462,9 @@ test("migrated admin screens keep layout, navigation and focus at every viewport
   const screens = [
     ["collect", "New volunteer"],
     ["vocabulary", "Import vocabulary"],
-    ["recordings", "History"],
-    ["explorer", "Explorer"],
-    ["exports", "Dataset export"],
+    ["recordings", "All recordings"],
+    ["explorer", "Dataset"],
+    ["exports", "Exports"],
     ["settings", "Storage volumes"],
   ] as const;
   for (const [width, height] of allViewports) {
@@ -5478,6 +5472,10 @@ test("migrated admin screens keep layout, navigation and focus at every viewport
     for (const [route, marker] of screens) {
       await visit(page, route);
       await expect(page.getByRole("heading", { name: marker, exact: true })).toBeVisible();
+      if (route === "settings") {
+        const path = page.locator(".settings-path").first();
+        if (await path.count()) await path.locator("summary").click();
+      }
       const overflow = await page.evaluate(() => {
         const doc = document.scrollingElement!;
         return doc.scrollWidth - doc.clientWidth;
@@ -5499,6 +5497,27 @@ test("migrated admin screens keep layout, navigation and focus at every viewport
   });
   expect(focused.tag).not.toBe("BODY");
   expect(focused.focusVisible, JSON.stringify(focused)).toBe(true);
+});
+
+test("sidebar collapse persists and the narrow navigation drawer dismisses accessibly", async ({ page }) => {
+  await visit(page, "recordings");
+  const collapse = page.getByRole("button", { name: "Collapse navigation" });
+  await collapse.click();
+  await expect(page.getByRole("button", { name: "Expand navigation" })).toHaveAttribute("aria-expanded", "false");
+  await expect(page.getByRole("button", { name: "Dataset" })).toHaveAttribute("title", "Dataset");
+  expect(await page.evaluate(() => localStorage.getItem("nsl-sidebar-collapsed"))).toBe("true");
+
+  await page.setViewportSize({ width: 480, height: 844 });
+  const header = page.getByRole("banner");
+  const open = header.getByRole("button", { name: "Open navigation" });
+  await open.click();
+  await expect(header.getByRole("button", { name: "Close navigation" })).toHaveAttribute("aria-expanded", "true");
+  await page.keyboard.press("Escape");
+  await expect(header.getByRole("button", { name: "Open navigation" })).toHaveAttribute("aria-expanded", "false");
+  await header.getByRole("button", { name: "Open navigation" }).click();
+  await page.locator(".drawer-scrim").click();
+  await expect(header.getByRole("button", { name: "Open navigation" })).toHaveAttribute("aria-expanded", "false");
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - document.scrollingElement!.clientWidth)).toBeLessThanOrEqual(1);
 });
 
 test("finalize confirmation is an accessible dialog and cancel keeps the session untouched", async ({ page }) => {
@@ -5528,6 +5547,12 @@ test("Settings reports the running frontend and backend build identifiers", asyn
   await expect(page.getByTestId("build-served-ui")).toContainText(/Served UI assets\/index-/);
   // Both identifiers come from the same build in the acceptance environment.
   await expect(page.getByTestId("build-mismatch")).toHaveCount(0);
+  const pathDetails = page.locator(".settings-path").first();
+  await expect(pathDetails.locator("summary")).toHaveText("Path");
+  await expect(pathDetails.locator("code")).toBeHidden();
+  await pathDetails.locator("summary").click();
+  await expect(pathDetails.locator("code")).toBeVisible();
+  await expect(pathDetails.getByRole("button", { name: "Copy path" })).toBeVisible();
   const meta = await page.locator('meta[name="nsl-build"]').getAttribute("content");
   expect(meta).toMatch(/^[0-9a-f]{7,}$/);
   const health = await server.api("/health");

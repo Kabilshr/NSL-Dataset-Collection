@@ -75,6 +75,15 @@ export function SettingsScreen() {
     }
   }
 
+  async function copyPath(path: string) {
+    try {
+      await navigator.clipboard.writeText(path);
+      notify("Path copied", "success");
+    } catch {
+      notify("Could not copy path. Select it in Details and copy manually.", "error");
+    }
+  }
+
   return (
     <div className="stack">
       <div className="page-heading"><h1>Settings</h1></div>
@@ -121,7 +130,7 @@ export function SettingsScreen() {
           <THead>
             <TR>
               <TH>Label</TH>
-              <TH>Path</TH>
+              <TH>Details</TH>
               <TH>Free</TH>
               <TH>Status</TH>
               <TH aria-label="Actions" />
@@ -131,7 +140,15 @@ export function SettingsScreen() {
             {volumes.map((volume: Volume) => (
               <TR key={volume.id}>
                 <TD>{volume.label}</TD>
-                <TD className="mono">{volume.rootPath}</TD>
+                <TD>
+                  <details className="settings-path">
+                    <summary>Path</summary>
+                    <div className="row wrap">
+                      <code className="mono">{volume.rootPath}</code>
+                      <Button type="button" size="sm" onClick={() => void copyPath(volume.rootPath)}>Copy path</Button>
+                    </div>
+                  </details>
+                </TD>
                 <TD>{formatBytes(volume.freeBytes)}</TD>
                 <TD>
                   {!volume.writable ? <span className="badge badge-bad">read-only</span> : volume.lowSpace ? <span className="badge badge-warn">low space</span> : <span className="badge badge-good">ok</span>}

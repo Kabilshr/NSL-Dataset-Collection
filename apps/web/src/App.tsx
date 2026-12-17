@@ -5,6 +5,7 @@ import { Toaster } from "./components/ui/toaster";
 import { CollectScreen } from "./screens/CollectScreen";
 import { VolunteerApp } from "./volunteer/VolunteerApp";
 import { Button } from "./components/ui/button";
+import { Clock3, Database, Languages, Menu, PanelLeftClose, PanelLeftOpen, Plus, Settings2, Upload, X } from "lucide-react";
 
 // Non-recording routes load on demand. The volunteer recording path stays eager
 // so a session never waits on a chunk fetch.
@@ -20,12 +21,12 @@ function RouteFallback() {
   return <p className="hint" role="status">Loading…</p>;
 }
 
-const NAV: Array<{ id: View; label: string; glyph: string }> = [
-  { id: "collect", label: "Collect", glyph: "＋" },
-  { id: "recordings", label: "Recordings", glyph: "◷" },
-  { id: "vocabulary", label: "Vocabulary", glyph: "文" },
-  { id: "explorer", label: "Dataset", glyph: "▤" },
-  { id: "exports", label: "Exports", glyph: "⇧" },
+const NAV = [
+  { id: "collect" as const, label: "Collect", Icon: Plus },
+  { id: "recordings" as const, label: "Recordings", Icon: Clock3 },
+  { id: "vocabulary" as const, label: "Vocabulary", Icon: Languages },
+  { id: "explorer" as const, label: "Dataset", Icon: Database },
+  { id: "exports" as const, label: "Exports", Icon: Upload },
 ];
 
 interface HashRoute {
@@ -99,7 +100,10 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
           : "Storage low"
         : null;
 
-  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("nsl-sidebar-collapsed") === "true");
+  const [collapsed, setCollapsed] = useState(() => {
+    try { return localStorage.getItem("nsl-sidebar-collapsed") === "true"; }
+    catch { return false; }
+  });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const changeView = (id: View) => {
     setView(id);
@@ -127,22 +131,22 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
           <button className="sidebar-collapse" type="button" aria-label={collapsed ? "Expand navigation" : "Collapse navigation"} aria-expanded={!collapsed} onClick={() => {
             const next = !collapsed;
             setCollapsed(next);
-            localStorage.setItem("nsl-sidebar-collapsed", String(next));
-          }}>{collapsed ? "›" : "‹"}</button>
+            try { localStorage.setItem("nsl-sidebar-collapsed", String(next)); } catch { /* preference remains in memory */ }
+          }}>{collapsed ? <PanelLeftOpen size={16} aria-hidden="true" /> : <PanelLeftClose size={16} aria-hidden="true" />}</button>
         </div>
         <nav className="app-nav" aria-label="Primary">
-          {NAV.filter((item) => item.id !== "settings").map((item) => (
+          {NAV.map((item) => (
             <button key={item.id} type="button" aria-label={item.label} title={collapsed ? item.label : undefined}
               className={`nav-button${view === item.id ? " active" : ""}`}
               aria-current={view === item.id ? "page" : undefined} onClick={() => changeView(item.id)}>
-              <span className="nav-glyph" aria-hidden="true">{item.glyph}</span><span className="nav-label">{item.label}</span>
+              <span className="nav-glyph" aria-hidden="true"><item.Icon size={16} /></span><span className="nav-label">{item.label}</span>
             </button>
           ))}
         </nav>
         <div className="sidebar-bottom">
           <button type="button" aria-label="Settings" title={collapsed ? "Settings" : undefined} className={`nav-button${view === "settings" ? " active" : ""}`}
             aria-current={view === "settings" ? "page" : undefined} onClick={() => changeView("settings")}>
-            <span className="nav-glyph" aria-hidden="true">⚙</span><span className="nav-label">Settings</span>
+            <span className="nav-glyph" aria-hidden="true"><Settings2 size={16} /></span><span className="nav-label">Settings</span>
           </button>
         </div>
       </aside>
@@ -150,7 +154,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
 
       <div className="app-workspace">
         <header className="app-header">
-          <button type="button" className="mobile-nav-toggle" aria-label={drawerOpen ? "Close navigation" : "Open navigation"} aria-expanded={drawerOpen} onClick={() => setDrawerOpen((open) => !open)}>☰</button>
+          <button type="button" className="mobile-nav-toggle" aria-label={drawerOpen ? "Close navigation" : "Open navigation"} aria-expanded={drawerOpen} onClick={() => setDrawerOpen((open) => !open)}>{drawerOpen ? <X size={18} /> : <Menu size={18} />}</button>
           <span className="header-context">{NAV.find((item) => item.id === view)?.label ?? "Settings"}</span>
           {storageProblem && <span className="storage-indicator" role="status">{storageProblem}</span>}
         </header>
