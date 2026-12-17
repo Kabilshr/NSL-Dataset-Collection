@@ -8,9 +8,11 @@ import type {
   Session,
   Stats,
   VocabularyImport,
+  VocabularySet,
   Volume,
 } from "@nsl/contracts";
 import { createApiClient, errorMessage, subscribeEvents, type ApiClient } from "../api/client";
+import { readSelectedSetId, writeSelectedSetId } from "../lib/vocabulary";
 
 export type View = "collect" | "vocabulary" | "recordings" | "review" | "explorer" | "exports" | "settings";
 
@@ -30,6 +32,15 @@ export const DEFAULT_SETTINGS: Settings = {
     videoBitsPerSecond: 2_500_000,
   },
 };
+
+function sortVocabularySets(sets: VocabularySet[]): VocabularySet[] {
+  return [...sets].sort(
+    (a, b) =>
+      a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) ||
+      a.createdAtMs - b.createdAtMs ||
+      a.id.localeCompare(b.id),
+  );
+}
 
 export function normalizeSettings(input: Settings | null | undefined): Settings {
   const profile = input?.recordingProfile;
@@ -64,6 +75,10 @@ export interface AppContextValue {
   volumes: Volume[];
   participants: Participant[];
   imports: VocabularyImport[];
+  sets: VocabularySet[];
+  setsLoaded: boolean;
+  selectedSetId: string;
+  setSelectedSetId(id: string): void;
   sessions: Session[];
   stats: Stats | null;
   config: { configured: boolean; config: CollectionConfig | null };
@@ -82,6 +97,7 @@ export interface AppContextValue {
   refreshConfig(): Promise<void>;
   refreshSessions(): Promise<void>;
   refreshImports(): Promise<void>;
+  refreshSets(): Promise<void>;
   refreshVolumes(): Promise<void>;
   setSettings(next: Settings): void;
 }
@@ -97,6 +113,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const [volumes, setVolumes] = useState<Volume[]>([]);
   const [participants, setParticipants] = useState<Participant[]>([]);
   const [imports, setImports] = useState<VocabularyImport[]>([]);
+  const [sets, setSets] = useState<VocabularySet[]>([]);
+  const [setsLoaded, setSetsLoaded] = useState(false);
+  const [selectedSetId, setSelectedSetIdState] = useState<string>(() => readSelectedSetId());
   const [sessions, setSessions] = useState<Session[]>([]);
   const [stats, setStats] = useState<Stats | null>(null);
   const [config, setConfig] = useState<{ configured: boolean; config: CollectionConfig | null }>({
@@ -148,6 +167,21 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, [api]);
 
+  const refreshSets = useCallback(async () => {
+    try {
+      setSets(sortVocabularySets((await api.listVocabularySets({ includeArchived: true })).sets));
+    } catch {
+      /* surfaced by loadError */
+    } finally {
+      setSetsLoaded(true);
+    }
+  }, [api]);
+
+  const setSelectedSetId = useCallback((id: string) => {
+    setSelectedSetIdState(id);
+    writeSelectedSetId(id);
+  }, []);
+
   const refreshVolumes = useCallback(async () => {
     try {
       setVolumes((await api.listVolumes()).volumes);
@@ -192,8 +226,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
       api.getStats(),
       api.listSessions({ limit: 20 }),
       api.getCollectionConfig(),
+      api.listVocabularySets({ includeArchived: true }),
     ]);
-    const [healthR, settingsR, volumesR, participantsR, importsR, statsR, sessionsR, configR] = results;
+    const [healthR, settingsR, volumesR, participantsR, importsR, statsR, sessionsR, configR, setsR] = results;
     if (healthR.status === "fulfilled") {
       setHealth(healthR.value);
       setHealthError(null);
@@ -211,6 +246,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     if (configR.status === "fulfilled") {
       setConfig({ configured: configR.value.configured, config: configR.value.config ?? null });
     }
+    if (setsR.status === "fulfilled") setSets(sortVocabularySets(setsR.value.sets));
+    setSetsLoaded(true);
     const failures = results
       .filter((r) => r.status === "rejected")
       .map((r) => errorMessage(r.reason));
@@ -227,11 +264,31 @@ export function AppProvider({ children }: { children: ReactNode }) {
     const unsubscribe = subscribeEvents((type) => {
       if (type === "session") void refreshSessions();
       if (type === "participants") void refreshParticipants();
-      if (type === "config") void refreshConfig();
+      if (type === "config") {
+        void refreshConfig();
+        void refreshSets();
+      }
+      if (type === "vocabulary") void refreshSets();
       if (type === "job" || type === "sample") void refreshStats();
     });
     return unsubscribe;
-  }, [refreshSessions, refreshParticipants, refreshConfig, refreshStats]);
+  }, [refreshSessions, refreshParticipants, refreshConfig, refreshSets, refreshStats]);
+
+  // Initialise only an empty preference. A stored archived/unavailable id is
+  // kept as-is so Collect never silently switches sets.
+  useEffect(() => {
+    if (!setsLoaded || selectedSetId) return;
+    const first = sets.find(
+      (entry) =>
+        !entry.archivedAtMs &&
+        Boolean(entry.currentVersionId) &&
+        entry.selectedSignCount > 0 &&
+        entry.totalAttempts > 0,
+    );
+    if (!first) return;
+    setSelectedSetIdState(first.id);
+    writeSelectedSetId(first.id);
+  }, [setsLoaded, selectedSetId, sets]);
 
   useEffect(() => {
     const timer = window.setInterval(() => {
@@ -254,8 +311,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
   }, [volumes, settings.defaultVolumeId, selectedVolumeId]);
 
   const refreshCollect = useCallback(async () => {
-    await Promise.all([refreshParticipants(), refreshImports(), refreshSessions(), refreshStats(), refreshConfig(), refreshVolumes()]);
-  }, [refreshParticipants, refreshImports, refreshSessions, refreshStats, refreshConfig, refreshVolumes]);
+    await Promise.all([refreshParticipants(), refreshImports(), refreshSets(), refreshSessions(), refreshStats(), refreshConfig(), refreshVolumes()]);
+  }, [refreshParticipants, refreshImports, refreshSets, refreshSessions, refreshStats, refreshConfig, refreshVolumes]);
 
   const value = useMemo<AppContextValue>(
     () => ({
@@ -268,6 +325,10 @@ export function AppProvider({ children }: { children: ReactNode }) {
       volumes,
       participants,
       imports,
+      sets,
+      setsLoaded,
+      selectedSetId,
+      setSelectedSetId,
       sessions,
       stats,
       config,
@@ -286,14 +347,16 @@ export function AppProvider({ children }: { children: ReactNode }) {
       refreshConfig,
       refreshSessions,
       refreshImports,
+      refreshSets,
       refreshVolumes,
       setSettings,
     }),
     [
-      api, view, health, healthError, settings, volumes, participants, imports, sessions, stats,
+      api, view, health, healthError, settings, volumes, participants, imports, sets, setsLoaded,
+      selectedSetId, setSelectedSetId, sessions, stats,
       config, loading, loadError, selectedVolumeId, reviewSessionId, toasts, notify, dismissToast,
       refreshHealth, refreshCollect, refreshStats, refreshConfig,
-      refreshSessions, refreshImports, refreshVolumes,
+      refreshSessions, refreshImports, refreshSets, refreshVolumes,
     ],
   );
 

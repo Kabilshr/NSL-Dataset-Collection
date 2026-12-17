@@ -12,7 +12,7 @@ if (!outputRelative || outputRelative.startsWith("..") || isAbsolute(outputRelat
 }
 
 export default defineConfig({
-  testMatch: "browser.spec.ts",
+  testMatch: ["browser.spec.ts", "multi-vocabulary.api.spec.ts", "multi-vocabulary.browser.spec.ts"],
   workers: 1,
   timeout: 120_000,
   expect: { timeout: 10_000 },

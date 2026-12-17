@@ -995,6 +995,11 @@ async function capture(page: Page, name: string) {
 
 async function openFakeCamera(page: Page) {
   await visit(page, "collect");
+  // Collection now requires an explicit named-set selection; the fixture's
+  // legacy import is migration-backfilled and remains the first available set.
+  const setRegion = page.getByRole("region", { name: "Vocabulary set" });
+  await expect(setRegion).toBeVisible();
+  await setRegion.getByRole("combobox").selectOption({ index: 0 });
   await page.getByPlaceholder("Full name (local only)").fill("Synthetic QA volunteer");
   const saved = page.waitForResponse((r) =>
     r.url().endsWith("/collection/start") && r.request().method() === "POST");
@@ -1015,17 +1020,17 @@ async function openFakeCamera(page: Page) {
 test("four viewport screenshots: populated admin and review panels, camera and recording", async ({ page }) => {
   const id = await reviewFixture(server, box.dir, importId);
   for (const [route, marker] of [
-    ["collect", "New volunteer"], ["vocabulary", "Import vocabulary"], ["recordings", "All recordings"],
+    ["collect", "New volunteer"], ["vocabulary", "Import vocabulary files"], ["recordings", "All recordings"],
     ["explorer", "Dataset"], ["exports", "Exports"], ["settings", "Storage volumes"],
   ]) {
     await visit(page, route);
     await expect(page.getByRole("heading", { name: marker, exact: true })).toBeVisible();
     if (route === "collect") await page.keyboard.press("Tab");
     if (route === "vocabulary") {
-      await page.getByLabel("Vocabulary file").setInputFiles({
-        name: "viewport-vocabulary.csv", mimeType: "text/csv", buffer: Buffer.from(csv),
+      await page.getByRole("button", { name: "Vocabulary files" }).setInputFiles({
+        name: "viewport-vocabulary.csv", mimeType: "text/csv",
+        buffer: Buffer.from(csv.replace("QA2,पानी,Water,2", "QA2,पानी,Water,3")),
       });
-      await button(page, "Import").click();
       await expect(page.getByText(longNepali, { exact: true })).toBeVisible();
     }
     await capture(page, route);
@@ -5461,7 +5466,7 @@ const allViewports = [[1024, 768], [1280, 800], [1440, 900], [1512, 982], [900, 
 test("migrated admin screens keep layout, navigation and focus at every viewport", async ({ page }) => {
   const screens = [
     ["collect", "New volunteer"],
-    ["vocabulary", "Import vocabulary"],
+    ["vocabulary", "Import vocabulary files"],
     ["recordings", "All recordings"],
     ["explorer", "Dataset"],
     ["exports", "Exports"],
@@ -5485,7 +5490,8 @@ test("migrated admin screens keep layout, navigation and focus at every viewport
   }
   await page.setViewportSize({ width: 1440, height: 900 });
   await visit(page, "collect");
-  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  await expect(page.getByRole("heading", { name: "Collect", exact: true })).toBeVisible();
+  await page.getByRole("heading", { name: "Collect", exact: true }).click();
   await page.keyboard.press("Tab");
   const focused = await page.evaluate(() => {
     const element = document.activeElement as HTMLElement | null;

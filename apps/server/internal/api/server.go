@@ -97,12 +97,20 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/v1/vocabulary/imports", s.handleListImports)
 	mux.HandleFunc("POST /api/v1/vocabulary/imports", s.handleImportVocabulary)
 	mux.HandleFunc("GET /api/v1/vocabulary/imports/{importId}", s.handleGetImport)
+	mux.HandleFunc("GET /api/v1/vocabulary/sets", s.handleListVocabularySets)
+	mux.HandleFunc("POST /api/v1/vocabulary/sets", s.handleCreateVocabularySet)
+	mux.HandleFunc("GET /api/v1/vocabulary/sets/{setId}", s.handleGetVocabularySet)
+	mux.HandleFunc("PATCH /api/v1/vocabulary/sets/{setId}", s.handleRenameVocabularySet)
+	mux.HandleFunc("POST /api/v1/vocabulary/sets/{setId}/archive", s.handleArchiveVocabularySet)
+	mux.HandleFunc("POST /api/v1/vocabulary/sets/{setId}/duplicate", s.handleDuplicateVocabularySet)
+	mux.HandleFunc("POST /api/v1/vocabulary/sets/{setId}/versions", s.handleCreateVocabularySetVersion)
 
 	mux.HandleFunc("GET /api/v1/participants", s.handleListParticipants)
 	mux.HandleFunc("POST /api/v1/participants", s.handleCreateParticipant)
 	mux.HandleFunc("GET /api/v1/participants/{participantId}/consents", s.handleListConsents)
 	mux.HandleFunc("POST /api/v1/participants/{participantId}/consents", s.handleCreateConsent)
 	mux.HandleFunc("POST /api/v1/consents/{consentId}/revoke", s.handleRevokeConsent)
+	mux.HandleFunc("GET /api/v1/participants/{participantId}/collection-history", s.handleParticipantCollectionHistory)
 
 	mux.HandleFunc("GET /api/v1/sessions", s.handleListSessions)
 	mux.HandleFunc("POST /api/v1/sessions", s.handleCreateSession)
@@ -464,7 +472,22 @@ func mapStoreError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, "bulk_conflict", "bulk trim preview is stale or no longer applicable", bulkConflict.Conflicts)
 		return
 	}
+	var identityConflict *store.VocabularyIdentityConflictError
+	if errors.As(err, &identityConflict) {
+		writeError(w, http.StatusConflict, "vocabulary_identity_conflict", err.Error(), identityConflict.Conflicts)
+		return
+	}
 	switch {
+	case errors.Is(err, store.ErrInvalidVocabularyInput):
+		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
+	case errors.Is(err, store.ErrVocabularySetArchived):
+		writeError(w, http.StatusConflict, "vocabulary_set_archived", "vocabulary set is archived; create or select an active set", nil)
+	case errors.Is(err, store.ErrVocabularySetVersionNotCurrent):
+		writeError(w, http.StatusConflict, "vocabulary_set_version_not_current", "the selected vocabulary set version is no longer current", nil)
+	case errors.Is(err, store.ErrVocabularySetVersionNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "vocabulary set version not found", nil)
+	case errors.Is(err, store.ErrVocabularyIdentityConflict):
+		writeError(w, http.StatusConflict, "vocabulary_identity_conflict", err.Error(), nil)
 	case errors.Is(err, store.ErrNotFound):
 		writeError(w, http.StatusNotFound, "not_found", "not found", nil)
 	case errors.Is(err, store.ErrConsentRequired):

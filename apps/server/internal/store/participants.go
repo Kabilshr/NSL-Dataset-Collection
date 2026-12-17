@@ -137,12 +137,42 @@ func scanConsent(sc interface{ Scan(...any) error }) (Consent, error) {
 const consentCols = `id, participant_id, version, granted_at_ms, revoked_at_ms, revoke_reason,
 	scope_training, scope_retention, scope_sharing, retention_until_ms, document_sha256`
 
-// ActiveConsent returns the newest non-revoked consent for a participant.
-func (s *Store) ActiveConsent(ctx context.Context, participantID string) (Consent, error) {
-	row := s.db.QueryRowContext(ctx,
+// activeConsent reads the newest non-revoked consent through the given queryer
+// so callers inside a transaction never acquire a second pooled connection.
+func activeConsent(ctx context.Context, q rowQueryer, participantID string) (Consent, error) {
+	row := q.QueryRowContext(ctx,
 		`SELECT `+consentCols+` FROM consents WHERE participant_id=? AND revoked_at_ms IS NULL AND (retention_until_ms IS NULL OR retention_until_ms > ?)
 		 ORDER BY granted_at_ms DESC LIMIT 1`, participantID, NowMs())
 	return scanConsent(row)
+}
+
+// ActiveConsent returns the newest non-revoked consent for a participant.
+func (s *Store) ActiveConsent(ctx context.Context, participantID string) (Consent, error) {
+	return activeConsent(ctx, s.db, participantID)
+}
+
+type consentStore interface {
+	rowQueryer
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+}
+
+// ensureStartConsent records the operator attestation only when the participant
+// truly has no active consent. Read failures abort the start transaction instead
+// of being mistaken for absent consent.
+func ensureStartConsent(ctx context.Context, q consentStore, participant Participant, in ConsentInput) error {
+	if _, err := activeConsent(ctx, q, participant.ID); err == nil {
+		return nil
+	} else if !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("read active consent: %w", err)
+	}
+	consent := ids.New("con")
+	_, err := q.ExecContext(ctx,
+		`INSERT INTO consents(id, participant_id, version, granted_at_ms, revoked_at_ms, revoke_reason, scope_training, scope_retention, scope_sharing, retention_until_ms, document_sha256)
+		 VALUES(?,?,?,?,NULL,'operator attestation at session start',?,?,?,NULL,?)`,
+		consent, participant.ID, in.Version, NowMs(),
+		boolInt(in.ScopeTraining), boolInt(in.ScopeRetention), boolInt(in.ScopeSharing),
+		participant.Code)
+	return err
 }
 
 func (s *Store) CreateConsent(ctx context.Context, participantID string, in ConsentInput) (Consent, error) {

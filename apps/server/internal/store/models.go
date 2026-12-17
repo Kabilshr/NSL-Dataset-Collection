@@ -76,6 +76,109 @@ type VocabularyImport struct {
 	Rows        []VocabularyRow `json:"rows,omitempty"`
 }
 
+type VocabularySetSelection struct {
+	Ordinal            int  `json:"ordinal"`
+	RepetitionOverride *int `json:"repetitionOverride,omitempty"`
+}
+
+type VocabularySet struct {
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	CreatedAtMs        int64  `json:"createdAtMs"`
+	UpdatedAtMs        int64  `json:"updatedAtMs"`
+	ArchivedAtMs       *int64 `json:"archivedAtMs,omitempty"`
+	CurrentVersionID   string `json:"currentVersionId"`
+	VersionNo          int    `json:"versionNo"`
+	SourceImportID     string `json:"sourceImportId"`
+	SourceName         string `json:"sourceName"`
+	SHA256             string `json:"sha256"`
+	Format             string `json:"format"`
+	SignCount          int    `json:"signCount"`
+	SelectedSignCount  int    `json:"selectedSignCount"`
+	DefaultRepetitions int    `json:"defaultRepetitions"`
+	TotalAttempts      int    `json:"totalAttempts"`
+}
+
+type VocabularySetVersion struct {
+	ID                 string                   `json:"id"`
+	SetID              string                   `json:"setId"`
+	VersionNo          int                      `json:"versionNo"`
+	SourceImportID     string                   `json:"sourceImportId"`
+	SourceName         string                   `json:"sourceName"`
+	SHA256             string                   `json:"sha256"`
+	Format             string                   `json:"format"`
+	SignCount          int                      `json:"signCount"`
+	SelectedSignCount  int                      `json:"selectedSignCount"`
+	DefaultRepetitions int                      `json:"defaultRepetitions"`
+	TotalAttempts      int                      `json:"totalAttempts"`
+	CreatedAtMs        int64                    `json:"createdAtMs"`
+	Selections         []VocabularySetSelection `json:"selections"`
+}
+
+type VocabularySetDetail struct {
+	Set      VocabularySet          `json:"set"`
+	Versions []VocabularySetVersion `json:"versions"`
+}
+
+type VocabularySetCreateInput struct {
+	Name               string                   `json:"name"`
+	SourceImportID     string                   `json:"sourceImportId"`
+	DefaultRepetitions int                      `json:"defaultRepetitions"`
+	Selections         []VocabularySetSelection `json:"selections"`
+	ClientRequestID    string                   `json:"clientRequestId"`
+}
+
+type VocabularySetVersionCreateInput struct {
+	ExpectedCurrentVersionID string                   `json:"expectedCurrentVersionId"`
+	SourceImportID           string                   `json:"sourceImportId"`
+	DefaultRepetitions       int                      `json:"defaultRepetitions"`
+	Selections               []VocabularySetSelection `json:"selections"`
+	ClientRequestID          string                   `json:"clientRequestId"`
+}
+
+type VocabularySessionOrigin struct {
+	Kind                   string `json:"kind"`
+	VocabularySetID        string `json:"vocabularySetId,omitempty"`
+	VocabularySetName      string `json:"vocabularySetName,omitempty"`
+	VocabularySetVersionID string `json:"vocabularySetVersionId,omitempty"`
+	VocabularySetVersion   int    `json:"vocabularySetVersion,omitempty"`
+	VocabularyImportID     string `json:"vocabularyImportId,omitempty"`
+	VocabularySourceName   string `json:"vocabularySourceName,omitempty"`
+	ImportCreatedAtMs      *int64 `json:"importCreatedAtMs,omitempty"`
+	SnapshotLabelCount     int    `json:"snapshotLabelCount"`
+}
+
+type ParticipantCollectionSet struct {
+	SetID           string `json:"setId"`
+	SetName         string `json:"setName"`
+	Archived        bool   `json:"archived,omitempty"`
+	SessionCount    int    `json:"sessionCount"`
+	LastSessionAtMs *int64 `json:"lastSessionAtMs,omitempty"`
+}
+
+type ParticipantCollectionLegacyImport struct {
+	ImportID        string `json:"importId"`
+	SourceName      string `json:"sourceName"`
+	SessionCount    int    `json:"sessionCount"`
+	LastSessionAtMs *int64 `json:"lastSessionAtMs,omitempty"`
+}
+
+type ParticipantCollectionHistory struct {
+	Sets          []ParticipantCollectionSet          `json:"sets"`
+	LegacyImports []ParticipantCollectionLegacyImport `json:"legacyImports"`
+}
+
+type VocabularyIdentityConflict struct {
+	SetID           string `json:"setId"`
+	SetName         string `json:"setName"`
+	VersionNo       int    `json:"versionNo"`
+	SignID          string `json:"signId"`
+	ExistingLabelNe string `json:"existingLabelNe"`
+	ExistingLabelEn string `json:"existingLabelEn"`
+	NewLabelNe      string `json:"newLabelNe"`
+	NewLabelEn      string `json:"newLabelEn"`
+}
+
 type Participant struct {
 	ID            string   `json:"id"`
 	Code          string   `json:"code"`
@@ -115,23 +218,24 @@ type ConsentInput struct {
 }
 
 type Session struct {
-	ID                 string           `json:"id"`
-	ParticipantID      string           `json:"participantId"`
-	ParticipantCode    string           `json:"participantCode,omitempty"`
-	VocabularyImportID string           `json:"vocabularyImportId,omitempty"`
-	VolumeID           string           `json:"volumeId,omitempty"`
-	State              string           `json:"state"`
-	TargetRepetitions  int              `json:"targetRepetitions"`
-	CreatedAtMs        int64            `json:"createdAtMs"`
-	StartedAtMs        *int64           `json:"startedAtMs,omitempty"`
-	EndedAtMs          *int64           `json:"endedAtMs,omitempty"`
-	LastSeq            int              `json:"lastSeq"`
-	LastEventSeq       int              `json:"lastEventSeq"`
-	DurationMs         *int64           `json:"durationMs,omitempty"`
-	Profile            RecordingProfile `json:"profile"`
-	Notes              string           `json:"notes,omitempty"`
-	FailureReason      string           `json:"failureReason,omitempty"`
-	IngestTokenHash    string           `json:"-"`
+	ID                 string                   `json:"id"`
+	ParticipantID      string                   `json:"participantId"`
+	ParticipantCode    string                   `json:"participantCode,omitempty"`
+	VocabularyImportID string                   `json:"vocabularyImportId,omitempty"`
+	VocabularyOrigin   *VocabularySessionOrigin `json:"vocabularyOrigin,omitempty"`
+	VolumeID           string                   `json:"volumeId,omitempty"`
+	State              string                   `json:"state"`
+	TargetRepetitions  int                      `json:"targetRepetitions"`
+	CreatedAtMs        int64                    `json:"createdAtMs"`
+	StartedAtMs        *int64                   `json:"startedAtMs,omitempty"`
+	EndedAtMs          *int64                   `json:"endedAtMs,omitempty"`
+	LastSeq            int                      `json:"lastSeq"`
+	LastEventSeq       int                      `json:"lastEventSeq"`
+	DurationMs         *int64                   `json:"durationMs,omitempty"`
+	Profile            RecordingProfile         `json:"profile"`
+	Notes              string                   `json:"notes,omitempty"`
+	FailureReason      string                   `json:"failureReason,omitempty"`
+	IngestTokenHash    string                   `json:"-"`
 }
 
 type SessionLabel struct {
@@ -305,6 +409,7 @@ type ExportFilters struct {
 	GroupNegativesAsUnknown bool     `json:"groupNegativesAsUnknown,omitempty"`
 	ParticipantIDs          []string `json:"participantIds,omitempty"`
 	SessionIDs              []string `json:"sessionIds,omitempty"`
+	VocabularySetIDs        []string `json:"vocabularySetIds,omitempty"`
 	IncludeStates           []string `json:"includeStates,omitempty"`
 	FromMs                  *int64   `json:"fromMs,omitempty"`
 	ToMs                    *int64   `json:"toMs,omitempty"`

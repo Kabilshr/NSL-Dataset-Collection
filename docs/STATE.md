@@ -2,62 +2,52 @@
 
 ## Multi-vocabulary library and session-level set selection (2026-12-17)
 
-- Phase 0 started from local `main` at `08ed3f6`, five commits ahead of
-  `origin/main`; only the pre-existing `opencode.jsonc` modification is
-  uncommitted and protected. No worktree or data changes made.
-- Read root and application `AGENTS.md`, `docs/REQUIREMENTS.md`,
-  `docs/STATE.md`, `docs/SKILL-ROUTING.md` and the SQLite schema reference.
-  Loaded `nsl-dataset-integrity`, `nsl-dataset-privacy`,
-  `nsl-collection-ux`, and `frontend-design`. OpenAI is not the configured
-  provider for agents; after explicit user authorization, use existing
-  `opencode-go/deepseek-v4.1-flash` assignments without changing configuration.
-- Initial implementation audit: multiple immutable imports already exist in
-  `vocabulary_imports`, each with UUID-like `imp_…` identity, original
-  `source_name`, SHA-256, format, creation timestamp, and parsed row snapshot.
-  `vocabulary_items` stores import-scoped ordinals, sign IDs, Nepali/English
-  labels, kind and optional per-row repetitions. Preview/import already use
-  the CSV/XLSX parser and validation; uploads are capped at 8 MiB, currently
-  one file per request, and imports are not deduplicated by hash.
-- Configuration is currently one `settings.activeConfig` with import ID,
-  selected ordinals and per-ordinal repetition overrides plus global default
-  repetitions. `StartCollection` reads that global setting, then atomically
-  snapshots selected rows/repetitions into `session_labels`; sessions retain
-  `vocabulary_import_id`, and sample expected labels read session snapshots
-  with import fallback for legacy data. Collect currently cannot select a set
-  independently and its start API accepts no explicit configuration.
-- Agent delegation authorized by user after disclosing configured provider:
-  phase-0 exploration and architecture compatibility review are the current
-  first two assignments; do not dispatch more than three concurrently.
-- Exploration confirmed that session ordinals are used by events, samples,
-  review, proposals and bulk edits, so one vocabulary import per recording
-  remains the compatible scope; combining multiple imports into one session is
-  not required by the request and would require a broad identity migration.
-  Today clip names, dataset grouping and effective training labels use bare
-  `sign_id` globally. Cross-import duplicate IDs therefore cannot be treated
-  as import-scoped without changing existing semantics; detect inconsistent
-  labels explicitly and keep per-session labels snapshot-resolved.
-- Architecture advisory recommends and coordinator locks a separation between
-  import provenance and named sets
-  and immutable set versions; append-only selected ordinals and repetition
-  config; archive rather than deletion; duplicate a set by reusing immutable
-  import rows; pin the chosen current version at atomic session start; preserve
-  legacy starts and origin-less historical sessions; and keep set/version IDs
-  out of filenames/manifests. Architect confirmed safe migration by creating
-  one deterministic initial set/version per existing import, without changing
-  any existing record or fabricating session-origin rows. Global default
-  repetitions seed version defaults; only a valid matching legacy active config
-  seeds that import's selected ordinals/overrides.
-- Synthetic QA planning has identified persisted-state assertions for
-  independent configs, selected-session snapshots, archive/restart, participant
-  reuse, duplicate/conflicting import handling, explorer/recordings filters,
-  export eligibility/privacy, stale selection and migration. All fixtures will
-  remain on the isolated temporary loopback/SQLite harness.
-- Contract locked in `docs/DECISIONS.md`. Next phase: coordinator updates
-  versioned OpenAPI/TypeScript shapes, then dispatches disjoint backend,
-  frontend and QA ownership. No production implementation has been changed yet.
-- Next: finish API/import and identity audit, receive exploration/architecture
-  summaries, lock a minimal additive contract, then assign disjoint backend,
-  frontend and synthetic QA changes.
+- Architecture and compatibility decisions are locked in `docs/DECISIONS.md`:
+  named sets are distinct from immutable imports; each immutable version uses
+  exactly one import; selection ordinals/repetition values are versioned;
+  archive preserves history; historical sessions receive no fabricated set
+  origin; new starts pin the current set-version; global sign-ID semantics stay
+  unchanged and conflicting labels are surfaced.
+- Migration 10 deterministically backfills one set/version per legacy import
+  without mutating historical rows or creating session origins. Backend APIs
+  support set lifecycle/configuration, atomic version-pinned collection start,
+  legacy provenance, participant history, and opt-in session/Explorer/export
+  filtering. Set/version IDs are omitted from clip identities and manifests.
+- Independent review findings around transaction-held database reads,
+  consent-read failures, duplicate-from-old-version identity conflicts,
+  canonical Unicode identities, and request validation were addressed with
+  regression tests. Coordinator verified the test-first Unicode-length cases
+  (they failed before codepoint validation and pass afterward).
+- Vocabulary supports searchable sets, immutable edits/versions, CSV/XLSX
+  multi-file imports with sequential processing, explicit duplicate-content
+  choices, partial success and actionable validation. Collect selects and
+  persists a local set preference without mutating legacy `activeConfig`;
+  sessions retain snapshots. Recordings, Explorer and Exports expose optional
+  explicit-origin set scopes; combined exports remain the default.
+- Synthetic acceptance coverage uses isolated temporary SQLite/storage and
+  loopback only. QA reports 10/10 API tests, 10/10 launcher-mode browser tests
+  through `QA_USE_START=1`, and 2/2 desktop/narrow screenshot checks. A narrow
+  Vocabulary action-clipping issue was found by screenshot inspection, fixed,
+  and guarded by a failing-then-passing viewport assertion. No physical
+  participant/camera acceptance is claimed.
+- Coordinator verified `bun run test`: contracts (69 paths/55 schemas/55 refs),
+  TypeScript, full Go tests, vet, and 568 web tests / 3,561 assertions pass.
+  Focused Go race tests pass. Fresh `bun run build` succeeds with the existing
+  Vite warning about `recording/browser.ts` being imported statically and
+  dynamically. `bun run qa:recovery` passes 13/13 tests / 78 assertions.
+- First full direct browser run found 10 failures in existing capture tests
+  because their shared synthetic fixture created a legacy import but no named
+  set, leaving Start disabled under the new Collect contract. The fixture now
+  creates a synthetic set and the capture helper waits for/selects it. All 10
+  affected capture/recovery tests pass in a focused rerun. Fresh full
+  `bun run qa:browser` and `bun run qa:browser:served` each pass 89/89,
+  including Review playback, capture/recovery and multi-vocabulary acceptance.
+- Final local status before checkpoint: `bun run test`, `bun run build`,
+  `bun run qa:recovery`, direct browser acceptance, and launcher-served browser
+  acceptance all pass. The only build note is the pre-existing Vite static/
+  dynamic import warning for `recording/browser.ts`. No playback tests or
+  assertions were changed. Commit feature files and this state update only;
+  preserve the unrelated `opencode.jsonc` edit unstaged and do not push.
 
 ## Administrative UX redesign (2026-12-17)
 

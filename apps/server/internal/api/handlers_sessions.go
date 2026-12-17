@@ -14,12 +14,34 @@ import (
 )
 
 func (s *Server) handleListSessions(w http.ResponseWriter, r *http.Request) {
-	list, err := s.App.Store.ListSessions(r.Context(), r.URL.Query().Get("state"), parseLimit(r, 50, 200))
+	q := r.URL.Query()
+	offset := 0
+	if raw := q.Get("offset"); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 0 {
+			writeError(w, http.StatusBadRequest, "bad_request", "offset must be a non-negative integer", nil)
+			return
+		}
+		offset = n
+	}
+	limit := parseLimit(r, 50, 200)
+	list, total, err := s.App.Store.ListSessionsPage(r.Context(), store.SessionListFilter{
+		State:           q.Get("state"),
+		ParticipantID:   q.Get("participantId"),
+		VocabularySetID: q.Get("vocabularySetId"),
+		Limit:           limit,
+		Offset:          offset,
+	})
 	if err != nil {
 		mapStoreError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"sessions": list})
+	writeJSON(w, http.StatusOK, map[string]any{
+		"sessions": list,
+		"total":    total,
+		"limit":    limit,
+		"offset":   offset,
+	})
 }
 
 func (s *Server) handleCreateSession(w http.ResponseWriter, r *http.Request) {

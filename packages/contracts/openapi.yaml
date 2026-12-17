@@ -153,6 +153,9 @@ paths:
                 file:
                   type: string
                   format: binary
+                targetSetId:
+                  type: string
+                  description: Optional target set; identity-conflict validation excludes that set's prior versions.
       responses:
         "200":
           description: parsed rows and issues
@@ -213,6 +216,151 @@ paths:
             application/json:
               schema: { $ref: "#/components/schemas/VocabularyImportDetail" }
         "404":
+          $ref: "#/components/responses/Error"
+
+  /api/v1/vocabulary/sets:
+    get:
+      tags: [vocabulary]
+      operationId: listVocabularySets
+      parameters:
+        - name: includeArchived
+          in: query
+          schema: { type: boolean, default: false }
+      responses:
+        "200":
+          description: named vocabulary sets with current-version summaries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [sets]
+                properties:
+                  sets:
+                    type: array
+                    items: { $ref: "#/components/schemas/VocabularySet" }
+    post:
+      tags: [vocabulary]
+      operationId: createVocabularySet
+      description: Create a named set from one immutable vocabulary import.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VocabularySetCreate" }
+      responses:
+        "201":
+          description: created set with initial version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularySetDetail" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "409":
+          $ref: "#/components/responses/Error"
+  /api/v1/vocabulary/sets/{setId}:
+    get:
+      tags: [vocabulary]
+      operationId: getVocabularySet
+      parameters:
+        - $ref: "#/components/parameters/VocabularySetId"
+      responses:
+        "200":
+          description: set and immutable version history
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularySetDetail" }
+        "404":
+          $ref: "#/components/responses/Error"
+    patch:
+      tags: [vocabulary]
+      operationId: renameVocabularySet
+      parameters:
+        - $ref: "#/components/parameters/VocabularySetId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+      responses:
+        "200":
+          description: renamed set
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularySet" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/vocabulary/sets/{setId}/archive:
+    post:
+      tags: [vocabulary]
+      operationId: archiveVocabularySet
+      parameters:
+        - $ref: "#/components/parameters/VocabularySetId"
+      responses:
+        "200":
+          description: archived set; historical sessions remain available
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularySet" }
+        "404":
+          $ref: "#/components/responses/Error"
+  /api/v1/vocabulary/sets/{setId}/duplicate:
+    post:
+      tags: [vocabulary]
+      operationId: duplicateVocabularySet
+      parameters:
+        - $ref: "#/components/parameters/VocabularySetId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, sourceVersionId]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+                sourceVersionId: { type: string }
+                clientRequestId: { type: string, minLength: 8 }
+      responses:
+        "201":
+          description: independent set copied from the selected immutable version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularySetDetail" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
+          description: duplicate would create a conflicting label for an existing global sign ID
+          $ref: "#/components/responses/Error"
+  /api/v1/vocabulary/sets/{setId}/versions:
+    post:
+      tags: [vocabulary]
+      operationId: createVocabularySetVersion
+      parameters:
+        - $ref: "#/components/parameters/VocabularySetId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/VocabularySetVersionCreate" }
+      responses:
+        "201":
+          description: new immutable current set version
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/VocabularySetDetail" }
+        "400":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/Error"
+        "409":
           $ref: "#/components/responses/Error"
 
   /api/v1/participants:
@@ -310,6 +458,20 @@ paths:
               schema: { $ref: "#/components/schemas/Consent" }
         "404":
           $ref: "#/components/responses/Error"
+  /api/v1/participants/{participantId}/collection-history:
+    get:
+      tags: [participants]
+      operationId: getParticipantCollectionHistory
+      parameters:
+        - $ref: "#/components/parameters/ParticipantId"
+      responses:
+        "200":
+          description: recorded sessions grouped by set-version origin; legacy imports remain separately identified
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/ParticipantCollectionHistory" }
+        "404":
+          $ref: "#/components/responses/Error"
 
   /api/v1/sessions:
     get:
@@ -322,6 +484,16 @@ paths:
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - name: offset
+          in: query
+          schema: { type: integer, minimum: 0, default: 0 }
+        - name: participantId
+          in: query
+          schema: { type: string }
+        - name: vocabularySetId
+          in: query
+          description: Filters to sessions with an explicit set-version origin; legacy sessions are not guessed into a set.
+          schema: { type: string }
       responses:
         "200":
           description: sessions
@@ -334,6 +506,9 @@ paths:
                   sessions:
                     type: array
                     items: { $ref: "#/components/schemas/Session" }
+                  total: { type: integer, minimum: 0 }
+                  limit: { type: integer, minimum: 1, maximum: 200 }
+                  offset: { type: integer, minimum: 0 }
     post:
       tags: [sessions]
       operationId: createSession
@@ -1210,7 +1385,9 @@ paths:
       description: |
         One-call session start: resolve or create the participant, record the
         operator-attested external consent when none exists, snapshot the active
-        configuration, and create a draft session. Idempotent on clientRequestId.
+        configuration, and create a draft session. A vocabularySetVersionId pins
+        new clients to the selected current version; omitting it preserves legacy
+        activeConfig behavior. Idempotent on clientRequestId.
       requestBody:
         required: true
         content:
@@ -1222,6 +1399,9 @@ paths:
                 clientRequestId: { type: string, minLength: 8 }
                 participantId: { type: string, description: existing participant (returning volunteer) }
                 participantName: { type: string, maxLength: 120 }
+                vocabularySetVersionId:
+                  type: string
+                  description: Pins this start to the selected current, non-archived set version; omit only for legacy activeConfig clients.
                 permissions:
                   type: object
                   required: [version, scopeTraining]
@@ -1335,6 +1515,7 @@ paths:
             enum: ["", name, name_desc, created, created_desc, size, size_desc, duration, duration_desc, participant, participant_desc, repetition, repetition_desc]
         - { name: participant, in: query, schema: { type: string } }
         - { name: session, in: query, schema: { type: string } }
+        - { name: vocabularySetId, in: query, description: Set membership from explicit session origins only; legacy sessions remain globally browsable, schema: { type: string } }
         - { name: sign, in: query, schema: { type: string } }
         - { name: negativeClass, in: query, schema: { type: string } }
         - { name: reviewState, in: query, schema: { type: string } }
@@ -1514,6 +1695,11 @@ components:
       in: path
       required: true
       schema: { type: string }
+    VocabularySetId:
+      name: setId
+      in: path
+      required: true
+      schema: { type: string }
     AssetId:
       name: assetId
       in: path
@@ -1593,9 +1779,11 @@ components:
               type: string
               enum:
                  [bad_request, not_found, conflict, consent_required, chunk_conflict,
-                  chunk_gap, too_large, storage_unavailable, state_invalid,
-                  version_conflict, invalid_boundary, boundary_window,
-                  bulk_conflict, internal]
+                   chunk_gap, too_large, storage_unavailable, state_invalid,
+                   version_conflict, invalid_boundary, boundary_window,
+                   bulk_conflict, vocabulary_set_archived,
+                   vocabulary_set_version_not_current, vocabulary_identity_conflict,
+                   internal]
             message: { type: string }
             detail: {}
 
@@ -1711,6 +1899,128 @@ components:
               type: array
               items: { $ref: "#/components/schemas/VocabularyRow" }
 
+    VocabularySetSelection:
+      type: object
+      required: [ordinal]
+      properties:
+        ordinal: { type: integer, minimum: 1 }
+        repetitionOverride: { type: integer, minimum: 1, maximum: 20 }
+
+    VocabularySet:
+      type: object
+      required: [id, name, createdAtMs, updatedAtMs, currentVersionId, versionNo, sourceImportId, sourceName, sha256, format, signCount, selectedSignCount, defaultRepetitions, totalAttempts]
+      properties:
+        id: { type: string }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        createdAtMs: { type: integer, format: int64 }
+        updatedAtMs: { type: integer, format: int64 }
+        archivedAtMs: { type: integer, format: int64 }
+        currentVersionId: { type: string }
+        versionNo: { type: integer, minimum: 1 }
+        sourceImportId: { type: string }
+        sourceName: { type: string, description: Original filename provenance for the current import version. }
+        sha256: { type: string }
+        format: { type: string, enum: [csv, xlsx] }
+        signCount: { type: integer, minimum: 0 }
+        selectedSignCount: { type: integer, minimum: 0 }
+        defaultRepetitions: { type: integer, minimum: 1, maximum: 20 }
+        totalAttempts: { type: integer, minimum: 0 }
+
+    VocabularySetVersion:
+      type: object
+      required: [id, setId, versionNo, sourceImportId, sourceName, sha256, format, signCount, selectedSignCount, defaultRepetitions, totalAttempts, createdAtMs, selections]
+      properties:
+        id: { type: string }
+        setId: { type: string }
+        versionNo: { type: integer, minimum: 1 }
+        sourceImportId: { type: string }
+        sourceName: { type: string }
+        sha256: { type: string }
+        format: { type: string, enum: [csv, xlsx] }
+        signCount: { type: integer, minimum: 0 }
+        selectedSignCount: { type: integer, minimum: 0 }
+        defaultRepetitions: { type: integer, minimum: 1, maximum: 20 }
+        totalAttempts: { type: integer, minimum: 0 }
+        createdAtMs: { type: integer, format: int64 }
+        selections:
+          type: array
+          items: { $ref: "#/components/schemas/VocabularySetSelection" }
+
+    VocabularySetDetail:
+      type: object
+      required: [set, versions]
+      properties:
+        set: { $ref: "#/components/schemas/VocabularySet" }
+        versions:
+          type: array
+          items: { $ref: "#/components/schemas/VocabularySetVersion" }
+
+    VocabularySetCreate:
+      type: object
+      required: [name, sourceImportId, defaultRepetitions, selections]
+      properties:
+        name: { type: string, minLength: 1, maxLength: 120 }
+        sourceImportId: { type: string }
+        defaultRepetitions: { type: integer, minimum: 1, maximum: 20 }
+        selections:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/VocabularySetSelection" }
+        clientRequestId: { type: string, minLength: 8 }
+
+    VocabularySetVersionCreate:
+      type: object
+      required: [expectedCurrentVersionId, sourceImportId, defaultRepetitions, selections]
+      properties:
+        expectedCurrentVersionId: { type: string }
+        sourceImportId: { type: string }
+        defaultRepetitions: { type: integer, minimum: 1, maximum: 20 }
+        selections:
+          type: array
+          minItems: 1
+          items: { $ref: "#/components/schemas/VocabularySetSelection" }
+        clientRequestId: { type: string, minLength: 8 }
+
+    VocabularySessionOrigin:
+      type: object
+      required: [kind, snapshotLabelCount]
+      properties:
+        kind: { type: string, enum: [set, legacy, missing] }
+        vocabularySetId: { type: string }
+        vocabularySetName: { type: string }
+        vocabularySetVersionId: { type: string }
+        vocabularySetVersion: { type: integer }
+        vocabularyImportId: { type: string }
+        vocabularySourceName: { type: string }
+        importCreatedAtMs: { type: integer, format: int64 }
+        snapshotLabelCount: { type: integer, minimum: 0 }
+
+    ParticipantCollectionHistory:
+      type: object
+      required: [sets, legacyImports]
+      properties:
+        sets:
+          type: array
+          items:
+            type: object
+            required: [setId, setName, sessionCount]
+            properties:
+              setId: { type: string }
+              setName: { type: string }
+              archived: { type: boolean }
+              sessionCount: { type: integer, minimum: 1 }
+              lastSessionAtMs: { type: integer, format: int64 }
+        legacyImports:
+          type: array
+          items:
+            type: object
+            required: [importId, sourceName, sessionCount]
+            properties:
+              importId: { type: string }
+              sourceName: { type: string }
+              sessionCount: { type: integer, minimum: 1 }
+              lastSessionAtMs: { type: integer, format: int64 }
+
     Participant:
       type: object
       required: [id, code, createdAtMs]
@@ -1773,6 +2083,7 @@ components:
         participantId: { type: string }
         participantCode: { type: string }
         vocabularyImportId: { type: string }
+        vocabularyOrigin: { $ref: "#/components/schemas/VocabularySessionOrigin" }
         volumeId: { type: string }
         state: { $ref: "#/components/schemas/SessionState" }
         targetRepetitions: { type: integer }
@@ -2080,6 +2391,10 @@ components:
           items: { type: string }
         sessionIds:
           type: array
+          items: { type: string }
+        vocabularySetIds:
+          type: array
+          description: Include versioned sessions with explicit origins in these sets; omit to keep combined dataset export behavior.
           items: { type: string }
         includeStates:
           type: array

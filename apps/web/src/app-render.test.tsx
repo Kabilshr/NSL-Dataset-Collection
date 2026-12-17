@@ -37,10 +37,12 @@ describe("admin screens", () => {
     expect(html).toContain("Configure vocabulary");
   });
 
-  it("renders Vocabulary with import and search", () => {
+  it("renders Vocabulary with import, searchable library and empty state", () => {
     const html = render(<VocabularyScreen />);
     expect(html).toContain("Import vocabulary");
-    expect(html).toContain("No vocabulary imported yet");
+    expect(html).toContain("Vocabulary sets");
+    expect(html).toContain('aria-label="Search vocabulary sets"');
+    expect(html).toContain("No vocabulary sets yet");
   });
 
   it("renders Recordings with an actionable empty state and no permanent active-session notice", () => {

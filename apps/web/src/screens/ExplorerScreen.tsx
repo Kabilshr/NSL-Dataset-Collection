@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { VocabularySet } from "@nsl/contracts";
 import type {
   ExplorerAssetStatus,
   ExplorerCategory,
@@ -107,6 +108,8 @@ export interface ExplorerViewProps {
   exportFilesError: string | null;
   onExportFilesRetry: () => void;
   onExportFilesMore: () => void;
+  /** Vocabulary sets available for the optional explicit-origin filter. */
+  sets?: readonly VocabularySet[];
 }
 
 export function ExplorerView({
@@ -133,6 +136,7 @@ export function ExplorerView({
   exportFilesError,
   onExportFilesRetry,
   onExportFilesMore,
+  sets = [],
 }: ExplorerViewProps) {
   const [search, setSearch] = useState(query.q ?? "");
   const [exportFileId, setExportFileId] = useState<string | null>(null);
@@ -281,6 +285,18 @@ export function ExplorerView({
               value={query.sign}
               placeholder="sign id"
               onCommit={(sign) => onFilter({ sign })}
+            />
+          ) : null}
+          {filterKeys.includes("vocabularySetId") ? (
+            <FilterSelect
+              label="Vocabulary set"
+              value={query.vocabularySetId}
+              anyLabel="Any set"
+              options={sets.map((entry) => ({
+                value: entry.id,
+                label: entry.archivedAtMs ? `${entry.name} (archived)` : entry.name,
+              }))}
+              onChange={(vocabularySetId) => onFilter({ vocabularySetId })}
             />
           ) : null}
           {filterKeys.includes("negativeClass") ? (
@@ -1097,7 +1113,7 @@ function browserStorage(): Storage | null {
 }
 
 export function ExplorerScreen() {
-  const { api } = useApp();
+  const { api, sets } = useApp();
   const [query, setQuery] = useState<ExplorerQuery>(() => parseExplorerHash(window.location.hash));
   const [page, setPage] = useState<ExplorerPageView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -1289,6 +1305,7 @@ export function ExplorerScreen() {
       exportFilesError={exportFilesError}
       onExportFilesRetry={() => setExportFilesToken((token) => token + 1)}
       onExportFilesMore={loadMoreExportFiles}
+      sets={sets}
     />
   );
 }

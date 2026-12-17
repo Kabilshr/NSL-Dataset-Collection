@@ -2,9 +2,13 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"nslcollector/internal/store"
 )
@@ -168,7 +172,7 @@ func TestStartCollectionAtomicallyCreatesParticipantConsentAndSession(t *testing
 		t.Fatal(err)
 	}
 	detail, participant, err := st.StartCollection(ctx, store.CollectionStartInput{
-		ClientRequestID: "start-1",
+		ClientRequestID: "start-0001",
 		ParticipantName: "राम बहादुर",
 		Permissions:     store.ConsentInput{Version: "external-v1", ScopeTraining: true, ScopeRetention: true},
 	})
@@ -188,7 +192,7 @@ func TestStartCollectionAtomicallyCreatesParticipantConsentAndSession(t *testing
 	}
 	// Replay must return the same session without duplicates.
 	replay, participant2, err := st.StartCollection(ctx, store.CollectionStartInput{
-		ClientRequestID: "start-1",
+		ClientRequestID: "start-0001",
 		Permissions:     store.ConsentInput{Version: "external-v1", ScopeTraining: true},
 	})
 	if err != nil {
@@ -203,16 +207,190 @@ func TestStartCollectionAtomicallyCreatesParticipantConsentAndSession(t *testing
 	}
 }
 
+func TestStartCollectionAbortsOnConsentReadFailure(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	imp := seededImport(t, st)
+	if _, err := st.SaveCollectionConfig(ctx, store.CollectionConfig{ImportID: imp.ID}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreateParticipant(ctx, "", "Consent Read Volunteer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A legacy/corrupt row whose integer column stores non-numeric text makes
+	// ActiveConsent fail during Scan with a non-ErrNoRows error while inserts
+	// still accept valid values.
+	if _, err := st.DB().ExecContext(ctx,
+		`INSERT INTO consents(id, participant_id, version, granted_at_ms, revoked_at_ms, revoke_reason, scope_training, scope_retention, scope_sharing, retention_until_ms, document_sha256)
+		 VALUES('con_corrupt', ?, 'v0', 1, NULL, '', 'not-an-integer', 0, 0, NULL, '')`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.ActiveConsent(ctx, p.ID); err == nil || errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("fixture consent read error = %v, want non-ErrNoRows failure", err)
+	}
+	_, _, err = st.StartCollection(ctx, store.CollectionStartInput{
+		ClientRequestID: "consent-read-failure-0001",
+		ParticipantID:   p.ID,
+		Permissions:     store.ConsentInput{Version: "v1", ScopeTraining: true},
+	})
+	if err == nil {
+		t.Fatal("start succeeded despite unreadable consent record")
+	}
+	sessions, total, err := st.ListSessionsPage(ctx, store.SessionListFilter{ParticipantID: p.ID, Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if total != 0 || len(sessions) != 0 {
+		t.Fatalf("consent read failure still created sessions: total=%d sessions=%+v", total, sessions)
+	}
+	var consents int
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM consents WHERE participant_id=?`, p.ID).Scan(&consents); err != nil {
+		t.Fatal(err)
+	}
+	if consents != 1 {
+		t.Fatalf("consent read failure inserted a new attestation: consents=%d, want 1", consents)
+	}
+}
+
 func TestStartCollectionRequiresTrainingConfirmation(t *testing.T) {
 	st, _ := newStore(t)
 	ctx := context.Background()
 	imp := seededImport(t, st)
 	st.SaveCollectionConfig(ctx, store.CollectionConfig{ImportID: imp.ID})
 	if _, _, err := st.StartCollection(ctx, store.CollectionStartInput{
-		ClientRequestID: "start-2",
+		ClientRequestID: "start-0002",
 		ParticipantName: "x",
 	}); err == nil {
 		t.Fatal("missing training confirmation must be rejected")
+	}
+}
+
+func TestStartCollectionRejectsMalformedRequestFieldsWithoutPersisting(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	imp := seededImport(t, st)
+	if _, err := st.SaveCollectionConfig(ctx, store.CollectionConfig{ImportID: imp.ID}); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		in   store.CollectionStartInput
+	}{
+		{
+			name: "empty request id",
+			in: store.CollectionStartInput{
+				ParticipantName: "Invalid Start",
+				Permissions:     store.ConsentInput{Version: "external-v1", ScopeTraining: true},
+			},
+		},
+		{
+			name: "short request id",
+			in: store.CollectionStartInput{
+				ClientRequestID: "1234567",
+				ParticipantName: "Invalid Start",
+				Permissions:     store.ConsentInput{Version: "external-v1", ScopeTraining: true},
+			},
+		},
+		{
+			name: "empty consent version",
+			in: store.CollectionStartInput{
+				ClientRequestID: "valid-start-0001",
+				ParticipantName: "Invalid Start",
+				Permissions:     store.ConsentInput{Version: "", ScopeTraining: true},
+			},
+		},
+		{
+			name: "whitespace consent version",
+			in: store.CollectionStartInput{
+				ClientRequestID: "valid-start-0002",
+				ParticipantName: "Invalid Start",
+				Permissions:     store.ConsentInput{Version: "   ", ScopeTraining: true},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := st.StartCollection(ctx, tc.in); err == nil {
+				t.Fatal("malformed start must be rejected")
+			}
+			var participants, sessions, consents int
+			for _, q := range []struct {
+				query string
+				dst   *int
+			}{
+				{`SELECT COUNT(*) FROM participants`, &participants},
+				{`SELECT COUNT(*) FROM sessions`, &sessions},
+				{`SELECT COUNT(*) FROM consents`, &consents},
+			} {
+				if err := st.DB().QueryRowContext(ctx, q.query).Scan(q.dst); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if participants != 0 || sessions != 0 || consents != 0 {
+				t.Fatalf("malformed start persisted state: participants=%d sessions=%d consents=%d",
+					participants, sessions, consents)
+			}
+		})
+	}
+}
+
+func TestStartCollectionMalformedRequestLeavesExistingConsentUntouched(t *testing.T) {
+	st, _ := newStore(t)
+	ctx := context.Background()
+	imp := seededImport(t, st)
+	if _, err := st.SaveCollectionConfig(ctx, store.CollectionConfig{ImportID: imp.ID}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := st.CreateParticipant(ctx, "", "Existing Volunteer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing, err := st.CreateConsent(ctx, p.ID, store.ConsentInput{
+		Version: "external-v1", ScopeTraining: true, ScopeRetention: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name string
+		in   store.CollectionStartInput
+	}{
+		{
+			name: "short request id",
+			in: store.CollectionStartInput{
+				ClientRequestID: "1234567", ParticipantID: p.ID,
+				Permissions: store.ConsentInput{Version: "external-v1", ScopeTraining: true},
+			},
+		},
+		{
+			name: "empty consent version",
+			in: store.CollectionStartInput{
+				ClientRequestID: "valid-start-0003", ParticipantID: p.ID,
+				Permissions: store.ConsentInput{Version: "", ScopeTraining: true},
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, _, err := st.StartCollection(ctx, tc.in); err == nil {
+				t.Fatal("malformed start must be rejected")
+			}
+			var sessions, consents int
+			if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions WHERE participant_id=?`, p.ID).Scan(&sessions); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM consents WHERE participant_id=?`, p.ID).Scan(&consents); err != nil {
+				t.Fatal(err)
+			}
+			if sessions != 0 || consents != 1 {
+				t.Fatalf("malformed start changed persisted state: sessions=%d consents=%d", sessions, consents)
+			}
+			got, err := st.ActiveConsent(ctx, p.ID)
+			if err != nil || got.ID != existing.ID || got.Version != "external-v1" {
+				t.Fatalf("existing consent changed: %+v err=%v", got, err)
+			}
+		})
 	}
 }
 
@@ -222,13 +400,13 @@ func TestReturningVolunteerKeepsCodeAndGainsSession(t *testing.T) {
 	imp := seededImport(t, st)
 	st.SaveCollectionConfig(ctx, store.CollectionConfig{ImportID: imp.ID})
 	first, p1, err := st.StartCollection(ctx, store.CollectionStartInput{
-		ClientRequestID: "s-1", ParticipantName: "A", Permissions: store.ConsentInput{Version: "v1", ScopeTraining: true},
+		ClientRequestID: "start-0003", ParticipantName: "A", Permissions: store.ConsentInput{Version: "v1", ScopeTraining: true},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	second, p2, err := st.StartCollection(ctx, store.CollectionStartInput{
-		ClientRequestID: "s-2", ParticipantID: p1.ID, Permissions: store.ConsentInput{Version: "v1", ScopeTraining: true},
+		ClientRequestID: "start-0004", ParticipantID: p1.ID, Permissions: store.ConsentInput{Version: "v1", ScopeTraining: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -276,7 +454,7 @@ func TestSessionSnapshotUnaffectedByConfigChange(t *testing.T) {
 		t.Fatal(err)
 	}
 	detail, _, err := st.StartCollection(ctx, store.CollectionStartInput{
-		ClientRequestID: "c-1", ParticipantName: "A", Permissions: store.ConsentInput{Version: "v1", ScopeTraining: true},
+		ClientRequestID: "snap-0001", ParticipantName: "A", Permissions: store.ConsentInput{Version: "v1", ScopeTraining: true},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -288,5 +466,92 @@ func TestSessionSnapshotUnaffectedByConfigChange(t *testing.T) {
 	labels, _ := st.SessionLabels(ctx, detail.ID)
 	if len(labels) != 3 {
 		t.Fatalf("existing session snapshot mutated: %+v", labels)
+	}
+}
+
+// With a single pooled connection, a start transaction that reads consent or
+// legacy vocabulary rows through s.db blocks forever waiting for a second
+// connection. Concurrent starts must still complete atomically inside their
+// own transaction.
+func TestConcurrentStartCollectionCompletesWithSingleConnection(t *testing.T) {
+	st, _ := newStore(t)
+	st.DB().SetMaxOpenConns(1)
+	st.DB().SetMaxIdleConns(1)
+	ctx := context.Background()
+	imp := seededImport(t, st)
+	if _, err := st.SaveCollectionConfig(ctx, store.CollectionConfig{ImportID: imp.ID, Ordinals: []int{1, 3}}); err != nil {
+		t.Fatal(err)
+	}
+	set, err := st.CreateVocabularySet(ctx, store.VocabularySetCreateInput{
+		Name: "Pool Set", SourceImportID: imp.ID, DefaultRepetitions: 2,
+		Selections: []store.VocabularySetSelection{{Ordinal: 2}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const n = 4
+	type startResult struct {
+		detail      store.SessionDetail
+		participant store.Participant
+		err         error
+	}
+	results := make([]startResult, n)
+	startCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			in := store.CollectionStartInput{
+				ClientRequestID: fmt.Sprintf("pool-start-%04d", i),
+				ParticipantName: fmt.Sprintf("Pool Volunteer %d", i),
+				Permissions:     store.ConsentInput{Version: "v1", ScopeTraining: true},
+			}
+			if i%2 == 1 {
+				in.VocabularySetVersionID = set.Set.CurrentVersionID
+			}
+			detail, participant, err := st.StartCollection(startCtx, in)
+			results[i] = startResult{detail: detail, participant: participant, err: err}
+		}(i)
+	}
+	wg.Wait()
+	seenCodes := map[string]bool{}
+	for i, res := range results {
+		if res.err != nil {
+			t.Fatalf("start %d failed: %v", i, res.err)
+		}
+		if res.participant.ID == "" || seenCodes[res.participant.Code] {
+			t.Fatalf("start %d participant identity invalid or duplicated: %+v", i, res.participant)
+		}
+		seenCodes[res.participant.Code] = true
+		labels, err := st.SessionLabels(ctx, res.detail.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if i%2 == 1 {
+			if len(labels) != 1 || labels[0].Ordinal != 2 {
+				t.Fatalf("versioned start %d snapshot wrong: %+v", i, labels)
+			}
+			if res.detail.VocabularyOrigin == nil || res.detail.VocabularyOrigin.Kind != "set" ||
+				res.detail.VocabularyOrigin.VocabularySetVersionID != set.Set.CurrentVersionID {
+				t.Fatalf("versioned start %d origin wrong: %+v", i, res.detail.VocabularyOrigin)
+			}
+		} else if len(labels) != 2 || labels[0].Ordinal != 1 || labels[1].Ordinal != 3 {
+			t.Fatalf("legacy start %d snapshot wrong: %+v", i, labels)
+		}
+	}
+	var sessions, consents, labels int
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions`).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM consents`).Scan(&consents); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM session_labels`).Scan(&labels); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != n || consents != n || labels != 6 {
+		t.Fatalf("atomic starts left sessions=%d consents=%d labels=%d, want %d/%d/6", sessions, consents, labels, n, n)
 	}
 }

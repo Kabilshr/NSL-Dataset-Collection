@@ -172,6 +172,13 @@ describe("API client", () => {
 
     await api.getExplorer({ category: "originals", group: "sign" });
     expect(capturedUrl).toBe("/api/v1/explorer?category=originals&group=sign");
+
+    await api.getExplorer({
+      category: "positive",
+      group: "sign",
+      vocabularySetId: "set_1",
+    });
+    expect(capturedUrl).toBe("/api/v1/explorer?category=positive&group=sign&vocabularySetId=set_1");
   });
 
   it("pages export snapshot files without touching the live inventory", async () => {
@@ -206,5 +213,158 @@ describe("API client", () => {
     expect(api.sourceUrl("a b")).toBe("/api/v1/sessions/a%20b/source");
     expect(api.sampleClipUrl("s1")).toBe("/api/v1/samples/s1/clip");
     expect(api.exportManifestUrl("e1", "csv")).toBe("/api/v1/exports/e1/manifest?format=csv");
+  });
+});
+
+describe("vocabulary sets and history API client", () => {
+  function captureFetch(responseBody: unknown = {}, status = 200) {
+    const calls: Array<{ url: string; init: RequestInit | undefined }> = [];
+    const fetchImpl = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), init });
+      return jsonResponse(responseBody, status);
+    }) as unknown as typeof fetch;
+    return { calls, api: createApiClient({ baseUrl: "/api/v1", fetchImpl }) };
+  }
+
+  it("lists sets with explicit includeArchived and handles idempotent preview multipart fields", async () => {
+    const { calls, api } = captureFetch({ sets: [] });
+    await api.listVocabularySets({ includeArchived: true });
+    expect(calls[0]?.url).toBe("/api/v1/vocabulary/sets?includeArchived=true");
+    expect(calls[0]?.init?.method).toBeUndefined();
+
+    const file = new File(["sign_id,label_ne\nS1,क\n"], "signs.csv", { type: "text/csv" });
+    await api.previewVocabulary(file, "set_1");
+    expect(calls[1]?.url).toBe("/api/v1/vocabulary/preview");
+    expect(calls[1]?.init?.method).toBe("POST");
+    const form = calls[1]?.init?.body as FormData;
+    expect(form.get("targetSetId")).toBe("set_1");
+    expect((form.get("file") as File).name).toBe("signs.csv");
+  });
+
+  it("uses the locked set/version lifecycle routes", async () => {
+    const { calls, api } = captureFetch({
+      set: {},
+      versions: [],
+    });
+    await api.createVocabularySet({
+      name: "Library A",
+      sourceImportId: "imp_1",
+      defaultRepetitions: 2,
+      selections: [{ ordinal: 1 }, { ordinal: 2, repetitionOverride: 3 }],
+      clientRequestId: "req-00000001",
+    });
+    expect(calls[0]?.url).toBe("/api/v1/vocabulary/sets");
+    expect(calls[0]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[0]?.init?.body))).toEqual({
+      name: "Library A",
+      sourceImportId: "imp_1",
+      defaultRepetitions: 2,
+      selections: [{ ordinal: 1 }, { ordinal: 2, repetitionOverride: 3 }],
+      clientRequestId: "req-00000001",
+    });
+
+    await api.getVocabularySet("set/1");
+    expect(calls[1]?.url).toBe("/api/v1/vocabulary/sets/set%2F1");
+
+    await api.renameVocabularySet("set_1", "Library B");
+    expect(calls[2]?.url).toBe("/api/v1/vocabulary/sets/set_1");
+    expect(calls[2]?.init?.method).toBe("PATCH");
+    expect(JSON.parse(String(calls[2]?.init?.body))).toEqual({ name: "Library B" });
+
+    await api.archiveVocabularySet("set_1");
+    expect(calls[3]?.url).toBe("/api/v1/vocabulary/sets/set_1/archive");
+    expect(calls[3]?.init?.method).toBe("POST");
+
+    await api.duplicateVocabularySet("set_1", {
+      name: "Copy",
+      sourceVersionId: "ver_1",
+      clientRequestId: "req-dup-0001",
+    });
+    expect(calls[4]?.url).toBe("/api/v1/vocabulary/sets/set_1/duplicate");
+    expect(calls[4]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[4]?.init?.body))).toEqual({
+      name: "Copy",
+      sourceVersionId: "ver_1",
+      clientRequestId: "req-dup-0001",
+    });
+
+    await api.createVocabularySetVersion("set_1", {
+      expectedCurrentVersionId: "ver_1",
+      sourceImportId: "imp_1",
+      defaultRepetitions: 3,
+      selections: [{ ordinal: 2 }],
+      clientRequestId: "req-ver-0001",
+    });
+    expect(calls[5]?.url).toBe("/api/v1/vocabulary/sets/set_1/versions");
+    expect(calls[5]?.init?.method).toBe("POST");
+    expect(JSON.parse(String(calls[5]?.init?.body))).toEqual({
+      expectedCurrentVersionId: "ver_1",
+      sourceImportId: "imp_1",
+      defaultRepetitions: 3,
+      selections: [{ ordinal: 2 }],
+      clientRequestId: "req-ver-0001",
+    });
+  });
+
+  it("passes participant history, session set filters, explorer set filter and pinned version start", async () => {
+    const { calls, api } = captureFetch({ sets: [], legacyImports: [] });
+    await api.getParticipantCollectionHistory("par 1");
+    expect(calls[0]?.url).toBe("/api/v1/participants/par%201/collection-history");
+
+    await api.listSessions({
+      vocabularySetId: "set_1",
+      participantId: "par_1",
+      offset: 20,
+      limit: 10,
+    });
+    expect(calls[1]?.url).toBe(
+      "/api/v1/sessions?limit=10&offset=20&participantId=par_1&vocabularySetId=set_1",
+    );
+
+    await api.getExplorer({
+      category: "positive",
+      group: "sign",
+      vocabularySetId: "set_1",
+      limit: 25,
+      offset: 0,
+    });
+    expect(calls[2]?.url).toBe(
+      "/api/v1/explorer?category=positive&group=sign&vocabularySetId=set_1&limit=25&offset=0",
+    );
+
+    await api.startCollection({
+      clientRequestId: "req-start-0001",
+      participantName: "Synthetic",
+      vocabularySetVersionId: "ver_1",
+      permissions: {
+        version: "external-v1",
+        scopeTraining: true,
+        scopeRetention: true,
+        scopeSharing: false,
+      },
+    });
+    expect(calls[3]?.url).toBe("/api/v1/collection/start");
+    expect(JSON.parse(String(calls[3]?.init?.body))).toMatchObject({
+      vocabularySetVersionId: "ver_1",
+      participantName: "Synthetic",
+    });
+  });
+
+  it("recognizes the new locked vocabulary error codes", async () => {
+    for (const code of [
+      "vocabulary_set_archived",
+      "vocabulary_set_version_not_current",
+      "vocabulary_identity_conflict",
+    ] as const) {
+      const { api } = captureFetch(
+        { error: { code, message: `${code} message` } },
+        409,
+      );
+      const error = await api.listVocabularySets().catch((caught: unknown) => caught);
+      expect(isApiError(error)).toBe(true);
+      if (!isApiError(error)) throw new Error("expected ApiError");
+      expect(error.code).toBe(code);
+      expect(error.retryable).toBe(false);
+    }
   });
 });

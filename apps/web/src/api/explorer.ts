@@ -6,7 +6,7 @@
  * breaking the view. Normalisation lives in `src/explorer/model.ts`.
  *
  * GET /api/v1/explorer?category=&group=&key=&q=&limit=&offset=&sort=
- *   &participant=&session=&sign=&negativeClass=&reviewState=&processingState=
+ *   &participant=&session=&sign=&vocabularySetId=&negativeClass=&reviewState=&processingState=
  *   &assetVersion=&video=&landmarks=&volume=
  *
  * The filter parameters are additive: an older server ignores them instead of
@@ -53,6 +53,8 @@ export interface ExplorerQuery {
   session?: string;
   /** Sign id or folder key used by the sign grouping. */
   sign?: string;
+  /** Explicit session vocabulary-set origin membership; legacy sessions stay globally browsable. */
+  vocabularySetId?: string;
   /** Negative class (`idle`, `transition`, …); only meaningful for negative samples. */
   negativeClass?: string;
   /** Sample review state (`proposed`, `reviewed`, …). */

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import type { ExportJob, Manifest } from "@nsl/contracts";
+import type { ExportJob, Manifest, VocabularySet } from "@nsl/contracts";
 import { errorMessage, subscribeEvents } from "../api/client";
 import { formatDateTime } from "../lib/format";
+import { buildExportFilters } from "../lib/export-filters";
 import { useApp } from "../state/AppProvider";
 import { Button, buttonClass } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -10,12 +11,42 @@ import { Select } from "../components/ui/select";
 import { Breadcrumb } from "../components/ui/breadcrumb";
 import { Table, TBody, TD, TH, THead, TR } from "../components/ui/table";
 
+export function VocabularySetFilter({
+  sets,
+  value,
+  onChange,
+}: {
+  sets: readonly VocabularySet[];
+  value: string;
+  onChange(value: string): void;
+}) {
+  return (
+    <label className="field" style={{ marginBottom: 0 }}>
+      <span className="field-label">Vocabulary set</span>
+      <Select
+        value={value}
+        onChange={(event) => onChange(event.target.value)}
+        aria-label="Vocabulary set filter"
+      >
+        <option value="">All sets (combined)</option>
+        {sets.map((entry) => (
+          <option key={entry.id} value={entry.id}>
+            {entry.name}
+            {entry.archivedAtMs ? " (archived)" : ""}
+          </option>
+        ))}
+      </Select>
+    </label>
+  );
+}
+
 export function ExportsScreen() {
-  const { api, notify } = useApp();
+  const { api, notify, sets } = useApp();
   const [name, setName] = useState("");
   const [format, setFormat] = useState<"videos" | "landmarks" | "both">("videos");
   const [includeNegatives, setIncludeNegatives] = useState(false);
   const [groupNegativesAsUnknown, setGroupNegativesAsUnknown] = useState(false);
+  const [vocabularySetId, setVocabularySetId] = useState("");
   const [validation, setValidation] = useState<{ id: string; valid: boolean; checked: number; clips: number; excluded: number; issues: Array<{ sampleId: string; problem: string }> } | null>(null);
   const [exports, setExports] = useState<ExportJob[]>([]);
   const [manifest, setManifest] = useState<Manifest | null>(null);
@@ -42,7 +73,15 @@ export function ExportsScreen() {
     setBusy(true);
     setError(null);
     try {
-      await api.createExport({ name: name.trim(), filters: { format, includeNegatives, groupNegativesAsUnknown: includeNegatives && groupNegativesAsUnknown } });
+      await api.createExport({
+        name: name.trim(),
+        filters: buildExportFilters({
+          format,
+          includeNegatives,
+          groupNegativesAsUnknown,
+          vocabularySetId: vocabularySetId || undefined,
+        }),
+      });
       setName("");
       await load();
       notify("Export queued", "success");
@@ -78,6 +117,11 @@ export function ExportsScreen() {
             <option value="landmarks">Landmarks only</option>
             <option value="both">Videos + landmarks</option>
           </Select>
+          <VocabularySetFilter
+            sets={sets}
+            value={vocabularySetId}
+            onChange={setVocabularySetId}
+          />
           <label className="row" style={{ gap: 6 }}>
             <Checkbox type="checkbox" checked={includeNegatives} onChange={(e) => setIncludeNegatives(e.target.checked)} /> include approved negatives
           </label>
@@ -88,6 +132,12 @@ export function ExportsScreen() {
             {busy ? "Queuing…" : "Create export"}
           </Button>
         </div>
+        {vocabularySetId ? (
+          <p className="hint" style={{ marginTop: 8 }}>
+            Scoped to explicitly versioned sessions in the selected set. Legacy sessions and other sets are
+            excluded; clear the set filter for the combined dataset behavior.
+          </p>
+        ) : null}
         {error ? (
           <div className="banner banner-error" role="alert">
             <span>{error}</span>

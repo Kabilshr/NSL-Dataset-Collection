@@ -24,9 +24,14 @@ import type {
   Stats,
   Timeline,
   TimelineEvent,
+  ParticipantCollectionHistory,
   VocabularyImport,
   VocabularyImportDetail,
   VocabularyPreview,
+  VocabularySet,
+  VocabularySetCreate,
+  VocabularySetDetail,
+  VocabularySetVersionCreate,
   Volume,
   EventInput,
 } from "@nsl/contracts";
@@ -48,6 +53,9 @@ const KNOWN_ERROR_CODES = new Set<ApiErrorCode>([
   "invalid_boundary",
   "boundary_window",
   "bulk_conflict",
+  "vocabulary_set_archived",
+  "vocabulary_set_version_not_current",
+  "vocabulary_identity_conflict",
   "internal",
 ]);
 
@@ -308,9 +316,10 @@ export function createApiClient(options: ApiClientOptions = {}) {
     };
   }
 
-  function fileForm(file: File): FormData {
+  function fileForm(file: File, extra?: Record<string, string>): FormData {
     const form = new FormData();
     form.append("file", file, file.name);
+    for (const [key, value] of Object.entries(extra ?? {})) form.append(key, value);
     return form;
   }
 
@@ -329,19 +338,57 @@ export function createApiClient(options: ApiClientOptions = {}) {
     checkVolume: (volumeId: string) =>
       request<Volume>(`/volumes/${encodeURIComponent(volumeId)}/check`, { method: "POST" }),
 
-    previewVocabulary: (file: File) =>
-      request<VocabularyPreview>("/vocabulary/preview", { method: "POST", body: fileForm(file) }),
+    previewVocabulary: (file: File, targetSetId?: string) =>
+      request<VocabularyPreview>("/vocabulary/preview", {
+        method: "POST",
+        body: fileForm(file, targetSetId ? { targetSetId } : undefined),
+      }),
     importVocabulary: (file: File) =>
       request<VocabularyImport>("/vocabulary/imports", { method: "POST", body: fileForm(file) }),
     listVocabularyImports: () => request<{ imports: VocabularyImport[] }>("/vocabulary/imports"),
     getVocabularyImport: (importId: string) =>
       request<VocabularyImportDetail>(`/vocabulary/imports/${encodeURIComponent(importId)}`),
 
+    listVocabularySets: (options: { includeArchived?: boolean } = {}) =>
+      request<{ sets: VocabularySet[] }>(
+        `/vocabulary/sets${queryString({ includeArchived: options.includeArchived || undefined })}`,
+      ),
+    createVocabularySet: (input: VocabularySetCreate) =>
+      request<VocabularySetDetail>("/vocabulary/sets", jsonInit("POST", input)),
+    getVocabularySet: (setId: string) =>
+      request<VocabularySetDetail>(`/vocabulary/sets/${encodeURIComponent(setId)}`),
+    renameVocabularySet: (setId: string, name: string) =>
+      request<VocabularySet>(
+        `/vocabulary/sets/${encodeURIComponent(setId)}`,
+        jsonInit("PATCH", { name }),
+      ),
+    archiveVocabularySet: (setId: string) =>
+      request<VocabularySet>(`/vocabulary/sets/${encodeURIComponent(setId)}/archive`, {
+        method: "POST",
+      }),
+    duplicateVocabularySet: (
+      setId: string,
+      input: { name: string; sourceVersionId: string; clientRequestId?: string },
+    ) =>
+      request<VocabularySetDetail>(
+        `/vocabulary/sets/${encodeURIComponent(setId)}/duplicate`,
+        jsonInit("POST", input),
+      ),
+    createVocabularySetVersion: (setId: string, input: VocabularySetVersionCreate) =>
+      request<VocabularySetDetail>(
+        `/vocabulary/sets/${encodeURIComponent(setId)}/versions`,
+        jsonInit("POST", input),
+      ),
+
     listParticipants: () => request<{ participants: Participant[] }>("/participants"),
     createParticipant: (input: { code?: string } = {}) =>
       request<Participant>("/participants", jsonInit("POST", input)),
     listConsents: (participantId: string) =>
       request<{ consents: Consent[] }>(`/participants/${encodeURIComponent(participantId)}/consents`),
+    getParticipantCollectionHistory: (participantId: string) =>
+      request<ParticipantCollectionHistory>(
+        `/participants/${encodeURIComponent(participantId)}/collection-history`,
+      ),
     createConsent: (participantId: string, input: ConsentInput) =>
       request<Consent>(
         `/participants/${encodeURIComponent(participantId)}/consents`,
@@ -353,8 +400,24 @@ export function createApiClient(options: ApiClientOptions = {}) {
         jsonInit("POST", reason ? { reason } : {}),
       ),
 
-    listSessions: (query: { state?: SessionState; limit?: number } = {}) =>
-      request<{ sessions: Session[] }>(`/sessions${queryString(query)}`),
+    listSessions: (
+      query: {
+        state?: SessionState;
+        limit?: number;
+        offset?: number;
+        participantId?: string;
+        vocabularySetId?: string;
+      } = {},
+    ) =>
+      request<{ sessions: Session[]; total?: number; limit?: number; offset?: number }>(
+        `/sessions${queryString({
+          state: query.state,
+          limit: query.limit,
+          offset: query.offset,
+          participantId: query.participantId,
+          vocabularySetId: query.vocabularySetId,
+        })}`,
+      ),
     createSession: (input: SessionCreate) =>
       request<SessionDetail>("/sessions", jsonInit("POST", input)),
     getSession: (sessionId: string) =>
@@ -483,6 +546,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
           participant: query.participant,
           session: query.session,
           sign: query.sign,
+          vocabularySetId: query.vocabularySetId,
           negativeClass: query.negativeClass,
           reviewState: query.reviewState,
           processingState: query.processingState,
@@ -515,6 +579,7 @@ export function createApiClient(options: ApiClientOptions = {}) {
       clientRequestId: string;
       participantId?: string;
       participantName?: string;
+      vocabularySetVersionId?: string;
       permissions: { version: string; scopeTraining: boolean; scopeRetention?: boolean; scopeSharing?: boolean };
     }) => request<{ session: SessionDetail; participant: Participant }>("/collection/start", jsonInit("POST", input)),
   };

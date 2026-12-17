@@ -91,6 +91,24 @@ describe("explorer query", () => {
     expect(parseExplorerHash(explorerHash(storage))).toEqual(storage);
   });
 
+  it("round-trips a vocabulary set filter deep link", () => {
+    const positive = parseExplorerHash(
+      "#/explorer?category=positive&group=sign&vocabularySetId=set_1&participant=NSL01",
+    );
+    expect(positive.vocabularySetId).toBe("set_1");
+    expect(parseExplorerHash(explorerHash(positive))).toEqual(positive);
+
+    const exportsQuery = parseExplorerHash("#/explorer?category=exports&vocabularySetId=set_1");
+    expect(exportsQuery.vocabularySetId).toBeUndefined();
+
+    expect(hasActiveFilters({ category: "positive", group: "sign", vocabularySetId: "set_1" })).toBe(true);
+    expect(clearUnsupportedFilters({ category: "positive", group: "sign", vocabularySetId: "set_1" }, "exports").vocabularySetId).toBeUndefined();
+    expect(filterKeysForCategory("originals")).toContain("vocabularySetId");
+    expect(filterKeysForCategory("positive")).toContain("vocabularySetId");
+    expect(filterKeysForCategory("negative")).toContain("vocabularySetId");
+    expect(filterKeysForCategory("storage")).toContain("vocabularySetId");
+  });
+
   it("drops filters the deep-linked category cannot act on", () => {
     const positive = parseExplorerHash(
       "#/explorer?category=positive&negativeClass=idle&assetVersion=2&volume=vol_1&video=current",
@@ -149,7 +167,7 @@ describe("explorer query", () => {
 describe("explorer filter and sort availability", () => {
   it("offers only filters that apply to the category", () => {
     expect(filterKeysForCategory("exports")).toEqual([]);
-    expect(filterKeysForCategory("originals")).toEqual(["participant", "volume"]);
+    expect(filterKeysForCategory("originals")).toEqual(["participant", "vocabularySetId", "volume"]);
     expect(filterKeysForCategory("negative")).toContain("negativeClass");
     expect(filterKeysForCategory("positive")).not.toContain("negativeClass");
     expect(filterKeysForCategory("positive")).toContain("video");
@@ -158,6 +176,7 @@ describe("explorer filter and sort availability", () => {
       "participant",
       "session",
       "sign",
+      "vocabularySetId",
       "assetVersion",
       "volume",
     ]);
@@ -195,6 +214,7 @@ describe("explorer filter and sort availability", () => {
       participant: undefined,
       session: undefined,
       sign: undefined,
+      vocabularySetId: undefined,
       negativeClass: undefined,
       reviewState: undefined,
       processingState: undefined,

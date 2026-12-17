@@ -108,6 +108,41 @@ describe("Dataset Explorer view", () => {
     expect(html).toContain('value="idle"');
   });
 
+  it("exposes an optional vocabulary-set filter for set-origin sessions", () => {
+    const set = {
+      id: "set_1",
+      name: "Everyday signs",
+      createdAtMs: 1,
+      updatedAtMs: 2,
+      currentVersionId: "ver_1",
+      versionNo: 1,
+      sourceImportId: "imp_1",
+      sourceName: "signs.csv",
+      sha256: "a".repeat(64),
+      format: "csv" as const,
+      signCount: 2,
+      selectedSignCount: 2,
+      defaultRepetitions: 2,
+      totalAttempts: 4,
+    };
+    const archived = { ...set, id: "set_old", name: "Old library", archivedAtMs: 5 };
+    const html = renderView({
+      query: { ...query, category: "positive", vocabularySetId: "set_1" },
+      page: normalizeExplorerPage({ items: [], total: 0 }, { ...query, category: "positive" }),
+      sets: [set, archived],
+    });
+    expect(html).toContain("Vocabulary set");
+    expect(html).toContain("Everyday signs");
+    expect(html).toContain("Old library (archived)");
+    expect(html).toContain('value="set_1"');
+    const exportsView = renderView({
+      query: { ...query, category: "exports" },
+      page: normalizeExplorerPage({ items: [], total: 0 }, { ...query, category: "exports" }),
+      sets: [set],
+    });
+    expect(exportsView).not.toContain("Vocabulary set");
+  });
+
   it("exposes a list/grid switch that reflects the current layout", () => {
     const page = normalizeExplorerPage({ items: [], total: 0 }, query);
     const list = renderView({ page });

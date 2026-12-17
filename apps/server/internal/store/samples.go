@@ -494,6 +494,15 @@ func (s *Store) ExportCandidates(ctx context.Context, f ExportFilters) ([]Export
 			args = append(args, v)
 		}
 	}
+	if len(f.VocabularySetIDs) > 0 {
+		// Opt-in set scope matches explicit session origins only; legacy
+		// origin-less sessions never gain fabricated set membership.
+		q += ` AND EXISTS (SELECT 1 FROM session_vocabulary_origins svo_exp
+			WHERE svo_exp.session_id=s.id AND svo_exp.vocabulary_set_id IN (` + placeholders(len(f.VocabularySetIDs)) + `))`
+		for _, v := range f.VocabularySetIDs {
+			args = append(args, v)
+		}
+	}
 	q += ` ORDER BY p.code, sm.label_ordinal, sm.repetition_index`
 	rows, err := s.db.QueryContext(ctx, q, args...)
 	if err != nil {

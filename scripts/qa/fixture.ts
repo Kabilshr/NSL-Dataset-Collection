@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Database } from "bun:sqlite";
 import type { Page } from "@playwright/test";
@@ -128,6 +128,12 @@ export async function vocabulary(server: Server) {
   form.append("file", new Blob([csv]), "synthetic-vocabulary.csv");
   const imported = await server.api("/vocabulary/imports", { method: "POST", body: form });
   await server.api("/collection/config", json("PUT", { importId: imported.id }));
+  await server.api("/vocabulary/sets", json("POST", {
+    name: "Synthetic QA vocabulary",
+    sourceImportId: imported.id,
+    defaultRepetitions: 2,
+    selections: [{ ordinal: 1 }, { ordinal: 2 }],
+  }));
   return imported.id as string;
 }
 
@@ -520,6 +526,287 @@ export async function sourceEndFixture(server: Server, dir: string, importId: st
       ? positives : undefined;
   }, "source-end proposals");
   return session.id;
+}
+
+export function vocabularyForm(filename: string, content: string | Uint8Array, targetSetId?: string) {
+  const form = new FormData();
+  form.append("file", new Blob([content]), filename);
+  if (targetSetId) form.append("targetSetId", targetSetId);
+  return form;
+}
+
+export async function importVocabularyFile(server: Server, filename: string, content: string | Uint8Array) {
+  return server.api("/vocabulary/imports", { method: "POST", body: vocabularyForm(filename, content) });
+}
+
+export async function previewVocabularyFile(
+  server: Server, filename: string, content: string | Uint8Array, targetSetId?: string,
+) {
+  return server.api("/vocabulary/preview", { method: "POST", body: vocabularyForm(filename, content, targetSetId) });
+}
+
+export async function createVocabularySet(
+  server: Server,
+  input: {
+    name: string;
+    sourceImportId: string;
+    defaultRepetitions: number;
+    selections: Array<{ ordinal: number; repetitionOverride?: number }>;
+    clientRequestId?: string;
+  },
+) {
+  return server.post("/vocabulary/sets", input);
+}
+
+export async function createVocabularySetVersion(
+  server: Server,
+  setId: string,
+  input: {
+    expectedCurrentVersionId: string;
+    sourceImportId: string;
+    defaultRepetitions: number;
+    selections: Array<{ ordinal: number; repetitionOverride?: number }>;
+    clientRequestId?: string;
+  },
+) {
+  return server.post(`/vocabulary/sets/${setId}/versions`, input);
+}
+
+/** Start a new session pinned to an explicit current set version. */
+export async function startCollectionForSet(
+  server: Server,
+  input: {
+    versionId: string;
+    participantId?: string;
+    participantName?: string;
+    clientRequestId?: string;
+    permissions?: { version: string; scopeTraining: boolean; scopeRetention: boolean; scopeSharing: boolean };
+  },
+) {
+  const body = {
+    clientRequestId: input.clientRequestId ?? `qa-set-${crypto.randomUUID()}`,
+    ...(input.participantId
+      ? { participantId: input.participantId }
+      : { participantName: input.participantName ?? "Synthetic vocabulary volunteer" }),
+    vocabularySetVersionId: input.versionId,
+    permissions: input.permissions ?? {
+      version: "synthetic-qa", scopeTraining: true, scopeRetention: true, scopeSharing: false,
+    },
+  };
+  const started = await server.post("/collection/start", body);
+  const recording = await server.post(`/sessions/${started.session.id}/start`);
+  if (!recording.ingestToken) throw new Error("Synthetic set session has no ingest token");
+  return {
+    id: started.session.id as string,
+    token: recording.ingestToken as string,
+    session: recording,
+    draft: started.session,
+    participant: started.participant,
+  };
+}
+
+/**
+ * Finalize a synthetic set session with real MediaRecorder-compatible WebM
+ * bytes and the supplied labeled events, then wait for automatic proposals.
+ */
+export async function finishSetSession(
+  server: Server,
+  dir: string,
+  session: { id: string; token: string },
+  options: {
+    videoName: string;
+    seconds?: number;
+    events: Array<{ labelOrdinal: number; repetitionIndex: number; mediaMs: number }>;
+  },
+) {
+  const seconds = options.seconds ?? 8;
+  const path = join(dir, options.videoName);
+  generateVideo(path, seconds);
+  const bytes = new Uint8Array(await Bun.file(path).arrayBuffer());
+  const response = await chunk(server, session, 1, bytes, undefined, seconds * 1000);
+  if (!response.ok) throw new Error(`Set fixture ingest: ${response.status} ${await response.text()}`);
+  await response.body?.cancel();
+  for (const [i, event] of options.events.entries()) {
+    await server.post(`/sessions/${session.id}/events`, {
+      seq: i + 1,
+      clientEventId: `set-${session.id}-${i + 1}`,
+      type: "next",
+      labelOrdinal: event.labelOrdinal,
+      repetitionIndex: event.repetitionIndex,
+      mediaMs: event.mediaMs,
+      wallMs: 1,
+    }, { "X-NSL-Ingest": session.token });
+  }
+  await server.post(`/sessions/${session.id}/finish`);
+  await until(async () => {
+    const detail = await server.api(`/sessions/${session.id}`);
+    if (detail.state !== "completed") return undefined;
+    const { samples } = await server.api(`/samples?sessionId=${session.id}`);
+    const positives = samples.filter((sample: any) => sample.labelOrdinal > 0);
+    return positives.length === options.events.length &&
+      positives.every((sample: any) => sample.state === "proposed") ? positives : undefined;
+  }, `${options.events.length} proposals for set session ${session.id}`);
+  await server.post(`/sessions/${session.id}/repair-boundaries`);
+  return (await server.api(`/samples?sessionId=${session.id}`)).samples
+    .filter((sample: any) => sample.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex);
+}
+
+/** Approve the first positive sample of a session and wait for its clip. */
+export async function approveAndProcessFirstSample(server: Server, sessionId: string, state = "reviewed") {
+  const { samples } = await server.api(`/samples?sessionId=${sessionId}`);
+  const sample = samples
+    .filter((entry: any) => entry.labelOrdinal > 0)
+    .sort((a: any, b: any) => a.labelOrdinal - b.labelOrdinal || a.repetitionIndex - b.repetitionIndex)[0];
+  if (!sample) throw new Error(`Session ${sessionId} has no positive sample to approve`);
+  const approved = await server.api(`/samples/${sample.id}`, json("PATCH", {
+    expectedVersion: sample.version,
+    state,
+  }));
+  const processed = await server.post(`/sessions/${sessionId}/process`, { scope: "approved" });
+  const detail = await until(async () => {
+    const current = await server.api(`/samples/${sample.id}`);
+    return current.processingState === "ready" && current.clipPath ? current : undefined;
+  }, `processed clip for ${sample.id}`);
+  return { sample: approved, processed: detail, queue: processed };
+}
+
+export interface LegacySeedRow {
+  ordinal: number;
+  signId: string;
+  labelNe: string;
+  labelEn?: string;
+  kind?: string;
+  repetitions?: number;
+}
+
+export interface LegacySeedImport {
+  id: string;
+  sourceName: string;
+  sha256: string;
+  format: "csv" | "xlsx";
+  rows: LegacySeedRow[];
+  createdAtMs?: number;
+}
+
+export interface LegacySeedSession {
+  id: string;
+  participantId: string;
+  importId: string;
+  state?: string;
+  targetRepetitions?: number;
+  createdAtMs?: number;
+  labels: Array<LegacySeedRow & { repetitions: number }>;
+}
+
+export interface LegacySeedSpec {
+  imports: LegacySeedImport[];
+  sessions: LegacySeedSession[];
+  activeConfig?: {
+    importId: string;
+    ordinals?: number[];
+    perLabelReps?: Record<string, number>;
+  };
+  targetRepetitions?: number;
+}
+
+/**
+ * Create a pre-multi-vocabulary (schema migration 9) synthetic database before
+ * starting the server, so the real startup migration is exercised end to end.
+ */
+export function seedLegacyV9Database(
+  box: { dir: string; db: string },
+  spec: LegacySeedSpec,
+) {
+  mkdirSync(defaultVolume(box.dir), { recursive: true });
+  const db = new Database(box.db, { create: true, readwrite: true });
+  try {
+    db.exec(readFileSync(join(root, "scripts", "qa", "legacy-v9.sql"), "utf8"));
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      for (let version = 1; version <= 9; version++) {
+        db.run("INSERT INTO schema_migrations(version, applied_at_ms) VALUES(?,?)", [version, 1000 + version]);
+      }
+      const now = Date.now();
+      db.run(
+        `INSERT INTO volumes(id,label,root_path,mode,created_at_ms,last_checked_ms,free_bytes)
+         VALUES(?,?,?,?,?,?,?)`,
+        ["vol_legacy_default", "Local data", defaultVolume(box.dir), "local", now, now, 0],
+      );
+      const rowsByImport = new Map<string, LegacySeedRow[]>();
+      for (const imp of spec.imports) {
+        const createdAt = imp.createdAtMs ?? now - 60_000;
+        db.run(
+          `INSERT INTO vocabulary_imports(id,source_name,sha256,format,row_count,snapshot_json,created_at_ms)
+           VALUES(?,?,?,?,?,?,?)`,
+          [imp.id, imp.sourceName, imp.sha256, imp.format, imp.rows.length, JSON.stringify(imp.rows), createdAt],
+        );
+        for (const row of imp.rows) {
+          db.run(
+            `INSERT INTO vocabulary_items(id,import_id,ordinal,sign_id,label_ne,label_en,kind,repetitions)
+             VALUES(?,?,?,?,?,?,?,?)`,
+            [`vit_${imp.id}_${row.ordinal}`, imp.id, row.ordinal, row.signId, row.labelNe,
+              row.labelEn ?? "", row.kind ?? "", row.repetitions ?? null],
+          );
+        }
+        rowsByImport.set(imp.id, imp.rows);
+      }
+      for (const session of spec.sessions) {
+        const imp = spec.imports.find((entry) => entry.id === session.importId);
+        if (!imp || !rowsByImport.has(session.importId)) {
+          throw new Error(`Legacy session ${session.id} references unknown import ${session.importId}`);
+        }
+        db.run(
+          `INSERT INTO participants(id,code,name,created_at_ms,client_request_id) VALUES(?,?,?,?,?)`,
+          [session.participantId, `LEG-${session.participantId.slice(-4).toUpperCase()}`, "Legacy participant", now - 120_000, ""],
+        );
+        db.run(
+          `INSERT INTO consents(id,participant_id,version,granted_at_ms,revoked_at_ms,revoke_reason,
+             scope_training,scope_retention,scope_sharing,retention_until_ms,document_sha256)
+           VALUES(?,?,?,?,NULL,'',1,1,0,NULL,?)`,
+          [`con_${session.participantId}`, session.participantId, "legacy-qa", now - 110_000, "legacy-doc"],
+        );
+        db.run(
+          `INSERT INTO sessions(id,participant_id,volume_id,vocabulary_import_id,state,target_repetitions,
+             profile_json,notes,created_at_ms,started_at_ms,ended_at_ms,ingest_token_hash,last_seq,last_event_seq,
+             failure_reason,client_request_id)
+           VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          [session.id, session.participantId, "vol_legacy_default", session.importId,
+            session.state ?? "completed", session.targetRepetitions ?? spec.targetRepetitions ?? 3, "{}", "",
+            session.createdAtMs ?? now - 90_000, now - 89_000, now - 80_000, "", 0, 0, "", ""],
+        );
+        for (const label of session.labels) {
+          db.run(
+            `INSERT INTO session_labels(id,session_id,ordinal,sign_id,label_ne,label_en,kind,repetitions)
+             VALUES(?,?,?,?,?,?,?,?)`,
+            [`slb_${session.id}_${label.ordinal}`, session.id, label.ordinal, label.signId,
+              label.labelNe, label.labelEn ?? "", label.kind ?? "", label.repetitions],
+          );
+        }
+      }
+      const settings = {
+        targetRepetitions: spec.targetRepetitions ?? 3,
+        autoProvisional: true,
+        recordingProfile: {
+          width: 1280, height: 720, fps: 30, videoBitsPerSecond: 2_500_000,
+        },
+        ...(spec.activeConfig ? {
+          activeConfig: {
+            importId: spec.activeConfig.importId,
+            ...(spec.activeConfig.ordinals ? { ordinals: spec.activeConfig.ordinals } : {}),
+            ...(spec.activeConfig.perLabelReps ? { perLabelReps: spec.activeConfig.perLabelReps } : {}),
+          },
+        } : {}),
+      };
+      db.run("INSERT INTO settings(key,value_json,updated_at_ms) VALUES('settings',?,?)", [JSON.stringify(settings), now]);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+  } finally {
+    db.close();
+  }
 }
 
 /** Test-only seed for a disjoint saved interval in the fixture's private DB. */

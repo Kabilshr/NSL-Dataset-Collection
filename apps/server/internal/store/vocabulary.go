@@ -67,12 +67,22 @@ func (s *Store) GetVocabularyImport(ctx context.Context, id string) (VocabularyI
 	return v, nil
 }
 
-func (s *Store) VocabularyRows(ctx context.Context, importID string) ([]VocabularyRow, error) {
-	imp, err := s.GetVocabularyImport(ctx, importID)
-	if err != nil {
+// vocabularyRowsWith reads the immutable import snapshot through the given
+// queryer so callers inside a transaction stay on the transaction connection.
+func vocabularyRowsWith(ctx context.Context, q rowQueryer, importID string) ([]VocabularyRow, error) {
+	var raw string
+	if err := q.QueryRowContext(ctx, `SELECT snapshot_json FROM vocabulary_imports WHERE id=?`, importID).Scan(&raw); err != nil {
 		return nil, err
 	}
-	return imp.Rows, nil
+	var rows []VocabularyRow
+	if err := json.Unmarshal([]byte(raw), &rows); err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func (s *Store) VocabularyRows(ctx context.Context, importID string) ([]VocabularyRow, error) {
+	return vocabularyRowsWith(ctx, s.db, importID)
 }
 
 var ErrNotFound = errors.New("not found")

@@ -766,7 +766,11 @@ func (a *App) buildExport(ctx context.Context, j store.Job) (result error) {
 	if err != nil {
 		return err
 	}
-	manifest := store.Manifest{DatasetID: exp.ID, FormatVersion: "manifest-v3", CreatedAtMs: store.NowMs(), Filters: exp.Filters, Clips: []store.ManifestClip{}}
+	// Set/version IDs are collection routing/filter metadata, not dataset
+	// identity: never persist them into filenames or the published manifest.
+	manifestFilters := exp.Filters
+	manifestFilters.VocabularySetIDs = nil
+	manifest := store.Manifest{DatasetID: exp.ID, FormatVersion: "manifest-v3", CreatedAtMs: store.NowMs(), Filters: manifestFilters, Clips: []store.ManifestClip{}}
 	for _, ex := range excluded {
 		manifest.Excluded = append(manifest.Excluded, struct {
 			SampleID string `json:"sampleId"`

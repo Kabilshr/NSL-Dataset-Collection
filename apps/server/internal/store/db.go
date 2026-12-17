@@ -160,6 +160,64 @@ var migrations = []struct {
 		CREATE INDEX IF NOT EXISTS idx_media_assets_sample_version
 			ON media_assets(sample_id, kind, sample_version, created_at_ms);
 	`},
+	// Multi-vocabulary library: immutable import provenance stays in
+	// vocabulary_imports/items; sets and append-only versions/selections point
+	// at exactly one source import. Explicit session origins are a separate
+	// sidecar table; hidden sessions always live in session_labels. The Go seed
+	// step backfills one deterministic set/version per pre-existing import
+	// inside this same transaction without touching existing rows or settings.
+	{10, `
+		CREATE TABLE IF NOT EXISTS vocabulary_sets (
+			id TEXT PRIMARY KEY,
+			name TEXT NOT NULL,
+			created_at_ms INTEGER NOT NULL,
+			updated_at_ms INTEGER NOT NULL,
+			archived_at_ms INTEGER,
+			current_version_id TEXT NOT NULL DEFAULT '',
+			client_request_id TEXT NOT NULL DEFAULT ''
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_vocabulary_sets_client_request
+			ON vocabulary_sets(client_request_id) WHERE client_request_id <> '';
+		CREATE TABLE IF NOT EXISTS vocabulary_set_versions (
+			id TEXT PRIMARY KEY,
+			set_id TEXT NOT NULL REFERENCES vocabulary_sets(id),
+			version_no INTEGER NOT NULL,
+			source_import_id TEXT NOT NULL REFERENCES vocabulary_imports(id),
+			default_repetitions INTEGER NOT NULL CHECK (default_repetitions BETWEEN 1 AND 20),
+			created_at_ms INTEGER NOT NULL,
+			client_request_id TEXT NOT NULL DEFAULT '',
+			UNIQUE (set_id, version_no)
+		);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_vocabulary_set_versions_client_request
+			ON vocabulary_set_versions(set_id, client_request_id) WHERE client_request_id <> '';
+		CREATE INDEX IF NOT EXISTS idx_vocabulary_set_versions_set
+			ON vocabulary_set_versions(set_id, version_no);
+		CREATE TABLE IF NOT EXISTS vocabulary_set_selections (
+			id TEXT PRIMARY KEY,
+			version_id TEXT NOT NULL REFERENCES vocabulary_set_versions(id),
+			ordinal INTEGER NOT NULL CHECK (ordinal >= 1),
+			repetition_override INTEGER CHECK (repetition_override IS NULL OR repetition_override BETWEEN 1 AND 20),
+			UNIQUE (version_id, ordinal)
+		);
+		CREATE INDEX IF NOT EXISTS idx_vocabulary_set_selections_version
+			ON vocabulary_set_selections(version_id, ordinal);
+		CREATE TABLE IF NOT EXISTS session_vocabulary_origins (
+			session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
+			vocabulary_set_id TEXT NOT NULL REFERENCES vocabulary_sets(id),
+			vocabulary_set_version_id TEXT NOT NULL REFERENCES vocabulary_set_versions(id),
+			created_at_ms INTEGER NOT NULL
+		);
+		CREATE INDEX IF NOT EXISTS idx_session_vocabulary_origins_set
+			ON session_vocabulary_origins(vocabulary_set_id);
+		CREATE INDEX IF NOT EXISTS idx_session_vocabulary_origins_version
+			ON session_vocabulary_origins(vocabulary_set_version_id);
+	`},
+}
+
+// migrationFuncs holds transactional post-DDL seed steps keyed by migration
+// version. Each runs inside the same transaction as its migration SQL.
+var migrationFuncs = map[int]func(*sql.Tx) error{
+	10: seedLegacyVocabularySets,
 }
 
 func (s *Store) migrate() error {
@@ -192,6 +250,12 @@ func (s *Store) applyMigration(version int, statement string) error {
 	if _, err := tx.Exec(statement); err != nil {
 		tx.Rollback()
 		return err
+	}
+	if fn := migrationFuncs[version]; fn != nil {
+		if err := fn(tx); err != nil {
+			tx.Rollback()
+			return err
+		}
 	}
 	if _, err := tx.Exec(`INSERT INTO schema_migrations(version, applied_at_ms) VALUES(?, ?)`, version, NowMs()); err != nil {
 		tx.Rollback()

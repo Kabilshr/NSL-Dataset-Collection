@@ -11,8 +11,8 @@ import (
 )
 
 // TestMigrationFromV8PreservesLegacyClipsAndAllocatesVersionedNames builds a
-// real synthetic schema-v8 database and file layout, applies migration 9 through
-// Store.Open, and verifies legacy current-version fallback, retained rows,
+// real synthetic schema-v8 database and file layout, applies migrations 9 and
+// later through Store.Open, and verifies legacy current-version fallback, retained rows,
 // per-version physical directories with a shared allocated basename, and
 // non-destructive file handling.
 func TestMigrationFromV8PreservesLegacyClipsAndAllocatesVersionedNames(t *testing.T) {
@@ -123,8 +123,8 @@ func TestMigrationFromV8PreservesLegacyClipsAndAllocatesVersionedNames(t *testin
 	if err := st.DB().QueryRowContext(ctx, `SELECT MAX(version) FROM schema_migrations`).Scan(&maxVersion); err != nil {
 		t.Fatal(err)
 	}
-	if maxVersion != 9 {
-		t.Fatalf("schema version = %d, want 9", maxVersion)
+	if maxVersion != 10 {
+		t.Fatalf("schema version = %d, want 10", maxVersion)
 	}
 	var migrationCols int
 	if err := st.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('media_assets') WHERE name IN ('sample_version','clip_allocation_id')`).Scan(&migrationCols); err != nil {
@@ -257,8 +257,8 @@ func TestMigrationFromV8PreservesLegacyClipsAndAllocatesVersionedNames(t *testin
 	if err := reopened.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&maxVersion); err != nil {
 		t.Fatal(err)
 	}
-	if maxVersion != 9 {
-		t.Fatalf("reopen migration count = %d, want 9", maxVersion)
+	if maxVersion != 10 {
+		t.Fatalf("reopen migration count = %d, want 10", maxVersion)
 	}
 	again, err := reopened.AllocateClipName(ctx, smpID)
 	if err != nil || again.ID != alloc.ID || again.Token != alloc.Token {

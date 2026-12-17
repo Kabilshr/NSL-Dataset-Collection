@@ -1,276 +1,491 @@
-import { useMemo, useState } from "react";
-import type { VocabularyImportDetail, VocabularyPreview, VocabularyRow } from "@nsl/contracts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { VocabularyImportDetail, VocabularyPreview, VocabularySetDetail } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { useApp } from "../state/AppProvider";
-import { formatDateTime } from "../lib/format";
-import { Button, buttonClass } from "../components/ui/button";
-import { Input } from "../components/ui/input";
-import { Checkbox } from "../components/ui/checkbox";
-import { Select } from "../components/ui/select";
+import { Button } from "../components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogActions,
+  AlertDialogCancel,
+  AlertDialogConfirm,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "../components/ui/alert-dialog";
+import {
+  buildSetSelections,
+  editorValidationError,
+  initializeSignDrafts,
+} from "../lib/vocabulary";
+import {
+  createImportQueue,
+  type ImportQueueController,
+  type ImportQueueItem,
+} from "../vocabulary/import-queue";
+import {
+  ImportQueueView,
+  VocabularyLibraryView,
+  VocabularySetDetailView,
+  type SignEditorState,
+} from "../vocabulary/views";
 
-type RowDraft = { row: VocabularyRow; include: boolean; repetitions: string };
+function newRequestId(): string {
+  return typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `vocab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
 
 export function VocabularyScreen() {
-  const { api, imports, refreshImports, notify, config, refreshConfig } = useApp();
-  const selectedImportId = config.config?.importId ?? "";
-  const [file, setFile] = useState<File | null>(null);
-  const [preview, setPreview] = useState<VocabularyPreview | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [detail, setDetail] = useState<VocabularyImportDetail | null>(null);
-  const [rows, setRows] = useState<RowDraft[]>([]);
-  const [search, setSearch] = useState("");
-  const [filter, setFilter] = useState<"all" | "static" | "dynamic">("all");
+  const {
+    api,
+    sets,
+    setsLoaded,
+    selectedSetId,
+    setSelectedSetId,
+    imports,
+    settings,
+    refreshSets,
+    refreshImports,
+    notify,
+  } = useApp();
 
-  const loadImport = async (id: string) => {
-    setError(null);
-    try {
-      const response = await api.getVocabularyImport(id);
-      setDetail(response);
-      setRows(response.rows.map((row) => ({ row, include: true, repetitions: row.repetitions ? String(row.repetitions) : "" })));
-    } catch (err) {
-      setError(errorMessage(err));
+  const [librarySearch, setLibrarySearch] = useState("");
+  const [includeArchived, setIncludeArchived] = useState(false);
+
+  const [detailId, setDetailId] = useState<string | null>(null);
+  const [detail, setDetail] = useState<VocabularySetDetail | null>(null);
+  const [importDetail, setImportDetail] = useState<VocabularyImportDetail | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const detailRequestRef = useRef(0);
+
+  const [editor, setEditor] = useState<SignEditorState>({
+    drafts: [],
+    defaultRepetitions: "2",
+    search: "",
+    kind: "all",
+  });
+  const [rename, setRename] = useState("");
+  const [duplicateName, setDuplicateName] = useState("");
+  const [duplicateVersionId, setDuplicateVersionId] = useState("");
+  const [activeAction, setActiveAction] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [updateFile, setUpdateFile] = useState<File | null>(null);
+  const [updatePreview, setUpdatePreview] = useState<VocabularyPreview | null>(null);
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [confirmArchive, setConfirmArchive] = useState(false);
+
+  const [queueItems, setQueueItems] = useState<ImportQueueItem[]>([]);
+  const [queueBusy, setQueueBusy] = useState(false);
+  const queueBusyRef = useRef(false);
+  const queueRef = useRef<ImportQueueController | null>(null);
+
+  const loadDetail = useCallback(
+    async (setId: string) => {
+      const requestId = ++detailRequestRef.current;
+      setDetailId(setId);
+      setDetailError(null);
+      setImportError(null);
+      setActionError(null);
+      setNotice(null);
+      setUpdateFile(null);
+      setUpdatePreview(null);
+      setUpdateError(null);
+      setDetailLoading(true);
+      try {
+        const response = await api.getVocabularySet(setId);
+        if (detailRequestRef.current !== requestId) return;
+        setDetail(response);
+        setRename(response.set.name);
+        setDuplicateName(`${response.set.name} copy`.slice(0, 120));
+        setDuplicateVersionId(response.set.currentVersionId);
+        const currentVersion = response.versions.find(
+          (version) => version.id === response.set.currentVersionId,
+        );
+        const fallbackDefault = String(
+          currentVersion?.defaultRepetitions ?? response.set.defaultRepetitions,
+        );
+        setEditor({
+          drafts: [],
+          defaultRepetitions: fallbackDefault,
+          search: "",
+          kind: "all",
+        });
+        try {
+          const imported = await api.getVocabularyImport(response.set.sourceImportId);
+          if (detailRequestRef.current !== requestId) return;
+          setImportDetail(imported);
+          setEditor({
+            drafts: initializeSignDrafts(imported.rows, currentVersion?.selections ?? []),
+            defaultRepetitions: fallbackDefault,
+            search: "",
+            kind: "all",
+          });
+        } catch (err) {
+          if (detailRequestRef.current !== requestId) return;
+          setImportDetail(null);
+          setImportError(errorMessage(err));
+        }
+      } catch (err) {
+        if (detailRequestRef.current !== requestId) return;
+        setDetail(null);
+        setImportDetail(null);
+        setDetailError(errorMessage(err));
+      } finally {
+        if (detailRequestRef.current === requestId) setDetailLoading(false);
+      }
+    },
+    [api],
+  );
+
+  // Open the first available set when the library arrives and nothing is open.
+  useEffect(() => {
+    if (detailId || !setsLoaded || sets.length === 0) return;
+    const first = sets.find((entry) => !entry.archivedAtMs) ?? sets[0];
+    if (first) void loadDetail(first.id);
+  }, [detailId, setsLoaded, sets, loadDetail]);
+
+  const ensureQueue = useCallback(() => {
+    if (!queueRef.current) {
+      queueRef.current = createImportQueue({
+        api,
+        catalog: { sets: [], imports: [] },
+        defaultRepetitions: settings.targetRepetitions,
+        onChange: (state) => setQueueItems(state.items),
+      });
     }
-  };
+    return queueRef.current;
+  }, [api, settings.targetRepetitions]);
 
-  const doPreview = async () => {
-    if (!file) return;
-    setError(null);
-    setPreview(null);
-    setBusy(true);
+  async function handleFiles(files: File[]) {
+    if (files.length === 0 || queueBusyRef.current) return;
+    const controller = ensureQueue();
+    controller.syncCatalog({ sets, imports });
+    queueBusyRef.current = true;
+    setQueueBusy(true);
     try {
-      setPreview(await api.previewVocabulary(file));
-    } catch (err) {
-      setError(errorMessage(err));
+      await controller.enqueue(files);
+      await Promise.all([refreshSets(), refreshImports()]);
+      const state = controller.getState();
+      const lastImported = [...state.items]
+        .reverse()
+        .find((item) => item.status === "imported" && item.setId);
+      if (lastImported?.setId) await loadDetail(lastImported.setId);
     } finally {
-      setBusy(false);
+      queueBusyRef.current = false;
+      setQueueBusy(false);
     }
-  };
+  }
 
-  const activate = async (importId: string) => {
-    const ordinals = rows.filter((entry) => entry.include).map((entry) => entry.row.ordinal);
-    const perLabelReps: Record<string, number> = {};
-    for (const entry of rows) {
-      const reps = Number.parseInt(entry.repetitions, 10);
-      if (Number.isFinite(reps) && reps >= 1) perLabelReps[String(entry.row.ordinal)] = Math.min(20, reps);
-    }
+  async function resolveQueueChoice(itemId: string, choice: "reuse" | "separate") {
+    if (queueBusyRef.current) return;
+    const controller = ensureQueue();
+    controller.syncCatalog({ sets, imports });
+    queueBusyRef.current = true;
+    setQueueBusy(true);
     try {
-      await api.putCollectionConfig({ importId, ordinals: ordinals.length > 0 ? ordinals : undefined, perLabelReps });
-      await refreshConfig();
-      notify("Collection configuration updated", "success");
-    } catch (err) {
-      setError(errorMessage(err));
-    }
-  };
-
-  const doImport = async () => {
-    if (!file) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const created = await api.importVocabulary(file);
-      await refreshImports();
-      await api.putCollectionConfig({ importId: created.id });
-      await refreshConfig();
-      await loadImport(created.id);
-      setFile(null);
-      setPreview(null);
-      notify(`Imported ${created.rowCount} labels`, "success");
-    } catch (err) {
-      setError(errorMessage(err));
+      await controller.resolve(itemId, choice);
+      await Promise.all([refreshSets(), refreshImports()]);
+      const item = controller.getState().items.find((entry) => entry.id === itemId);
+      if (
+        item?.setId &&
+        (item.status === "imported" || item.status === "reused")
+      ) {
+        await loadDetail(item.setId);
+        notify(
+          item.status === "reused"
+            ? `Reusing existing set “${item.name}”`
+            : `Created set “${item.name}”`,
+          item.status === "reused" ? "info" : "success",
+        );
+      }
     } finally {
-      setBusy(false);
+      queueBusyRef.current = false;
+      setQueueBusy(false);
     }
-  };
+  }
 
-  const visible = useMemo(() => {
-    const query = search.trim().toLowerCase();
-    return rows.filter(({ row }) => {
-      if (filter !== "all" && (row.kind ?? "") !== filter) return false;
-      if (!query) return true;
-      return (
-        row.labelNe.toLowerCase().includes(query) ||
-        (row.labelEn ?? "").toLowerCase().includes(query) ||
-        row.signId.toLowerCase().includes(query)
+  async function renameSet() {
+    if (!detail || activeAction !== null) return;
+    const name = rename.trim();
+    if (!name) {
+      setActionError("Set name is required.");
+      return;
+    }
+    setActiveAction("rename");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await api.renameVocabularySet(detail.set.id, name);
+      setDetail((current) => (current ? { ...current, set: updated } : current));
+      setRename(updated.name);
+      await refreshSets();
+      setNotice("Set renamed.");
+      notify("Set renamed", "success");
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setActiveAction(null);
+    }
+  }
+
+  function useForCollection() {
+    if (!detail || detail.set.archivedAtMs) return;
+    setSelectedSetId(detail.set.id);
+    notify(`“${detail.set.name}” selected for collection`, "success");
+  }
+
+  async function duplicateSet() {
+    if (!detail || activeAction !== null) return;
+    const name = duplicateName.trim();
+    const sourceVersionId = duplicateVersionId;
+    if (!name || !sourceVersionId) return;
+    setActiveAction("duplicate");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const created = await api.duplicateVocabularySet(detail.set.id, {
+        name,
+        sourceVersionId,
+        clientRequestId: newRequestId(),
+      });
+      await refreshSets();
+      await loadDetail(created.set.id);
+      setNotice(`Duplicated as “${created.set.name}” (v${created.set.versionNo}).`);
+      notify(`Duplicated set as “${created.set.name}”`, "success");
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setActiveAction(null);
+    }
+  }
+
+  async function archiveSet() {
+    if (!detail || detail.set.archivedAtMs || activeAction !== null) return;
+    setActiveAction("archive");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await api.archiveVocabularySet(detail.set.id);
+      setDetail((current) => (current ? { ...current, set: updated } : current));
+      await refreshSets();
+      setNotice("Set archived; historical sessions remain available.");
+      notify("Set archived", "success");
+    } catch (err) {
+      setActionError(errorMessage(err));
+    } finally {
+      setActiveAction(null);
+    }
+  }
+
+  async function saveVersion() {
+    if (!detail || detail.set.archivedAtMs || activeAction !== null) return;
+    const validation = editorValidationError(editor.defaultRepetitions, editor.drafts);
+    if (validation) {
+      setActionError(validation);
+      return;
+    }
+    const selections = buildSetSelections(editor.drafts);
+    setActiveAction("save-version");
+    setActionError(null);
+    setNotice(null);
+    try {
+      const updated = await api.createVocabularySetVersion(detail.set.id, {
+        expectedCurrentVersionId: detail.set.currentVersionId,
+        sourceImportId: detail.set.sourceImportId,
+        defaultRepetitions: Number(editor.defaultRepetitions),
+        selections,
+        clientRequestId: newRequestId(),
+      });
+      setDetail(updated);
+      setRename(updated.set.name);
+      setDuplicateVersionId(updated.set.currentVersionId);
+      const currentVersion = updated.versions.find(
+        (version) => version.id === updated.set.currentVersionId,
       );
-    });
-  }, [rows, search, filter]);
+      const defaultRepetitions = String(
+        currentVersion?.defaultRepetitions ?? updated.set.defaultRepetitions,
+      );
+      if (importDetail) {
+        setEditor((current) => ({
+          ...current,
+          drafts: initializeSignDrafts(
+            importDetail.rows,
+            currentVersion?.selections ?? selections,
+          ),
+          defaultRepetitions,
+        }));
+      } else {
+        setEditor((current) => ({ ...current, defaultRepetitions }));
+      }
+      await refreshSets();
+      setNotice(`Saved as immutable version v${updated.set.versionNo}.`);
+      notify(`Saved version v${updated.set.versionNo}`, "success");
+    } catch (err) {
+      // Keep the user's edits visible; stale versions fail explicitly.
+      setActionError(errorMessage(err));
+    } finally {
+      setActiveAction(null);
+    }
+  }
 
-  const selectedCount = rows.filter((entry) => entry.include).length;
+  async function updateImportFromFile() {
+    if (
+      !detail ||
+      !updateFile ||
+      detail.set.archivedAtMs ||
+      activeAction !== null
+    ) {
+      return;
+    }
+    setActiveAction("update-import");
+    setActionError(null);
+    setUpdateError(null);
+    setUpdatePreview(null);
+    setNotice(null);
+    try {
+      const preview = await api.previewVocabulary(updateFile, detail.set.id);
+      setUpdatePreview(preview);
+      if (!preview.valid) {
+        setUpdateError("The file has validation errors; the set was not changed.");
+        return;
+      }
+      const createdImport = await api.importVocabulary(updateFile);
+      const updated = await api.createVocabularySetVersion(detail.set.id, {
+        expectedCurrentVersionId: detail.set.currentVersionId,
+        sourceImportId: createdImport.id,
+        defaultRepetitions: detail.set.defaultRepetitions,
+        selections: preview.rows.map((row) => ({ ordinal: row.ordinal })),
+        clientRequestId: newRequestId(),
+      });
+      await Promise.all([refreshImports(), refreshSets()]);
+      await loadDetail(detail.set.id);
+      setNotice(`Updated import as immutable version v${updated.set.versionNo}.`);
+      notify(`Updated import · version v${updated.set.versionNo}`, "success");
+    } catch (err) {
+      setUpdateError(errorMessage(err));
+      void refreshImports();
+    } finally {
+      setActiveAction(null);
+    }
+  }
 
   return (
-    <div className="stack">
+    <div className="stack vocab-screen">
       <div className="page-heading">
         <h1>Vocabulary</h1>
       </div>
-      <div className="card">
-        <div className="row space-between wrap">
-          <h2>Import vocabulary</h2>
-          <div className="row wrap">
-            <Input
-              type="file"
-              accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-              onChange={(event) => {
-                setFile(event.target.files?.[0] ?? null);
-                setPreview(null);
-              }}
-              aria-label="Vocabulary file"
-            />
-            <Button type="button"  disabled={!file || busy} onClick={() => void doPreview()}>
-              Preview
-            </Button>
-            <Button type="button" variant="primary" disabled={!file || busy || preview?.valid === false} onClick={() => void doImport()}>
-              Import
-            </Button>
-          </div>
-        </div>
-        {preview ? (
-          preview.valid ? (
-            <p className="hint">
-              Valid · {preview.rows.length} rows · SHA-256 <span className="mono">{preview.sha256.slice(0, 12)}…</span>
-            </p>
-          ) : (
-            <div className="banner banner-error" role="alert">
-              <div className="stack">
-                {preview.issues
-                  .filter((issue) => issue.severity === "error")
-                  .slice(0, 6)
-                  .map((issue, index) => (
-                    <span key={index}>
-                      Row {issue.row} · {issue.field}: {issue.message}
-                    </span>
-                  ))}
-              </div>
-            </div>
-          )
-        ) : null}
-        {error ? (
-          <div className="banner banner-error" role="alert">
-            <span>{error}</span>
-          </div>
-        ) : null}
-        {imports.length > 0 ? (
-          <div className="row wrap">
-            <label className="field" style={{ minWidth: 320, marginBottom: 0 }}>
-              <span className="field-label">Active vocabulary</span>
-              <Select value={selectedImportId} onChange={(event) => void loadImport(event.target.value)}>
-                {imports.map((entry) => (
-                  <option key={entry.id} value={entry.id}>
-                    {entry.sourceName} — {entry.rowCount} labels — {formatDateTime(entry.createdAtMs)}
-                  </option>
-                ))}
-              </Select>
-            </label>
-            <Button
-              type="button"
-              variant="primary"
-              disabled={!detail}
-              onClick={() => detail && void activate(detail.id)}
-            >
-              Use for collection
-            </Button>
-            {config.configured && config.config ? (
-              <span className="hint">
-                Active: {imports.find((entry) => entry.id === config.config!.importId)?.sourceName ?? config.config.importId}
-                {config.config.ordinals?.length ? ` · ${config.config.ordinals.length} signs` : ""}
-              </span>
-            ) : null}
-          </div>
-        ) : (
-          <p className="empty">No vocabulary imported yet</p>
-        )}
-      </div>
 
-      {detail ? (
-        <div className="card">
-          <div className="row space-between wrap">
-            <h2>{detail.rowCount} labels</h2>
-            <div className="row wrap">
-              <Input
-                type="search"
-                placeholder="Search label or ID"
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                aria-label="Search labels"
-              />
-              <Select value={filter} onChange={(event) => setFilter(event.target.value as typeof filter)} aria-label="Filter by type">
-                <option value="all">All types</option>
-                <option value="static">Static</option>
-                <option value="dynamic">Dynamic</option>
-              </Select>
-              <span className="badge">
-                {selectedCount}/{rows.length} selected
-              </span>
-            </div>
-          </div>
-          <table>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Sign ID</th>
-                <th>Nepali</th>
-                <th>English</th>
-                <th>Type</th>
-                <th>Reps</th>
-                <th>
-                  <span className="hint">Include</span>
-                </th>
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map(({ row, include, repetitions }) => (
-                <tr key={row.ordinal}>
-                  <td className="mono">{row.ordinal}</td>
-                  <td className="mono">{row.signId}</td>
-                  <td lang="ne">{row.labelNe}</td>
-                  <td>{row.labelEn || "—"}</td>
-                  <td>{row.kind || "—"}</td>
-                  <td style={{ width: 90 }}>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={repetitions}
-                      placeholder="2"
-                      onChange={(event) =>
-                        setRows((current) =>
-                          current.map((entry) => (entry.row.ordinal === row.ordinal ? { ...entry, repetitions: event.target.value } : entry)),
-                        )
-                      }
-                      aria-label={`Repetitions for ${row.labelNe}`}
-                    />
-                  </td>
-                  <td>
-                    <Checkbox
-                      type="checkbox"
-                      checked={include}
-                      onChange={(event) =>
-                        setRows((current) =>
-                          current.map((entry) => (entry.row.ordinal === row.ordinal ? { ...entry, include: event.target.checked } : entry)),
-                        )
-                      }
-                      aria-label={`Include ${row.labelNe}`}
-                    />
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-          <SelectionSummary rows={rows} />
+      <ImportQueueView
+        items={queueItems}
+        busy={queueBusy}
+        onFiles={(files) => void handleFiles(files)}
+        onResolve={(itemId, choice) => void resolveQueueChoice(itemId, choice)}
+      />
+
+      <VocabularyLibraryView
+        sets={sets}
+        search={librarySearch}
+        includeArchived={includeArchived}
+        selectedId={detailId}
+        selectedForCollectionId={selectedSetId}
+        onSearch={setLibrarySearch}
+        onIncludeArchived={setIncludeArchived}
+        onOpen={(setId) => void loadDetail(setId)}
+        onUse={(setId) => {
+          setSelectedSetId(setId);
+          const match = sets.find((entry) => entry.id === setId);
+          notify(`${match?.name ?? "Set"} selected for collection`, "success");
+        }}
+      />
+
+      {detailLoading ? <p className="hint">Loading set…</p> : null}
+      {detailError ? (
+        <div className="banner banner-error" role="alert">
+          <span>{detailError}</span>
         </div>
       ) : null}
+      {detail ? (
+        <VocabularySetDetailView
+          detail={detail}
+          importDetail={importDetail}
+          importError={importError}
+          editor={editor}
+          rename={rename}
+          duplicateName={duplicateName}
+          duplicateVersionId={duplicateVersionId}
+          selectedForCollection={selectedSetId === detail.set.id}
+          activeAction={activeAction}
+          error={actionError}
+          notice={notice}
+          updateFile={updateFile}
+          updatePreview={updatePreview}
+          updateError={updateError}
+          onRenameChange={setRename}
+          onRename={() => void renameSet()}
+          onUse={useForCollection}
+          onDuplicateNameChange={setDuplicateName}
+          onDuplicateVersionChange={setDuplicateVersionId}
+          onDuplicate={() => void duplicateSet()}
+          onArchive={() => setConfirmArchive(true)}
+          onDefaultRepetitionsChange={(value) =>
+            setEditor((current) => ({ ...current, defaultRepetitions: value }))
+          }
+          onSignSearchChange={(value) =>
+            setEditor((current) => ({ ...current, search: value }))
+          }
+          onSignKindChange={(kind) => setEditor((current) => ({ ...current, kind }))}
+          onDraftChange={(ordinal, patch) =>
+            setEditor((current) => ({
+              ...current,
+              drafts: current.drafts.map((draft) =>
+                draft.row.ordinal === ordinal ? { ...draft, ...patch } : draft,
+              ),
+            }))
+          }
+          onSaveVersion={() => void saveVersion()}
+          onUpdateFile={(file) => {
+            setUpdateFile(file);
+            setUpdatePreview(null);
+            setUpdateError(null);
+          }}
+          onUpdateImport={() => void updateImportFromFile()}
+        />
+      ) : !detailLoading && sets.length > 0 ? (
+        <p className="hint">Select a set to view its versions or edit its signs.</p>
+      ) : null}
+
+      <AlertDialog
+        open={confirmArchive}
+        onOpenChange={(open) => {
+          if (!open) setConfirmArchive(false);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogTitle>Archive this vocabulary set?</AlertDialogTitle>
+          <AlertDialogDescription>
+            Archived sets cannot start new sessions or receive new versions. Existing sessions, recordings
+            and exports remain available. This interface does not offer unarchive or delete.
+          </AlertDialogDescription>
+          <AlertDialogActions>
+            <AlertDialogCancel>Cancel</AlertDialogCancel>
+            <AlertDialogConfirm
+              onClick={() => {
+                setConfirmArchive(false);
+                void archiveSet();
+              }}
+            >
+              Archive set
+            </AlertDialogConfirm>
+          </AlertDialogActions>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
 
-function SelectionSummary({ rows }: { rows: RowDraft[] }) {
-  const selected = rows.filter((entry) => entry.include);
-  const total = selected.reduce((sum, entry) => sum + Math.max(1, Number(entry.repetitions) || 2), 0);
-  if (selected.length === 0) return null;
-  return (
-    <p className="hint" style={{ marginTop: 12 }}>
-      Session plan: {selected.length} labels · {total} repetitions · ~{Math.max(1, Math.round(total * 12 / 60))} min
-    </p>
-  );
-}
-
+// Keep the shared button import available for future compact row actions in this
+// screen's own wrapper without adding a second button implementation.
+void Button;

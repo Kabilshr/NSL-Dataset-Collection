@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"nslcollector/internal/ids"
 )
@@ -141,8 +142,13 @@ func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 	var profileJSON string
 	var started, ended, mediaDur sql.NullInt64
 	var sourcePresent int
+	var setID, setName, versionID, importID, importSource string
+	var versionNo int
+	var importCreated sql.NullInt64
+	var labelCount int
 	err := sc.Scan(&v.ID, &v.ParticipantID, &v.ParticipantCode, &v.VocabularyImportID, &v.VolumeID,
-		&v.State, &v.TargetRepetitions, &v.CreatedAtMs, &started, &ended, &v.LastSeq, &v.LastEventSeq, &profileJSON, &v.Notes, &v.FailureReason, &v.IngestTokenHash, &mediaDur, &sourcePresent)
+		&v.State, &v.TargetRepetitions, &v.CreatedAtMs, &started, &ended, &v.LastSeq, &v.LastEventSeq, &profileJSON, &v.Notes, &v.FailureReason, &v.IngestTokenHash, &mediaDur, &sourcePresent,
+		&setID, &setName, &versionID, &versionNo, &importID, &importSource, &importCreated, &labelCount)
 	if err != nil {
 		return v, err
 	}
@@ -157,6 +163,26 @@ func scanSession(sc interface{ Scan(...any) error }) (Session, error) {
 		ms := ended.Int64 - started.Int64
 		v.DurationMs = &ms
 	}
+	origin := &VocabularySessionOrigin{Kind: "missing", SnapshotLabelCount: labelCount}
+	switch {
+	case setID != "" && versionID != "":
+		origin.Kind = "set"
+		origin.VocabularySetID = setID
+		origin.VocabularySetName = setName
+		origin.VocabularySetVersionID = versionID
+		origin.VocabularySetVersion = versionNo
+	case importID != "":
+		origin.Kind = "legacy"
+	}
+	if importID != "" {
+		origin.VocabularyImportID = importID
+		origin.VocabularySourceName = importSource
+		if importCreated.Valid {
+			created := importCreated.Int64
+			origin.ImportCreatedAtMs = &created
+		}
+	}
+	v.VocabularyOrigin = origin
 	_ = json.Unmarshal([]byte(profileJSON), &v.Profile)
 	return v, nil
 }
@@ -165,39 +191,80 @@ const sessionSelect = `SELECT s.id, s.participant_id, p.code, s.vocabulary_impor
 	s.state, s.target_repetitions, s.created_at_ms, s.started_at_ms, s.ended_at_ms,
 	s.last_seq, s.last_event_seq, s.profile_json, s.notes, s.failure_reason, s.ingest_token_hash,
 	(SELECT ma.duration_ms FROM media_assets ma WHERE ma.session_id=s.id AND ma.kind='source' ORDER BY ma.created_at_ms DESC, ma.rowid DESC LIMIT 1),
-	EXISTS(SELECT 1 FROM media_assets ma WHERE ma.session_id=s.id AND ma.kind='source')
-	FROM sessions s JOIN participants p ON p.id = s.participant_id`
+	EXISTS(SELECT 1 FROM media_assets ma WHERE ma.session_id=s.id AND ma.kind='source'),
+	COALESCE(svo.vocabulary_set_id,''), COALESCE(vs.name,''), COALESCE(svo.vocabulary_set_version_id,''),
+	COALESCE(vsv.version_no,0), COALESCE(vi.id,''), COALESCE(vi.source_name,''), vi.created_at_ms,
+	(SELECT COUNT(*) FROM session_labels slc WHERE slc.session_id=s.id)
+	FROM sessions s JOIN participants p ON p.id = s.participant_id
+	LEFT JOIN session_vocabulary_origins svo ON svo.session_id=s.id
+	LEFT JOIN vocabulary_sets vs ON vs.id=svo.vocabulary_set_id
+	LEFT JOIN vocabulary_set_versions vsv ON vsv.id=svo.vocabulary_set_version_id
+	LEFT JOIN vocabulary_imports vi ON vi.id=COALESCE(vsv.source_import_id, s.vocabulary_import_id)`
 
 func (s *Store) GetSession(ctx context.Context, id string) (Session, error) {
 	return scanSession(s.db.QueryRowContext(ctx, sessionSelect+` WHERE s.id=?`, id))
 }
 
-func (s *Store) ListSessions(ctx context.Context, state string, limit int) ([]Session, error) {
+type SessionListFilter struct {
+	State           string
+	ParticipantID   string
+	VocabularySetID string
+	Limit           int
+	Offset          int
+}
+
+func (s *Store) ListSessionsPage(ctx context.Context, f SessionListFilter) ([]Session, int, error) {
+	limit := f.Limit
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	q := sessionSelect
-	args := []any{}
-	if state != "" {
-		q += ` WHERE s.state=?`
-		args = append(args, state)
+	offset := f.Offset
+	if offset < 0 {
+		offset = 0
 	}
-	q += ` ORDER BY s.created_at_ms DESC LIMIT ?`
-	args = append(args, limit)
-	rows, err := s.db.QueryContext(ctx, q, args...)
+	where := []string{}
+	args := []any{}
+	if f.State != "" {
+		where = append(where, "s.state=?")
+		args = append(args, f.State)
+	}
+	if f.ParticipantID != "" {
+		where = append(where, "s.participant_id=?")
+		args = append(args, f.ParticipantID)
+	}
+	if f.VocabularySetID != "" {
+		where = append(where, `EXISTS (SELECT 1 FROM session_vocabulary_origins svo_f WHERE svo_f.session_id=s.id AND svo_f.vocabulary_set_id=?)`)
+		args = append(args, f.VocabularySetID)
+	}
+	clause := ""
+	if len(where) > 0 {
+		clause = ` WHERE ` + strings.Join(where, " AND ")
+	}
+	var total int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sessions s`+clause, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	q := sessionSelect + clause + ` ORDER BY s.created_at_ms DESC LIMIT ? OFFSET ?`
+	pageArgs := append(append([]any{}, args...), limit, offset)
+	rows, err := s.db.QueryContext(ctx, q, pageArgs...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := []Session{}
 	for rows.Next() {
 		v, err := scanSession(rows)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		out = append(out, v)
 	}
-	return out, rows.Err()
+	return out, total, rows.Err()
+}
+
+func (s *Store) ListSessions(ctx context.Context, state string, limit int) ([]Session, error) {
+	list, _, err := s.ListSessionsPage(ctx, SessionListFilter{State: state, Limit: limit})
+	return list, err
 }
 
 func (s *Store) SessionLabels(ctx context.Context, sessionID string) ([]SessionLabel, error) {

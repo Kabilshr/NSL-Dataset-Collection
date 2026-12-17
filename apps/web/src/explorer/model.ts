@@ -70,6 +70,7 @@ export type ExplorerFilterKey =
   | "participant"
   | "session"
   | "sign"
+  | "vocabularySetId"
   | "negativeClass"
   | "reviewState"
   | "processingState"
@@ -82,6 +83,7 @@ export const EXPLORER_FILTER_KEYS: readonly ExplorerFilterKey[] = [
   "participant",
   "session",
   "sign",
+  "vocabularySetId",
   "negativeClass",
   "reviewState",
   "processingState",
@@ -140,14 +142,24 @@ export function sortAllowedForCategory(category: ExplorerCategory, sort: Explore
 export function filterKeysForCategory(category: ExplorerCategory): ExplorerFilterKey[] {
   switch (category) {
     case "originals":
-      return ["participant", "volume"];
+      return ["participant", "vocabularySetId", "volume"];
     case "positive":
-      return ["participant", "session", "sign", "reviewState", "processingState", "video", "landmarks"];
+      return [
+        "participant",
+        "session",
+        "sign",
+        "vocabularySetId",
+        "reviewState",
+        "processingState",
+        "video",
+        "landmarks",
+      ];
     case "negative":
       return [
         "participant",
         "session",
         "sign",
+        "vocabularySetId",
         "negativeClass",
         "reviewState",
         "processingState",
@@ -158,7 +170,7 @@ export function filterKeysForCategory(category: ExplorerCategory): ExplorerFilte
       // Storage rows are assets, not samples: a "missing clip/landmark" filter
       // would describe a sample the row may not belong to. Keep the asset-scoped
       // filters only until the backend defines storage-level status semantics.
-      return ["participant", "session", "sign", "assetVersion", "volume"];
+      return ["participant", "session", "sign", "vocabularySetId", "assetVersion", "volume"];
     case "exports":
       return [];
   }
@@ -169,6 +181,7 @@ export function clearedFilterPatch(): ExplorerFilterPatch {
     participant: undefined,
     session: undefined,
     sign: undefined,
+    vocabularySetId: undefined,
     negativeClass: undefined,
     reviewState: undefined,
     processingState: undefined,
@@ -781,6 +794,7 @@ export function explorerQueryKey(query: ExplorerQuery): string {
     query.participant ?? "",
     query.session ?? "",
     query.sign ?? "",
+    query.vocabularySetId ?? "",
     query.negativeClass ?? "",
     query.reviewState ?? "",
     query.processingState ?? "",
@@ -853,6 +867,8 @@ export function parseExplorerHash(hash: string): ExplorerQuery {
   if (session) query.session = session;
   const sign = filterParam(params, "sign");
   if (sign) query.sign = sign;
+  const vocabularySetId = filterParam(params, "vocabularySetId");
+  if (vocabularySetId) query.vocabularySetId = vocabularySetId;
   const negativeClass = filterParam(params, "negativeClass");
   if (negativeClass) query.negativeClass = negativeClass;
   const reviewState = filterParam(params, "reviewState");
@@ -888,6 +904,7 @@ export function explorerHash(query: ExplorerQuery): string {
   if (query.participant) params.set("participant", query.participant);
   if (query.session) params.set("session", query.session);
   if (query.sign) params.set("sign", query.sign);
+  if (query.vocabularySetId) params.set("vocabularySetId", query.vocabularySetId);
   if (query.negativeClass) params.set("negativeClass", query.negativeClass);
   if (query.reviewState) params.set("reviewState", query.reviewState);
   if (query.processingState) params.set("processingState", query.processingState);

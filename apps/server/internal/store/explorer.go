@@ -138,6 +138,7 @@ type ExplorerQuery struct {
 	Video           string
 	Landmarks       string
 	Volume          string
+	VocabularySetID string
 }
 
 func ValidExplorerCategory(c string) bool { return explorerCategories[c] }
@@ -335,6 +336,10 @@ func (s *Store) explorerSamples(ctx context.Context, q ExplorerQuery, negative b
 	if q.Volume != "" {
 		where = append(where, "s.volume_id = ?")
 		args = append(args, q.Volume)
+	}
+	if q.VocabularySetID != "" {
+		where = append(where, vocabularySetSessionCond("s"))
+		args = append(args, q.VocabularySetID)
 	}
 	// Filters are applied here, before COUNT and LIMIT/OFFSET, so total, pages
 	// and folders describe the same filtered inventory.
@@ -570,6 +575,10 @@ func (s *Store) explorerOriginals(ctx context.Context, q ExplorerQuery) ([]Explo
 	if q.Volume != "" {
 		where = append(where, "s.volume_id = ?")
 		args = append(args, q.Volume)
+	}
+	if q.VocabularySetID != "" {
+		where = append(where, vocabularySetSessionCond("s"))
+		args = append(args, q.VocabularySetID)
 	}
 	// Originals are session-level; a sign filter follows the recorded labels so
 	// it agrees with sign folders even when no sample exists for the label.
@@ -843,6 +852,10 @@ func (s *Store) explorerStorage(ctx context.Context, q ExplorerQuery) ([]Explore
 	if q.Volume != "" {
 		where = append(where, "s.volume_id = ?")
 		args = append(args, q.Volume)
+	}
+	if q.VocabularySetID != "" {
+		where = append(where, vocabularySetSessionCond("s"))
+		args = append(args, q.VocabularySetID)
 	}
 	if q.Sign != "" {
 		where = append(where, storageSignCond())

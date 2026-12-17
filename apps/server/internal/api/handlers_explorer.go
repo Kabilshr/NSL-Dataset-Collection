@@ -73,6 +73,7 @@ func (s *Server) handleExplorer(w http.ResponseWriter, r *http.Request) {
 		Video:           query.Get("video"),
 		Landmarks:       query.Get("landmarks"),
 		Volume:          query.Get("volume"),
+		VocabularySetID: query.Get("vocabularySetId"),
 	})
 	if err != nil {
 		if errors.Is(err, store.ErrExplorerQuery) {

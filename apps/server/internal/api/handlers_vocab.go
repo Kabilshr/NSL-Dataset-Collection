@@ -1,6 +1,7 @@
 package api
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -20,6 +21,53 @@ func (s *Server) handleVocabularyPreview(w http.ResponseWriter, r *http.Request)
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "bad_request", err.Error(), nil)
 		return
+	}
+	targetSetID := ""
+	if r.MultipartForm != nil {
+		if vals := r.MultipartForm.Value["targetSetId"]; len(vals) > 0 {
+			targetSetID = strings.TrimSpace(vals[0])
+		}
+	}
+	if targetSetID != "" {
+		if _, err := s.App.Store.GetVocabularySet(r.Context(), targetSetID); err != nil {
+			if err == store.ErrNotFound {
+				writeError(w, http.StatusBadRequest, "bad_request", "targetSetId does not identify an existing vocabulary set", nil)
+			} else {
+				mapStoreError(w, err)
+			}
+			return
+		}
+	}
+	conflicts, err := s.App.Store.VocabularyIdentityConflicts(r.Context(), preview.Rows, targetSetID)
+	if err != nil {
+		mapStoreError(w, err)
+		return
+	}
+	for _, c := range conflicts {
+		row := 1
+		for _, r := range preview.Rows {
+			if strings.TrimSpace(r.SignID) == strings.TrimSpace(c.SignID) {
+				row = r.Ordinal + 1
+				break
+			}
+		}
+		message := fmt.Sprintf(
+			"sign ID %q conflicts with vocabulary set %q: existing labels %q/%q, new labels %q/%q",
+			c.SignID, c.SetName, c.ExistingLabelNe, c.ExistingLabelEn, c.NewLabelNe, c.NewLabelEn,
+		)
+		if c.SetID == "" && c.SetName == "" {
+			message = fmt.Sprintf(
+				"sign ID %q has inconsistent labels within this selection: existing labels %q/%q, new labels %q/%q",
+				c.SignID, c.ExistingLabelNe, c.ExistingLabelEn, c.NewLabelNe, c.NewLabelEn,
+			)
+		}
+		preview.Issues = append(preview.Issues, store.VocabularyIssue{
+			Row:      row,
+			Field:    "signId",
+			Message:  message,
+			Severity: "error",
+		})
+		preview.Valid = false
 	}
 	writeJSON(w, http.StatusOK, preview)
 }

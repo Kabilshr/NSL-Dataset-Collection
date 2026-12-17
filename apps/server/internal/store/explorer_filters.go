@@ -29,6 +29,7 @@ type explorerFilters struct {
 	Video           string
 	Landmarks       string
 	Volume          string
+	VocabularySetID string
 }
 
 func (q ExplorerQuery) filters() explorerFilters {
@@ -43,6 +44,7 @@ func (q ExplorerQuery) filters() explorerFilters {
 		Video:           q.Video,
 		Landmarks:       q.Landmarks,
 		Volume:          q.Volume,
+		VocabularySetID: q.VocabularySetID,
 	}
 }
 
@@ -72,11 +74,13 @@ func normalizeExplorerFilters(q *ExplorerQuery) error {
 	q.Video = normalizeAssetStatus(q.Video)
 	q.Landmarks = normalizeAssetStatus(q.Landmarks)
 	q.Volume = strings.TrimSpace(q.Volume)
+	q.VocabularySetID = strings.TrimSpace(q.VocabularySetID)
 
 	for name, v := range map[string]string{
 		"participant": q.Participant, "session": q.Session, "sign": q.Sign,
 		"negativeClass": q.NegativeClass, "reviewState": q.ReviewState,
 		"processingState": q.ProcessingState, "volume": q.Volume,
+		"vocabularySetId": q.VocabularySetID,
 	} {
 		if len(v) > 200 {
 			return fmt.Errorf("%w: %s is limited to 200 characters", ErrExplorerQuery, name)
@@ -202,6 +206,14 @@ func assetStatus(current, any bool) string {
 	}
 }
 
+// vocabularySetSessionCond restricts rows to sessions with an explicit
+// set-version origin in the requested set. Legacy origin-less sessions are
+// never guessed into a set, so an opt-in set filter excludes them.
+func vocabularySetSessionCond(sessionAlias string) string {
+	return `EXISTS (SELECT 1 FROM session_vocabulary_origins svo_vocab
+		WHERE svo_vocab.session_id=` + sessionAlias + `.id AND svo_vocab.vocabulary_set_id = ?)`
+}
+
 // participantCond matches by participant code (what the UI shows) or by id.
 func participantCond(alias, value string) (string, []any) {
 	return "(" + alias + ".code = ? OR " + alias + ".id = ?)", []any{value, value}
@@ -274,6 +286,11 @@ func exportSampleExistsCond(f explorerFilters, exportExpr string) (string, []any
 	if f.Session != "" {
 		conds = append(conds, "sf.id = ?")
 		args = append(args, f.Session)
+	}
+	if f.VocabularySetID != "" {
+		conds = append(conds, `EXISTS (SELECT 1 FROM session_vocabulary_origins svo_vocab
+			WHERE svo_vocab.session_id=sf.id AND svo_vocab.vocabulary_set_id = ?)`)
+		args = append(args, f.VocabularySetID)
 	}
 	sc, sa := sampleFilterConds(f, "smf", "slf", true)
 	conds = append(conds, sc...)

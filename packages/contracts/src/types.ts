@@ -72,6 +72,9 @@ export type ApiErrorCode =
   | "invalid_boundary"
   | "boundary_window"
   | "bulk_conflict"
+  | "vocabulary_set_archived"
+  | "vocabulary_set_version_not_current"
+  | "vocabulary_identity_conflict"
   | "internal";
 
 export interface Health {
@@ -162,6 +165,108 @@ export interface VocabularyImportDetail extends VocabularyImport {
   rows: VocabularyRow[];
 }
 
+export interface VocabularySetSelection {
+  ordinal: number;
+  repetitionOverride?: number;
+}
+
+export interface VocabularySet {
+  id: string;
+  name: string;
+  createdAtMs: number;
+  updatedAtMs: number;
+  archivedAtMs?: number;
+  currentVersionId: string;
+  versionNo: number;
+  sourceImportId: string;
+  sourceName: string;
+  sha256: string;
+  format: "csv" | "xlsx";
+  signCount: number;
+  selectedSignCount: number;
+  defaultRepetitions: number;
+  totalAttempts: number;
+}
+
+export interface VocabularySetVersion extends Omit<VocabularySet, "name" | "archivedAtMs" | "updatedAtMs" | "currentVersionId"> {
+  setId: string;
+  versionNo: number;
+  selections: VocabularySetSelection[];
+}
+
+export interface VocabularySetDetail {
+  set: VocabularySet;
+  versions: VocabularySetVersion[];
+}
+
+export interface VocabularySetCreate {
+  name: string;
+  sourceImportId: string;
+  defaultRepetitions: number;
+  selections: VocabularySetSelection[];
+  clientRequestId?: string;
+}
+
+export interface VocabularySetVersionCreate {
+  expectedCurrentVersionId: string;
+  sourceImportId: string;
+  defaultRepetitions: number;
+  selections: VocabularySetSelection[];
+  clientRequestId?: string;
+}
+
+export interface VocabularySessionOrigin {
+  kind: "set" | "legacy" | "missing";
+  vocabularySetId?: string;
+  vocabularySetName?: string;
+  vocabularySetVersionId?: string;
+  vocabularySetVersion?: number;
+  vocabularyImportId?: string;
+  vocabularySourceName?: string;
+  importCreatedAtMs?: number;
+  snapshotLabelCount: number;
+}
+
+export interface ParticipantCollectionHistory {
+  sets: Array<{
+    setId: string;
+    setName: string;
+    archived?: boolean;
+    sessionCount: number;
+    lastSessionAtMs?: number;
+  }>;
+  legacyImports: Array<{
+    importId: string;
+    sourceName: string;
+    sessionCount: number;
+    lastSessionAtMs?: number;
+  }>;
+}
+
+export interface CollectionStart {
+  clientRequestId: string;
+  participantId?: string;
+  participantName?: string;
+  permissions: ConsentInput;
+  /** Explicit pin for the new vocabulary-set flow; omitted only by legacy clients. */
+  vocabularySetVersionId?: string;
+}
+
+export interface SessionListQuery {
+  state?: SessionState;
+  participantId?: string;
+  vocabularySetId?: string;
+  limit?: number;
+  offset?: number;
+}
+
+export interface SessionListResponse {
+  sessions: Session[];
+  total?: number;
+  limit?: number;
+  offset?: number;
+}
+
 export interface Consent {
   id: string;
   participantId: string;
@@ -216,6 +321,7 @@ export interface Session {
   participantId: string;
   participantCode?: string;
   vocabularyImportId?: string;
+  vocabularyOrigin?: VocabularySessionOrigin;
   volumeId?: string;
   state: SessionState;
   targetRepetitions: number;
@@ -378,6 +484,7 @@ export interface ExportFilters {
   groupNegativesAsUnknown?: boolean;
   participantIds?: string[];
   sessionIds?: string[];
+  vocabularySetIds?: string[];
   includeStates?: SampleState[];
   fromMs?: number;
   toMs?: number;
