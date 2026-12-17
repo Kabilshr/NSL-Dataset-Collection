@@ -71,8 +71,11 @@
   1512×982, 1280×800, 1024×768 and 480×844 are in ignored
   `dev-artifacts/qa/screenshots/`. Visually inspected current library/editor and
   import-dialog screenshots; synthetic metrics report no overflow or clipped
-  controls. Final independent read-only re-review and staged-diff audit remain
-  before the local commit.
+  controls. Final independent read-only re-review found no confirmed defects;
+  `git diff --cached --check` passed and the staged diff contained only task
+  UI/tests/docs files. Committed locally as `a8abe7c`
+  (`feat: simplify vocabulary management workflows`). The protected,
+  pre-existing `opencode.jsonc` edit remains unstaged and untouched.
 
 ## Multi-vocabulary library and session-level set selection (2026-12-17)
 
