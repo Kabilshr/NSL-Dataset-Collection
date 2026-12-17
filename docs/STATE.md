@@ -3,8 +3,8 @@
 ## Administrative UX redesign (2026-12-17)
 
 - Current checkout: local `main`, with three committed redesign milestones
-  (`f884baa`, `c2fdd9c`, `0de7ba8`); this current verified batch is staged for a
-  local checkpoint. Branch is ahead of `origin/main`; nothing is pushed. The
+  (`f884baa`, `c2fdd9c`, `0de7ba8`) and the verified polish checkpoint
+  (`33c4d28`). Branch is ahead of `origin/main`; nothing is pushed. The
   unrelated `opencode.jsonc` working-tree change is protected and unstaged.
   Recent playback
   reliability/editor work is committed (`23a2e9b`, `26877c8`, `446333e`) and
