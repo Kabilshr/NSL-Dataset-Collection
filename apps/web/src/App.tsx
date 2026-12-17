@@ -124,7 +124,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
         <div className="sidebar-brand">
           <span className="brand-mark" aria-hidden="true">NSL</span>
           <span className="brand-copy"><strong>NSL</strong><small>Dataset Collector</small></span>
-          <button className="sidebar-collapse" type="button" aria-label={collapsed ? "Expand navigation" : "Collapse navigation"} onClick={() => {
+          <button className="sidebar-collapse" type="button" aria-label={collapsed ? "Expand navigation" : "Collapse navigation"} aria-expanded={!collapsed} onClick={() => {
             const next = !collapsed;
             setCollapsed(next);
             localStorage.setItem("nsl-sidebar-collapsed", String(next));
@@ -132,7 +132,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
         </div>
         <nav className="app-nav" aria-label="Primary">
           {NAV.filter((item) => item.id !== "settings").map((item) => (
-            <button key={item.id} type="button" title={collapsed ? item.label : undefined}
+            <button key={item.id} type="button" aria-label={item.label} title={collapsed ? item.label : undefined}
               className={`nav-button${view === item.id ? " active" : ""}`}
               aria-current={view === item.id ? "page" : undefined} onClick={() => changeView(item.id)}>
               <span className="nav-glyph" aria-hidden="true">{item.glyph}</span><span className="nav-label">{item.label}</span>
@@ -140,7 +140,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <button type="button" title={collapsed ? "Settings" : undefined} className={`nav-button${view === "settings" ? " active" : ""}`}
+          <button type="button" aria-label="Settings" title={collapsed ? "Settings" : undefined} className={`nav-button${view === "settings" ? " active" : ""}`}
             aria-current={view === "settings" ? "page" : undefined} onClick={() => changeView("settings")}>
             <span className="nav-glyph" aria-hidden="true">⚙</span><span className="nav-label">Settings</span>
           </button>
@@ -150,7 +150,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
 
       <div className="app-workspace">
         <header className="app-header">
-          <button type="button" className="mobile-nav-toggle" aria-label="Open navigation" aria-expanded={drawerOpen} onClick={() => setDrawerOpen((open) => !open)}>☰</button>
+          <button type="button" className="mobile-nav-toggle" aria-label={drawerOpen ? "Close navigation" : "Open navigation"} aria-expanded={drawerOpen} onClick={() => setDrawerOpen((open) => !open)}>☰</button>
           <span className="header-context">{NAV.find((item) => item.id === view)?.label ?? "Settings"}</span>
           {storageProblem && <span className="storage-indicator" role="status">{storageProblem}</span>}
         </header>

@@ -43,11 +43,12 @@ describe("admin screens", () => {
     expect(html).toContain("No vocabulary imported yet");
   });
 
-  it("renders Recordings with history and empty state", () => {
+  it("renders Recordings with an actionable empty state and no permanent active-session notice", () => {
     const html = render(<RecordingsScreen onOpenVolunteer={noop} />);
-    expect(html).toContain("History");
-    expect(html).toContain("No finished recordings yet");
-    expect(html).toContain("No recordings in progress.");
+    expect(html).toContain("All recordings");
+    expect(html).toContain("No recordings yet. Start a new recording to begin.");
+    expect(html).toContain("New recording");
+    expect(html).not.toContain("No recordings in progress.");
   });
 
   it("renders the review editor with one native source and the approval actions", () => {

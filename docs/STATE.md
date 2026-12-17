@@ -23,19 +23,31 @@
   app shell is a stacked header and horizontal nav; lazy loading is already
   present for admin routes. Existing shared UI primitives are under
   `apps/web/src/components/ui/`; no lucide dependency exists.
-- First UI milestone implemented: replacing the horizontal admin nav with a
+- Shell milestone committed as `f884baa` (`feat(web): add compact admin sidebar shell`):
+  replacing the horizontal admin nav with a
   collapsible local-preference sidebar, keeping historical `#/review` useful by
   mapping the generic route to Recordings, retaining direct session review URLs,
-  and consolidating palette tokens. No backend/API or playback code changed.
+  adding keyboard/Escape/scrim drawer dismissal and accessible names, and
+  consolidating palette tokens. No backend/API or playback code changed.
+- Recordings implementation in progress: replaced the permanent empty active
+  notice, added clear recent-search scope and status filter, surfaced New
+  recording, moved raw failure text into disclosure, and made empty messaging
+  actionable. The live session endpoint is limited; search truthfully says
+  “recent recordings”. No fabricated review progress.
 - Verification: `bun run typecheck` passed; `bun test
   apps/web/src/app-render.test.tsx` passed (13 tests/47 assertions);
-  `bun run build` passed (existing Vite chunking warning). The build emitted
+  `bun run build` passed before the later Recordings changes (existing Vite
+  chunking warning). The build emitted
   entry JS 294.33 kB / 91.38 kB gzip, Review 91.82 / 29.01, Explorer 25.97 /
   8.01, CSS 54.39 / 10.53; these are current sizes only, no verified baseline
   comparison. Screenshot opened real stored rows due to API config; no visual
-  acceptance claimed. Exact next action: inspect Vite/API routing without
-  accessing API content, configure an isolated synthetic QA runtime, then
-  continue Recordings/Dataset and remaining screens. No subagent because all
+  acceptance claimed. After the Recordings change, initial focused tests found
+  a stale empty-state assertion; it was updated to assert the new actionable
+  semantics. Fresh `bun test apps/web/src` then passed 510 tests / 3223
+  assertions, and `bun run typecheck` passed. Exact next action: run fresh
+  production build, then continue Dataset/Vocabulary/Exports/Settings and
+  remaining screens. Browser acceptance remains blocked until isolated QA.
+  No subagent because all
   configured role agents resolve to opencode-go rather than the requested
   OpenAI provider.
 - Current Git commit remains `2b193c173bcc07ade714aa0ec02d47b67ff1472c`.

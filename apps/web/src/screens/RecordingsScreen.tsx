@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Session } from "@nsl/contracts";
 import { errorMessage } from "../api/client";
 import { useApp } from "../state/AppProvider";
@@ -19,6 +19,8 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
   const { api, sessions, notify, setReviewSessionId, setView, refreshSessions, refreshStats } = useApp();
   const [busy, setBusy] = useState(false);
   const [pendingFinalize, setPendingFinalize] = useState<Session | null>(null);
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("all");
 
   useEffect(() => {
     void refreshSessions();
@@ -39,16 +41,31 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
     [api, notify, refreshSessions, refreshStats],
   );
 
-  const active = sessions.filter((session) => ACTIVE_STATES.includes(session.state));
-  const history = sessions.filter((session) => !ACTIVE_STATES.includes(session.state));
+  const visible = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    return [...sessions]
+      .filter((session) => status === "all" || session.state === status)
+      .filter((session) => !query || `${session.participantCode ?? ""} ${session.participantId}`.toLowerCase().includes(query))
+      .sort((a, b) => (b.startedAtMs ?? 0) - (a.startedAtMs ?? 0));
+  }, [search, sessions, status]);
 
   return (
     <div className="stack">
-      <h1>Recordings</h1>
-
-      {active.length > 0 ? (
-        <section>
-          <h2 style={{ margin: "0 0 8px" }}>In progress</h2>
+      <div className="page-heading">
+        <h1>Recordings</h1>
+        <Button type="button" variant="primary" onClick={() => { setView("collect"); window.location.hash = "#/collect"; }}>New recording</Button>
+      </div>
+      <div className="recordings-toolbar">
+        <Input type="search" placeholder="Search recent recordings" aria-label="Search recent recordings" value={search} onChange={(event) => setSearch(event.target.value)} />
+        <Select aria-label="Filter recordings by status" value={status} onChange={(event) => setStatus(event.target.value)}>
+          <option value="all">All statuses</option>
+          {[...new Set(sessions.map((session) => session.state))].sort().map((value) => <option key={value} value={value}>{value}</option>)}
+        </Select>
+        <span className="hint">{visible.length} of {sessions.length} recent recordings</span>
+      </div>
+      {visible.some((session) => ACTIVE_STATES.includes(session.state)) ? (
+        <section className="recordings-section">
+          <h2>In progress</h2>
           <Table>
             <THead>
               <TR>
@@ -59,10 +76,10 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
               </TR>
             </THead>
             <TBody>
-              {active.map((session) => (
+              {visible.filter((session) => ACTIVE_STATES.includes(session.state)).map((session) => (
                 <TR key={session.id}>
                   <TD>
-                    <span className="mono">{session.participantCode ?? session.participantId.slice(0, 8)}</span>
+                    <span>{session.participantCode ?? "Participant"}</span>
                   </TD>
                   <TD>{session.state === "completed" ? "Completed" : session.state === "failed" ? "Capture failed" : session.state}</TD>
                   <TD>{session.startedAtMs ? formatDateTime(session.startedAtMs) : "—"}</TD>
@@ -79,40 +96,37 @@ export function RecordingsScreen({ onOpenVolunteer }: { onOpenVolunteer: (sessio
             </TBody>
           </Table>
         </section>
-      ) : (
-        <p className="hint">No recordings in progress.</p>
-      )}
+      ) : null}
 
       <section>
-        <h2 style={{ margin: "0 0 8px" }}>History</h2>
-        {history.length === 0 ? (
-          <p className="empty">No finished recordings yet</p>
+        <h2 className="recordings-section-title">All recordings</h2>
+        {visible.length === 0 ? (
+          <p className="empty">{sessions.length === 0 ? "No recordings yet. Start a new recording to begin." : "No recordings match these filters."}</p>
         ) : (
           <Table>
             <THead>
               <TR>
                 <TH>Participant</TH>
-                <TH>State</TH>
-                <TH>Started</TH>
+                <TH>Recorded</TH>
                 <TH>Duration</TH>
+                <TH>Status</TH>
                 <TH aria-label="Actions" />
               </TR>
             </THead>
             <TBody>
-              {history.map((session) => (
+              {visible.filter((session) => !ACTIVE_STATES.includes(session.state)).map((session) => (
                 <TR key={session.id}>
                   <TD>
-                    <span className="mono">{session.participantCode ?? session.participantId.slice(0, 8)}</span>
+                    <span>{session.participantCode ?? "Participant"}</span>
                   </TD>
-                  <TD>{session.state === "completed" ? "Completed" : session.state === "failed" ? "Capture failed" : session.state}</TD>
                   <TD>{session.startedAtMs ? formatDateTime(session.startedAtMs) : "—"}</TD>
                   <TD>{session.durationMs ? formatDuration(session.durationMs) : "—"}</TD>
+                  <TD>{session.state === "completed" ? "Completed" : session.state === "failed" ? "Incomplete capture" : session.state}</TD>
                   <TD className="row space-between">
-                    {session.state === "failed" ? (
-                      <span className="hint" title={session.failureReason ?? ""}>
-                        {session.failureReason ? `${session.failureReason.split(":")[0]}` : "capture failed"}
-                      </span>
-                    ) : null}
+                    {session.state === "failed" && session.failureReason ? <details className="recording-error">
+                      <summary>Details</summary><p>{session.failureReason}</p>
+                      <p>Review the source status before retrying; incomplete captures are not automatically recoverable.</p>
+                    </details> : null}
                     {session.state === "failed" ? (
                       <Button
                         type="button"
