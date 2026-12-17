@@ -64,7 +64,8 @@ describe("admin screens", () => {
 
   it("renders Exports with consent-aware note and no polling button", () => {
     const html = render(<ExportsScreen />);
-    expect(html).toContain("Dataset export");
+    expect(html).toContain("Exports");
+    expect(html).toContain("New export");
     expect(html).toContain("No exports yet");
   });
 

@@ -143,6 +143,12 @@ export function ExplorerView({
   }, [query.q]);
 
   useEffect(() => {
+    if (search.trim() === (query.q ?? "")) return;
+    const timer = window.setTimeout(() => onSearch(search.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [onSearch, query.q, search]);
+
+  useEffect(() => {
     setExportFileId(null);
   }, [selectedId]);
 
@@ -172,7 +178,7 @@ export function ExplorerView({
   return (
     <div className="stack explorer">
       <div className="row space-between wrap">
-        <h1>Explorer</h1>
+        <h1>Dataset</h1>
         {page ? <span className="hint">{total} items</span> : null}
       </div>
 
@@ -208,11 +214,11 @@ export function ExplorerView({
           </Select>
         </label>
         <label className="explorer-control grow">
-          <span className="field-label">Search</span>
           <Input
             type="search"
             value={search}
             placeholder="Name, sign or participant"
+            aria-label="Search dataset"
             onChange={(event) => setSearch(event.target.value)}
           />
         </label>
@@ -229,9 +235,6 @@ export function ExplorerView({
             ))}
           </Select>
         </label>
-        <Button type="submit" >
-          Search
-        </Button>
         <div className="explorer-layout-switch" role="group" aria-label="Results layout">
           <Button
             type="button"
@@ -438,9 +441,6 @@ export function ExplorerView({
                     >
                       {item.name}
                     </Button>
-                    {item.path && item.path !== item.name ? (
-                      <div className="mono explorer-item-path">{item.path}</div>
-                    ) : null}
                   </TD>
                   {columns.map((column) => (
                     <TD key={column}>{renderCell(column, item)}</TD>
@@ -1258,6 +1258,10 @@ export function ExplorerScreen() {
     };
   }, []);
 
+  const commitSearch = useCallback((q: string) => {
+    navigate({ ...query, q: q || undefined, offset: 0 });
+  }, [navigate, query]);
+
   return (
     <ExplorerView
       query={query}
@@ -1272,7 +1276,7 @@ export function ExplorerScreen() {
         navigate({ ...clearUnsupportedFilters(query, category), key: undefined, offset: 0 })
       }
       onGroup={(group) => navigate({ ...query, group, key: undefined, offset: 0 })}
-      onSearch={(q) => navigate({ ...query, q: q || undefined, offset: 0 })}
+      onSearch={commitSearch}
       onSort={(sort) => navigate({ ...query, sort: sort || undefined, offset: 0 })}
       onFilter={(patch) => navigate({ ...query, ...patch, key: undefined, offset: 0 })}
       onOpenFolder={(folder) => navigate({ ...query, key: folder.key, offset: 0 })}

@@ -136,6 +136,9 @@ kbd {
 .recording-error { max-width:190px; color:var(--text-dim); font-size:12px; }
 .recording-error summary { color:var(--accent); cursor:pointer; }
 .recording-error p { margin-top:6px; overflow-wrap:anywhere; }
+.settings-advanced { display:flex; flex-direction:column; gap:8px; }
+.settings-advanced h2 { font-size:15px; }
+.settings-advanced summary { color:var(--text-dim); cursor:pointer; }
 
 /* ---------- primitives ---------- */
 .card {

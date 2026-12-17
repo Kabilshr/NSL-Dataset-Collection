@@ -77,6 +77,7 @@ export function SettingsScreen() {
 
   return (
     <div className="stack">
+      <div className="page-heading"><h1>Settings</h1></div>
       <div className="card">
         <h2 style={{ marginBottom: 12 }}>Recording</h2>
         <div className="row wrap" style={{ gap: 12 }}>
@@ -176,24 +177,27 @@ function StorageCard() {
   const backend = health?.commit || "unknown";
   const mismatch = backend !== "unknown" && frontend.commit !== backend;
   return (
-    <div className="card">
-      <h2>Service</h2>
-      <div className="row wrap" style={{ gap: 24, marginTop: 8 }}>
-        <span className="hint">FFmpeg: {health?.ffmpeg?.available ? health.ffmpeg.version?.split(" ").slice(0, 2).join(" ") : "missing"}</span>
-        <span className="hint">Landmark worker: {health?.worker?.available ? "ready" : (health?.worker?.note ?? "not installed")}</span>
-        <span className="hint">Data dir: {health?.dataDir}</span>
-      </div>
-      <div className="row wrap" style={{ gap: 24, marginTop: 6 }}>
-        <span className="hint mono" data-testid="build-frontend">Frontend {frontend.commit}{frontend.builtAt ? ` · ${frontend.builtAt.replace("T", " ").slice(0, 16)}` : ""}</span>
-        <span className="hint mono" data-testid="build-backend">Backend {backend}{health?.branch ? ` · ${health.branch}` : ""}</span>
-        <span className="hint mono" data-testid="build-served-ui">Served UI {health?.web?.main || "unknown"}</span>
-      </div>
+    <section className="settings-advanced">
+      <h2>Advanced</h2>
       {mismatch ? (
         <p className="hint" role="alert" data-testid="build-mismatch" style={{ color: "var(--warn)", marginTop: 6 }}>
           The browser is running frontend {frontend.commit} while the server is {backend}. Run <span className="mono">bun run start</span> from the checkout you are testing.
         </p>
       ) : null}
-    </div>
+      <details>
+        <summary>Build identity and diagnostics</summary>
+        <div className="row wrap" style={{ gap: 24, marginTop: 8 }}>
+          <span className="hint">FFmpeg: {health?.ffmpeg?.available ? health.ffmpeg.version?.split(" ").slice(0, 2).join(" ") : "missing"}</span>
+          <span className="hint">Landmark worker: {health?.worker?.available ? "ready" : (health?.worker?.note ?? "not installed")}</span>
+          <span className="hint">Data directory: {health?.dataDir}</span>
+        </div>
+        <div className="row wrap" style={{ gap: 24, marginTop: 6 }}>
+          <span className="hint mono" data-testid="build-frontend">Frontend {frontend.commit}{frontend.builtAt ? ` · ${frontend.builtAt.replace("T", " ").slice(0, 16)}` : ""}</span>
+          <span className="hint mono" data-testid="build-backend">Backend {backend}{health?.branch ? ` · ${health.branch}` : ""}</span>
+          <span className="hint mono" data-testid="build-served-ui">Served UI {health?.web?.main || "unknown"}</span>
+        </div>
+      </details>
+    </section>
   );
 }
 

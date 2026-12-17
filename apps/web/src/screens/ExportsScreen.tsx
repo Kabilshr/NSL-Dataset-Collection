@@ -63,8 +63,11 @@ export function ExportsScreen() {
 
   return (
     <div className="stack">
+      <div className="page-heading">
+        <h1>Exports</h1>
+      </div>
       <div className="card">
-        <h2 style={{ marginBottom: 12 }}>Dataset export</h2>
+        <h2 style={{ marginBottom: 12 }}>New export</h2>
         <p className="hint" style={{ marginBottom: 12 }}>
           Approved samples only. Samples without active training and retention consent are excluded.
         </p>

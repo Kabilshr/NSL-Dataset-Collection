@@ -42,13 +42,14 @@ describe("Dataset Explorer view", () => {
   it("renders categories, grouping, search and server-driven empty state", () => {
     const page = normalizeExplorerPage({ folders: [], items: [], total: 0 }, query);
     const html = renderView({ page });
-    expect(html).toContain("Explorer");
+    expect(html).toContain("Dataset");
     expect(html).toContain("Originals");
-    expect(html).toContain("Positive");
-    expect(html).toContain("Negative");
+    expect(html).toContain("Signs");
+    expect(html).toContain("Unknown");
     expect(html).toContain("Exports");
     expect(html).toContain("Storage");
-    expect(html).toContain("Search");
+    expect(html).toContain('aria-label="Search dataset"');
+    expect(html).not.toContain(">Search</button>");
     expect(html).toContain("No files for this selection.");
     // No manual refresh control; only failure retries exist.
     expect(html).not.toContain("Refresh");

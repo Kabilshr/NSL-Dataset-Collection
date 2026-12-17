@@ -53,8 +53,8 @@ export function writeExplorerLayout(
 
 export const CATEGORY_OPTIONS: ReadonlyArray<{ value: ExplorerCategory; label: string }> = [
   { value: "originals", label: "Originals" },
-  { value: "positive", label: "Positive" },
-  { value: "negative", label: "Negative" },
+  { value: "positive", label: "Signs" },
+  { value: "negative", label: "Unknown" },
   { value: "exports", label: "Exports" },
   { value: "storage", label: "Storage" },
 ];

@@ -100,6 +100,9 @@ export function VocabularyScreen() {
 
   return (
     <div className="stack">
+      <div className="page-heading">
+        <h1>Vocabulary</h1>
+      </div>
       <div className="card">
         <div className="row space-between wrap">
           <h2>Import vocabulary</h2>
