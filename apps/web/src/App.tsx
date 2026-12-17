@@ -20,14 +20,12 @@ function RouteFallback() {
   return <p className="hint" role="status">Loading…</p>;
 }
 
-const NAV: Array<{ id: View; label: string }> = [
-  { id: "collect", label: "Collect" },
-  { id: "vocabulary", label: "Vocabulary" },
-  { id: "recordings", label: "Recordings" },
-  { id: "review", label: "Review" },
-  { id: "explorer", label: "Explorer" },
-  { id: "exports", label: "Exports" },
-  { id: "settings", label: "Settings" },
+const NAV: Array<{ id: View; label: string; glyph: string }> = [
+  { id: "collect", label: "Collect", glyph: "＋" },
+  { id: "recordings", label: "Recordings", glyph: "◷" },
+  { id: "vocabulary", label: "Vocabulary", glyph: "文" },
+  { id: "explorer", label: "Dataset", glyph: "▤" },
+  { id: "exports", label: "Exports", glyph: "⇧" },
 ];
 
 interface HashRoute {
@@ -46,7 +44,9 @@ function currentHash(): HashRoute {
   const known = NAV.find((item) => item.id === part);
   return {
     volunteerSessionId: null,
-    view: known?.id ?? "collect",
+    // Keep the historical queue URL useful without exposing Review as a
+    // separate destination; review is entered from a recording.
+    view: known?.id ?? (part === "review" ? "recordings" : part === "settings" ? "settings" : "collect"),
     reviewSessionId: part === "review" && id ? id : null,
   };
 }
@@ -99,44 +99,61 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
           : "Storage low"
         : null;
 
+  const [collapsed, setCollapsed] = useState(() => localStorage.getItem("nsl-sidebar-collapsed") === "true");
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const changeView = (id: View) => {
+    setView(id);
+    window.location.hash = `#/${id}`;
+    setDrawerOpen(false);
+  };
+  useEffect(() => {
+    if (!drawerOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setDrawerOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [drawerOpen]);
+
   return (
-    <div className="app">
+    <div className={`app${collapsed ? " sidebar-collapsed" : ""}${drawerOpen ? " drawer-open" : ""}`}>
       <a className="skip-link" href="#main">
         Skip to content
       </a>
-      <header className="app-header">
-        <div className="brand">
-          <span className="brand-mark" aria-hidden="true">
-            NSL
-          </span>
-          <strong>Dataset Collector</strong>
+      <aside className="app-sidebar" aria-label="Application navigation">
+        <div className="sidebar-brand">
+          <span className="brand-mark" aria-hidden="true">NSL</span>
+          <span className="brand-copy"><strong>NSL</strong><small>Dataset Collector</small></span>
+          <button className="sidebar-collapse" type="button" aria-label={collapsed ? "Expand navigation" : "Collapse navigation"} onClick={() => {
+            const next = !collapsed;
+            setCollapsed(next);
+            localStorage.setItem("nsl-sidebar-collapsed", String(next));
+          }}>{collapsed ? "›" : "‹"}</button>
         </div>
-        {storageProblem ? (
-          <span className="hint" role="status">
-            {storageProblem}
-          </span>
-        ) : null}
-      </header>
+        <nav className="app-nav" aria-label="Primary">
+          {NAV.filter((item) => item.id !== "settings").map((item) => (
+            <button key={item.id} type="button" title={collapsed ? item.label : undefined}
+              className={`nav-button${view === item.id ? " active" : ""}`}
+              aria-current={view === item.id ? "page" : undefined} onClick={() => changeView(item.id)}>
+              <span className="nav-glyph" aria-hidden="true">{item.glyph}</span><span className="nav-label">{item.label}</span>
+            </button>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          <button type="button" title={collapsed ? "Settings" : undefined} className={`nav-button${view === "settings" ? " active" : ""}`}
+            aria-current={view === "settings" ? "page" : undefined} onClick={() => changeView("settings")}>
+            <span className="nav-glyph" aria-hidden="true">⚙</span><span className="nav-label">Settings</span>
+          </button>
+        </div>
+      </aside>
+      {drawerOpen && <button className="drawer-scrim" type="button" aria-label="Close navigation" onClick={() => setDrawerOpen(false)} />}
 
-      <nav className="app-nav" aria-label="Primary">
-        {NAV.map((item) => (
-          <Button
-            key={item.id}
-            type="button"
-            size="sm"
-            variant="ghost"
-            className={`nav-button${view === item.id ? " active" : ""}`}
-            aria-current={view === item.id ? "page" : undefined}
-            onClick={() => {
-              setView(item.id);
-              window.location.hash = `#/${item.id}`;
-            }}
-          >
-            {item.label}
-          </Button>
-        ))}
-      </nav>
-
+      <div className="app-workspace">
+        <header className="app-header">
+          <button type="button" className="mobile-nav-toggle" aria-label="Open navigation" aria-expanded={drawerOpen} onClick={() => setDrawerOpen((open) => !open)}>☰</button>
+          <span className="header-context">{NAV.find((item) => item.id === view)?.label ?? "Settings"}</span>
+          {storageProblem && <span className="storage-indicator" role="status">{storageProblem}</span>}
+        </header>
       <main id="main" className="app-main">
         {healthError ? (
           <Banner
@@ -164,6 +181,7 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
           {view === "settings" ? <SettingsScreen /> : null}
         </Suspense>
       </main>
+      </div>
 
       <div className="toasts" aria-live="polite">
         {toasts.map((toast) => (

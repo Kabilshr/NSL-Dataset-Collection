@@ -1,5 +1,45 @@
 # Project state
 
+## Administrative UX redesign (2026-12-17)
+
+- Current checkout: local `main` at `2b193c173bcc07ade714aa0ec02d47b67ff1472c`,
+  27 commits ahead of `origin/main`. The only pre-existing working-tree change
+  is `opencode.jsonc`; inspected its diff and left it untouched. Recent playback
+  reliability/editor work is committed (`23a2e9b`, `26877c8`, `446333e`) and
+  protected from this visual redesign.
+- `localhost:8787` was not listening. A later Vite-only visual check was
+  mistakenly allowed to use the configured API base and returned live stored
+  rows. No controls were activated and no writes, recordings, annotations,
+  exports or research database contents were changed; stop visual/API browsing
+  until the QA harness has demonstrably isolated synthetic storage. The browser
+  tab and coordinator-started Vite process were closed. Do not repeat or include
+  those row details. No valid baseline screenshot exists.
+- `opencode debug agents` resolves every requested implementation/review agent
+  to `opencode-go/deepseek-v4.1-flash`, not OpenAI. Per request not to silently
+  substitute providers, no subagents were dispatched; coordinator is proceeding
+  directly without changing model config.
+- Initial inventory: hash routes cover Collect, Vocabulary, Recordings, Review
+  queue/editor, Explorer, Exports, Settings and separate Volunteer. Existing
+  app shell is a stacked header and horizontal nav; lazy loading is already
+  present for admin routes. Existing shared UI primitives are under
+  `apps/web/src/components/ui/`; no lucide dependency exists.
+- First UI milestone implemented: replacing the horizontal admin nav with a
+  collapsible local-preference sidebar, keeping historical `#/review` useful by
+  mapping the generic route to Recordings, retaining direct session review URLs,
+  and consolidating palette tokens. No backend/API or playback code changed.
+- Verification: `bun run typecheck` passed; `bun test
+  apps/web/src/app-render.test.tsx` passed (13 tests/47 assertions);
+  `bun run build` passed (existing Vite chunking warning). The build emitted
+  entry JS 294.33 kB / 91.38 kB gzip, Review 91.82 / 29.01, Explorer 25.97 /
+  8.01, CSS 54.39 / 10.53; these are current sizes only, no verified baseline
+  comparison. Screenshot opened real stored rows due to API config; no visual
+  acceptance claimed. Exact next action: inspect Vite/API routing without
+  accessing API content, configure an isolated synthetic QA runtime, then
+  continue Recordings/Dataset and remaining screens. No subagent because all
+  configured role agents resolve to opencode-go rather than the requested
+  OpenAI provider.
+- Current Git commit remains `2b193c173bcc07ade714aa0ec02d47b67ff1472c`.
+
 ## Review interval initialization, playback and trim persistence (2026-12-17)
 
 - The researcher reports that manual Review Editor testing now works in Google
