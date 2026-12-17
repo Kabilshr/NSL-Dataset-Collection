@@ -1,5 +1,64 @@
 # Project state
 
+## Multi-vocabulary library and session-level set selection (2026-12-17)
+
+- Phase 0 started from local `main` at `08ed3f6`, five commits ahead of
+  `origin/main`; only the pre-existing `opencode.jsonc` modification is
+  uncommitted and protected. No worktree or data changes made.
+- Read root and application `AGENTS.md`, `docs/REQUIREMENTS.md`,
+  `docs/STATE.md`, `docs/SKILL-ROUTING.md` and the SQLite schema reference.
+  Loaded `nsl-dataset-integrity`, `nsl-dataset-privacy`,
+  `nsl-collection-ux`, and `frontend-design`. OpenAI is not the configured
+  provider for agents; after explicit user authorization, use existing
+  `opencode-go/deepseek-v4.1-flash` assignments without changing configuration.
+- Initial implementation audit: multiple immutable imports already exist in
+  `vocabulary_imports`, each with UUID-like `imp_…` identity, original
+  `source_name`, SHA-256, format, creation timestamp, and parsed row snapshot.
+  `vocabulary_items` stores import-scoped ordinals, sign IDs, Nepali/English
+  labels, kind and optional per-row repetitions. Preview/import already use
+  the CSV/XLSX parser and validation; uploads are capped at 8 MiB, currently
+  one file per request, and imports are not deduplicated by hash.
+- Configuration is currently one `settings.activeConfig` with import ID,
+  selected ordinals and per-ordinal repetition overrides plus global default
+  repetitions. `StartCollection` reads that global setting, then atomically
+  snapshots selected rows/repetitions into `session_labels`; sessions retain
+  `vocabulary_import_id`, and sample expected labels read session snapshots
+  with import fallback for legacy data. Collect currently cannot select a set
+  independently and its start API accepts no explicit configuration.
+- Agent delegation authorized by user after disclosing configured provider:
+  phase-0 exploration and architecture compatibility review are the current
+  first two assignments; do not dispatch more than three concurrently.
+- Exploration confirmed that session ordinals are used by events, samples,
+  review, proposals and bulk edits, so one vocabulary import per recording
+  remains the compatible scope; combining multiple imports into one session is
+  not required by the request and would require a broad identity migration.
+  Today clip names, dataset grouping and effective training labels use bare
+  `sign_id` globally. Cross-import duplicate IDs therefore cannot be treated
+  as import-scoped without changing existing semantics; detect inconsistent
+  labels explicitly and keep per-session labels snapshot-resolved.
+- Architecture advisory recommends and coordinator locks a separation between
+  import provenance and named sets
+  and immutable set versions; append-only selected ordinals and repetition
+  config; archive rather than deletion; duplicate a set by reusing immutable
+  import rows; pin the chosen current version at atomic session start; preserve
+  legacy starts and origin-less historical sessions; and keep set/version IDs
+  out of filenames/manifests. Architect confirmed safe migration by creating
+  one deterministic initial set/version per existing import, without changing
+  any existing record or fabricating session-origin rows. Global default
+  repetitions seed version defaults; only a valid matching legacy active config
+  seeds that import's selected ordinals/overrides.
+- Synthetic QA planning has identified persisted-state assertions for
+  independent configs, selected-session snapshots, archive/restart, participant
+  reuse, duplicate/conflicting import handling, explorer/recordings filters,
+  export eligibility/privacy, stale selection and migration. All fixtures will
+  remain on the isolated temporary loopback/SQLite harness.
+- Contract locked in `docs/DECISIONS.md`. Next phase: coordinator updates
+  versioned OpenAPI/TypeScript shapes, then dispatches disjoint backend,
+  frontend and QA ownership. No production implementation has been changed yet.
+- Next: finish API/import and identity audit, receive exploration/architecture
+  summaries, lock a minimal additive contract, then assign disjoint backend,
+  frontend and synthetic QA changes.
+
 ## Administrative UX redesign (2026-12-17)
 
 - Current checkout: local `main`, with three committed redesign milestones

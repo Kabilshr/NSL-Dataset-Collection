@@ -22,6 +22,52 @@ processing worker by default; no fixed trimming.
   tables. Reveal exact paths under an explicit details disclosure; never imply
   registered asset sizes equal whole-volume usage.
 
+## Multi-vocabulary library and collection selection (2026-12-17)
+
+- Keep immutable import provenance separate from a named vocabulary set and its
+  immutable versions. A set version references exactly one existing import;
+  no multi-import composition or custom sign reordering is introduced.
+- Create additive set/version/selection/origin tables. One deterministic
+  initial set/version is backfilled per pre-existing import so every saved
+  vocabulary remains available in the library. The set ID is derived from the
+  immutable import ID, never filename/content. Do not alter imported rows,
+  settings, sessions, labels, assets or exports during migration. Do not create
+  origin records for historical sessions: their import ID and `session_labels`
+  remain authoritative. Their UI provenance is rendered from that import, not
+  inferred from a mutable set name or configuration.
+- Set versions are append-only snapshots of source import, selected source
+  ordinals, default repetitions and optional per-sign repetition overrides.
+  Repetition precedence is selection override, imported row override, then
+  set-version default. Rename changes only set display metadata; archive blocks
+  new starts/versions but never deletes or alters referenced records. Duplicate
+  copies a selected version into a new set while reusing immutable import rows.
+- New collection starts pin an explicit current set-version ID. The server
+  atomically verifies the set/version is current and not archived, resolves
+  participant/consent/storage as today, then snapshots the effective labels and
+  repetitions into existing `session_labels` and writes a set-version origin.
+  Existing start requests without a set-version ID retain the legacy
+  `settings.activeConfig` behavior. Never mutate that legacy setting to switch
+  the new Collect selector. A stale version or archived selection fails
+  explicitly; the UI never silently changes the selected set.
+- Preserve global `sign_id` identity semantics already used by sample
+  correction, grouping and clip-name allocation. Matching IDs with matching
+  labels across sets remain grouped as today; differing labels for an existing
+  ID are surfaced as a validation error before a new set is accepted. Never
+  infer identity from matching text or rewrite imported IDs. Set/version IDs
+  never enter clip names or export identities.
+- Keep import uploads one-file-per-existing-request and process a multi-file
+  browser selection sequentially (bounded concurrency of one). Each valid file
+  gets its own import and set/version; valid files can succeed when another
+  file fails. Same-content reimports require an explicit reuse/new-set choice;
+  same filenames with different content never overwrite. No permanent delete
+  or unarchive operation is added.
+- Persist the last selected set as a separate local preference; per-set configs
+  persist in SQLite. Recording/Explorer/export filters use persisted session
+  origins for new sessions and do not fabricate set membership for legacy
+  sessions. Combined exports remain unfiltered unless the researcher explicitly
+  scopes them by set; existing consent, review, current-asset and UNKNOWN rules
+  remain unchanged.
+
 ## Review interval initialization and trim saves (2026-12-17)
 
 - Keep integer, half-open source intervals. A 1 ms difference between two
