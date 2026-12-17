@@ -1,24 +1,22 @@
 import { describe, expect, it } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import type {
-  Participant,
-  ParticipantCollectionHistory,
-  Session,
   VocabularyImportDetail,
-  VocabularyIssue,
   VocabularyPreview,
   VocabularyRow,
   VocabularySet,
   VocabularySetDetail,
 } from "@nsl/contracts";
 import {
-  ImportQueueView,
+  UpdateImportPreview,
+  VersionHistoryTable,
   VocabularyLibraryView,
   VocabularySetDetailView,
+  VocabularyUnavailableView,
   type VocabularySetDetailViewProps,
 } from "../vocabulary/views";
-import type { ImportQueueItem } from "../vocabulary/import-queue";
 import { initializeSignDrafts } from "../lib/vocabulary";
+import { editorActionAvailability, archiveBlockReason } from "../vocabulary/presentation";
 
 const noop = () => undefined;
 
@@ -56,7 +54,10 @@ const importDetail: VocabularyImportDetail = {
   rows,
 };
 
-const detail = (overrides: Partial<VocabularySet> = {}, versions?: VocabularySetDetail["versions"]): VocabularySetDetail => ({
+const detail = (
+  overrides: Partial<VocabularySet> = {},
+  versions?: VocabularySetDetail["versions"],
+): VocabularySetDetail => ({
   set: set(overrides),
   versions: versions ?? [
     {
@@ -92,7 +93,9 @@ const detail = (overrides: Partial<VocabularySet> = {}, versions?: VocabularySet
   ],
 });
 
-function detailProps(overrides: Partial<VocabularySetDetailViewProps> = {}): VocabularySetDetailViewProps {
+function detailProps(
+  overrides: Partial<VocabularySetDetailViewProps> = {},
+): VocabularySetDetailViewProps {
   const baseDetail = detail();
   return {
     detail: baseDetail,
@@ -104,52 +107,55 @@ function detailProps(overrides: Partial<VocabularySetDetailViewProps> = {}): Voc
       search: "",
       kind: "all",
     },
-    rename: baseDetail.set.name,
-    duplicateName: "Everyday signs copy",
-    duplicateVersionId: "ver_2",
     selectedForCollection: false,
+    dirty: false,
     activeAction: null,
     error: null,
     notice: null,
-    updateFile: null,
-    updatePreview: null,
-    updateError: null,
-    onRenameChange: noop,
-    onRename: noop,
+    onBack: noop,
     onUse: noop,
-    onDuplicateNameChange: noop,
-    onDuplicateVersionChange: noop,
-    onDuplicate: noop,
-    onArchive: noop,
     onDefaultRepetitionsChange: noop,
     onSignSearchChange: noop,
     onSignKindChange: noop,
     onDraftChange: noop,
+    onSetVisibleInclude: noop,
     onSaveVersion: noop,
-    onUpdateFile: noop,
-    onUpdateImport: noop,
+    onDiscard: noop,
+    onOpenRename: noop,
+    onOpenDuplicate: noop,
+    onOpenUpdateImport: noop,
+    onOpenVersionHistory: noop,
+    onOpenDetails: noop,
+    onArchive: noop,
     ...overrides,
   };
 }
 
 describe("Vocabulary library list", () => {
-  it("renders a compact searchable table with a quiet selected row and archived state", () => {
+  it("renders name/signs/attempts/updated/menu columns, one In use marker and keyboard row targets", () => {
     const sets = [
       set(),
       set({ id: "set_2", name: "Kitchen signs", sourceName: "kitchen.xlsx", format: "xlsx", versionNo: 1 }),
       set({ id: "set_3", name: "Archived set", archivedAtMs: 10 }),
+      set({
+        id: "set_4",
+        name: "nsl_test_vocabulary_fixed",
+        sourceName: "nsl_test_vocabulary_fixed.csv",
+      }),
+      set({ id: "set_5", name: "संकेत सेट", sourceName: "explicit.csv" }),
     ];
     const html = renderToStaticMarkup(
       <VocabularyLibraryView
         sets={sets}
         search=""
         includeArchived={false}
-        selectedId="set_1"
         selectedForCollectionId="set_1"
         onSearch={noop}
         onIncludeArchived={noop}
+        onClearSearch={noop}
         onOpen={noop}
         onUse={noop}
+        onOpenAction={noop}
       />,
     );
     expect(html).toContain('aria-label="Search vocabulary sets"');
@@ -157,174 +163,96 @@ describe("Vocabulary library list", () => {
     expect(html).toContain("Kitchen signs");
     expect(html).toContain("2 of 3 signs");
     expect(html).toContain("5 attempts");
-    expect(html).toContain("v2");
-    expect(html).toContain("vocab-set-row selected");
+    expect(html).toContain("Updated");
+    expect((html.match(/In use/g) ?? []).length).toBe(1);
+    const inUseMarker = html.match(/<span class="vocab-in-use">.*?<\/span>/)?.[0] ?? "";
+    expect(inUseMarker).toContain("<svg");
+    expect(inUseMarker).toContain('aria-hidden="true"');
+    expect(inUseMarker).toContain("In use");
+    expect(html).toContain('tabindex="0"');
+    expect(html).toContain('aria-haspopup="menu"');
+    expect(html).toContain('aria-label="Actions for Everyday signs"');
+    // Technical metadata stays out of the default library page.
+    expect(html).not.toContain("Source");
+    expect(html).not.toContain("SHA-256");
+    expect(html).not.toContain("v2");
+    // Default stem names get a readable presentation fallback.
+    expect(html).toContain("NSL Test Vocabulary Fixed");
+    // Explicit names (including Unicode) are preserved.
+    expect(html).toContain("संकेत सेट");
     expect(html).not.toContain("Archived set");
-    expect((html.match(/Use for collection/g) ?? []).length).toBe(2);
 
     const archived = renderToStaticMarkup(
       <VocabularyLibraryView
         sets={sets}
         search=""
         includeArchived
-        selectedId={null}
         selectedForCollectionId=""
         onSearch={noop}
         onIncludeArchived={noop}
+        onClearSearch={noop}
         onOpen={noop}
         onUse={noop}
+        onOpenAction={noop}
       />,
     );
     expect(archived).toContain("Archived set");
-    expect(archived).toContain("archived");
-    // The archived set's Use action is disabled.
-    const archivedRow = archived.split("<tr").find((row) => row.includes("Archived set")) ?? "";
-    expect(archivedRow).toContain("disabled");
+    expect(archived).toContain("Archived");
+    expect(archived).not.toContain("In use");
 
     const empty = renderToStaticMarkup(
       <VocabularyLibraryView
         sets={[]}
         search=""
         includeArchived={false}
-        selectedId={null}
         selectedForCollectionId=""
         onSearch={noop}
         onIncludeArchived={noop}
+        onClearSearch={noop}
         onOpen={noop}
         onUse={noop}
+        onOpenAction={noop}
       />,
     );
-    expect(empty).toContain("No vocabulary sets yet");
+    expect(empty).toContain(">No vocabulary sets yet<");
+    expect(empty).not.toContain("Import a CSV or XLSX file");
+  });
+
+  it("shows a no-match state with Clear search", () => {
+    const html = renderToStaticMarkup(
+      <VocabularyLibraryView
+        sets={[set()]}
+        search="missing"
+        includeArchived={false}
+        selectedForCollectionId=""
+        onSearch={noop}
+        onIncludeArchived={noop}
+        onClearSearch={noop}
+        onOpen={noop}
+        onUse={noop}
+        onOpenAction={noop}
+      />,
+    );
+    expect(html).toContain("No matching vocabulary sets");
+    expect(html).toContain("Clear search");
+    expect(html).not.toContain("No vocabulary sets yet");
+  });
+
+  it("shows an explicit unavailable state with a way back to the library", () => {
+    const html = renderToStaticMarkup(<VocabularyUnavailableView onBack={noop} />);
+    expect(html).toContain("Set unavailable");
+    expect(html).toContain("Back to vocabulary");
+    expect(html).not.toContain("restore");
+    expect(html).not.toContain("delete");
   });
 });
 
-describe("Import queue view", () => {
-  const sha = "b".repeat(64);
-  const issue: VocabularyIssue = { row: 2, field: "signId", message: "duplicate signId S1", severity: "error" };
-  const preview: VocabularyPreview = {
-    format: "csv",
-    sha256: sha,
-    rows: rows.slice(0, 1),
-    issues: [issue],
-    valid: false,
-  };
-  const item = (overrides: Partial<ImportQueueItem>): ImportQueueItem => ({
-    id: "item_1",
-    file: new File(["x"], "signs.csv", { type: "text/csv" }),
-    fileName: "signs.csv",
-    name: "signs",
-    status: "pending",
-    issues: [],
-    ...overrides,
-  });
-  const items: ImportQueueItem[] = [
-    item({ id: "item_1", fileName: "good.csv", name: "good", status: "imported", setId: "set_good", message: "Created set “good”" }),
-    item({ id: "item_2", fileName: "bad.csv", status: "invalid", preview, issues: [issue] }),
-    item({
-      id: "item_3",
-      fileName: "same-sha.csv",
-      status: "needs-choice",
-      duplicate: { existingSetId: "set_1", existingSetName: "Everyday signs", existingImportId: "imp_1" },
-    }),
-    item({ id: "item_4", fileName: "broken.xlsx", status: "error", error: "disk full" }),
-  ];
-
-  it("shows multiple-file input, drag/drop hint, per-file names, row issues and partial summary", () => {
-    const html = renderToStaticMarkup(
-      <ImportQueueView items={items} busy={false} onFiles={noop} onResolve={noop} />,
-    );
-    expect(html).toContain('type="file"');
-    expect(html).toContain("multiple");
-    expect(html).toContain("accept=\".csv,.xlsx");
-    expect(html).toContain("Drop CSV or XLSX files here");
-    expect(html).toContain("good.csv");
-    expect(html).toContain("good");
-    expect(html).toContain("bad.csv");
-    expect(html).toContain("Row 2");
-    expect(html).toContain("signId");
-    expect(html).toContain("duplicate signId S1");
-    expect(html).toContain("broken.xlsx");
-    expect(html).toContain("disk full");
-    expect(html).toContain("1 of 4 files succeeded · 1 imported · 1 invalid · 1 failed · 1 needs a choice");
-    expect(html).toContain("Reuse existing set");
-    expect(html).toContain("Create separate set");
-    expect(html).toContain("Everyday signs");
-    expect(html).toContain("SHA-256");
-  });
-
-  it("keeps resolved same-SHA decisions as a record while a later duplicate waits for choice", () => {
-    const html = renderToStaticMarkup(
-      <ImportQueueView
-        items={[
-          item({
-            id: "item_1",
-            fileName: "repeat.csv",
-            status: "reused",
-            hadChoice: true,
-            setId: "set_1",
-            name: "Signs set",
-            message: "Reused existing set “Signs set”",
-          }),
-          item({
-            id: "item_2",
-            fileName: "repeat.csv",
-            status: "needs-choice",
-            hadChoice: true,
-            duplicate: { existingSetId: "set_1", existingSetName: "Signs set", existingImportId: "imp_1" },
-          }),
-        ]}
-        busy={false}
-        onFiles={noop}
-        onResolve={noop}
-      />,
-    );
-    expect(
-      (html.match(/role="group" aria-label="Choose how to import repeat\.csv"/g) ?? []).length,
-    ).toBe(2);
-    expect(html).toContain("Reused existing set “Signs set”");
-    expect((html.match(/Create separate set/g) ?? []).length).toBe(1);
-  });
-
-  it("offers import-only duplicate choices when no set exists yet", () => {
-    const html = renderToStaticMarkup(
-      <ImportQueueView
-        items={[
-          item({
-            id: "item_1",
-            status: "needs-choice",
-            duplicate: { existingImportId: "imp_only" },
-          }),
-        ]}
-        busy={false}
-        onFiles={noop}
-        onResolve={noop}
-      />,
-    );
-    expect(html).toContain("Reuse existing import");
-    expect(html).toContain("Import separately");
-  });
-});
-
-describe("Vocabulary set detail/config view", () => {
-  it("renders provenance, rename/use/duplicate/update/archive actions, immutable versions and sign table", () => {
+describe("Vocabulary set editor view", () => {
+  it("renders a concise plan, sign search, select-all-visible, inherited/override reps and no raw ID column", () => {
     const html = renderToStaticMarkup(<VocabularySetDetailView {...detailProps()} />);
     expect(html).toContain("Everyday signs");
-    expect(html).toContain("signs.csv");
-    expect(html).toContain("aaaaaaaaaaaa");
-    expect(html).toContain("Rename");
-    expect(html).toContain("Use for collection");
-    expect(html).toContain("Duplicate");
-    expect(html).toContain("Update import");
-    expect(html).toContain("Archive");
-    expect(html).toContain("Save as new version");
-    expect(html).toContain("Version history");
-    expect(html).toContain("v1");
-    expect(html).toContain("v2");
-    expect(html).toContain("Current");
-    // Prior version selection counts remain visible as immutable history.
-    expect(html).toContain("3/3 signs");
-    expect(html).toContain("2/3 signs");
-    // Default repetitions and existing sign table editing.
+    expect(html).toContain("2 of 3 signs · 5 attempts · ~1 min");
+    expect(html).toContain("Back to vocabulary");
     expect(html).toContain("Default repetitions");
     expect(html).toContain("Search signs");
     expect(html).toContain("All types");
@@ -332,59 +260,184 @@ describe("Vocabulary set detail/config view", () => {
     expect(html).toContain("Dynamic");
     expect(html).toContain("घर");
     expect(html).toContain("House");
-    expect(html).toContain("S3");
-    expect(html).toContain("Include घर");
+    expect(html).toContain("स्कुल");
     expect(html).toContain('lang="ne"');
-    // Current version override prefilled; unselected row unchecked.
+    // No raw ID or row-number columns by default.
+    expect(html).not.toContain(">Sign ID<");
+    expect(html).not.toContain(">#<");
+    expect(html).toContain('title="S1 · static"');
+    // Checkbox first, tri-state select-all copy says visible.
+    expect(html).toContain('aria-label="Select all visible signs"');
+    expect(html).toContain('aria-checked="mixed"');
+    expect(html.indexOf('aria-label="Select all visible signs"')).toBeLessThan(
+      html.indexOf("घर"),
+    );
+    // Current version override prefilled; inherited row marked; reset available.
     expect(html).toContain('value="3"');
-    expect(html).toContain("Saving creates immutable version v3");
+    expect(html).toContain("Override");
+    expect(html).toContain("Inherited");
+    expect(html).toContain('aria-label="Reset repetitions for खाना to default"');
+    expect(html).toContain("Use for collection");
+    expect(html).not.toContain("Unsaved changes");
+    expect(html).not.toContain("Save as new version");
+    expect(html).not.toContain("Saving creates immutable version");
+    expect(html).toMatch(/<h1[^>]*>Everyday signs<\/h1>/);
+    expect(html).not.toContain("<h2");
+    expect((html.match(/2 of 3 signs · 5 attempts · ~1 min/g) ?? []).length).toBe(1);
   });
 
-  it("disables collection and version mutations for an archived set while keeping rename and duplicate", () => {
-    const archivedDetail = detail({ archivedAtMs: 50 });
+  it("shows one text-and-icon In use marker in the editor header", () => {
+    const html = renderToStaticMarkup(
+      <VocabularySetDetailView {...detailProps({ selectedForCollection: true })} />,
+    );
+    expect((html.match(/In use/g) ?? []).length).toBe(1);
+    const marker = html.match(/<span class="vocab-in-use">.*?<\/span>/)?.[0] ?? "";
+    expect(marker).toContain("<svg");
+    expect(marker).toContain('aria-hidden="true"');
+    expect(marker).toContain("In use");
+  });
+
+  it("shows the type filter only when more than one type is present", () => {
+    const allStatic: VocabularyRow[] = rows.map((row) => ({ ...row, kind: "static" }));
     const html = renderToStaticMarkup(
       <VocabularySetDetailView
         {...detailProps({
-          detail: archivedDetail,
-          updateFile: new File(["x"], "next.csv", { type: "text/csv" }),
+          importDetail: { ...importDetail, rows: allStatic },
+          editor: {
+            drafts: initializeSignDrafts(allStatic, detail().versions[1]!.selections),
+            defaultRepetitions: "2",
+            search: "",
+            kind: "all",
+          },
         })}
       />,
     );
-    expect(html).toContain("Archived");
-    const sections = html.split(">");
-    const useButton = html.match(/<button[^>]*>Use for collection<\/button>/)?.[0] ?? "";
-    expect(useButton).toContain("disabled");
-    const archiveButton = html.match(/<button[^>]*>Archive<\/button>/)?.[0] ?? "";
-    expect(archiveButton).toContain("disabled");
-    const updateButton = html.match(/<button[^>]*>Update import<\/button>/)?.[0] ?? "";
-    expect(updateButton).toContain("disabled");
-    const saveButton = html.match(/<button[^>]*>Save as new version<\/button>/)?.[0] ?? "";
-    expect(saveButton).toContain("disabled");
-    const renameButton = html.match(/<button[^>]*>Rename<\/button>/)?.[0] ?? "";
-    expect(renameButton).not.toContain("disabled");
-    const duplicateButton = html.match(/<button[^>]*>Duplicate<\/button>/)?.[0] ?? "";
-    expect(duplicateButton).not.toContain("disabled");
-    expect(sections.length).toBeGreaterThan(0);
+    expect(html).not.toContain('aria-label="Filter signs by type"');
+    expect(html).not.toContain("All types");
   });
 
-  it("shows editable rows filtered by search/type and blocks saving when no sign is selected", () => {
+  it("filters by Nepali/English/ID while keeping hidden selections and stating the visible scope", () => {
     const base = detailProps();
-    const drafts = initializeSignDrafts(rows, []);
     const html = renderToStaticMarkup(
       <VocabularySetDetailView
         {...base}
-        editor={{ ...base.editor, drafts, search: "घर", kind: "static" }}
+        editor={{ ...base.editor, search: "घर", kind: "static" }}
       />,
     );
     expect(html).toContain("घर");
     expect(html).not.toContain("स्कुल");
-    expect(html).toContain("Select at least one sign.");
-    const saveButton = html.match(/<button[^>]*>Save as new version<\/button>/)?.[0] ?? "";
-    expect(saveButton).toContain("disabled");
-    expect(html).toContain("0/3 selected");
+    expect(html).toMatch(/(Select|Deselect) all visible signs/);
+    expect(html).toContain("1 selected outside this filter");
+
+    const byEnglish = renderToStaticMarkup(
+      <VocabularySetDetailView
+        {...base}
+        editor={{ ...base.editor, search: "school", kind: "all" }}
+      />,
+    );
+    expect(byEnglish).toContain("स्कुल");
+    expect(byEnglish).not.toContain("घर");
+
+    const byId = renderToStaticMarkup(
+      <VocabularySetDetailView
+        {...base}
+        editor={{ ...base.editor, search: "S1", kind: "all" }}
+      />,
+    );
+    expect(byId).toContain("घर");
+    expect(byId).not.toContain("स्कुल");
   });
 
-  it("surfaces update-import validation row issues and notices", () => {
+  it("shows the dirty bar only when dirty and prevents duplicate save while saving", () => {
+    const dirtyHtml = renderToStaticMarkup(
+      <VocabularySetDetailView {...detailProps({ dirty: true })} />,
+    );
+    expect(dirtyHtml).toContain("Unsaved changes");
+    expect(dirtyHtml).toContain("Discard");
+    expect(dirtyHtml).toContain("Save as new version");
+    expect(dirtyHtml).toContain("Saving creates immutable version v3");
+
+    const saving = renderToStaticMarkup(
+      <VocabularySetDetailView {...detailProps({ dirty: true, activeAction: "save-version" })} />,
+    );
+    const saveButton = saving.match(/<button[^>]*>Save as new version<\/button>/)?.[0] ?? "";
+    expect(saveButton).toContain("disabled");
+
+    const invalid = renderToStaticMarkup(
+      <VocabularySetDetailView
+        {...detailProps({
+          dirty: true,
+          editor: {
+            ...detailProps().editor,
+            drafts: initializeSignDrafts(rows, []),
+          },
+        })}
+      />,
+    );
+    expect(invalid).toContain("Select at least one sign.");
+    const invalidSave = invalid.match(/<button[^>]*>Save as new version<\/button>/)?.[0] ?? "";
+    expect(invalidSave).toContain("disabled");
+  });
+
+  it("disables mutations for archived sets while keeping rename and duplicate available", () => {
+    const archivedDetail = detail({ archivedAtMs: 50 });
+    const html = renderToStaticMarkup(
+      <VocabularySetDetailView
+        {...detailProps({ detail: archivedDetail, selectedForCollection: true })}
+      />,
+    );
+    expect(html).toContain("Archived");
+    const useButton = html.match(/<button[^>]*>Use for collection<\/button>/)?.[0] ?? "";
+    expect(useButton).toContain("disabled");
+    const defaultInput = html.match(/<input[^>]*aria-label="Default repetitions"[^>]*>/)?.[0] ?? "";
+    expect(defaultInput).toContain("disabled");
+    expect(html).toContain('aria-label="Set actions"');
+
+    const availability = editorActionAvailability({
+      archived: true,
+      selectedForCollection: true,
+      busy: false,
+    });
+    expect(availability.rename.disabled).toBe(false);
+    expect(availability.duplicate.disabled).toBe(false);
+    expect(availability.updateImport.disabled).toBe(true);
+    expect(availability.archive.disabled).toBe(true);
+    expect(availability.use.disabled).toBe(true);
+  });
+
+  it("blocks archiving the selected collection set with operator guidance", () => {
+    const guidance = archiveBlockReason({ archived: false, selectedForCollection: true });
+    expect(guidance).toContain("In use for collection");
+    expect(guidance).toContain("Select another set");
+    const availability = editorActionAvailability({
+      archived: false,
+      selectedForCollection: true,
+      busy: false,
+    });
+    expect(availability.archive.disabled).toBe(true);
+    expect(availability.archive.hint).toContain("In use for collection");
+    expect(availability.rename.disabled).toBe(false);
+    expect(availability.duplicate.disabled).toBe(false);
+  });
+
+  it("surfaces errors, notices and sign import failures", () => {
+    const html = renderToStaticMarkup(
+      <VocabularySetDetailView
+        {...detailProps({
+          error: "The set changed since it was loaded.",
+          notice: "Saved as immutable version v2",
+          importError: "Import rows unavailable",
+        })}
+      />,
+    );
+    expect(html).toContain("The set changed since it was loaded.");
+    expect(html).toContain("Saved as immutable version v2");
+    expect(html).toContain("Import rows unavailable");
+  });
+});
+
+describe("Vocabulary dialog bodies", () => {
+  it("renders update-import validation issues and version history immutability", () => {
     const preview: VocabularyPreview = {
       format: "csv",
       sha256: "c".repeat(64),
@@ -392,25 +445,17 @@ describe("Vocabulary set detail/config view", () => {
       issues: [{ row: 4, field: "labelNe", message: "Nepali label is required", severity: "error" }],
       valid: false,
     };
-    const html = renderToStaticMarkup(
-      <VocabularySetDetailView
-        {...detailProps({
-          updateFile: new File(["x"], "next.csv", { type: "text/csv" }),
-          updatePreview: preview,
-          updateError: "The file has validation errors; the set was not changed.",
-          notice: "Saved as immutable version v2",
-          error: "The set changed since it was loaded.",
-        })}
-      />,
+    const previewHtml = renderToStaticMarkup(<UpdateImportPreview preview={preview} />);
+    expect(previewHtml).toContain("Row 4");
+    expect(previewHtml).toContain("Nepali label is required");
+
+    const historyHtml = renderToStaticMarkup(
+      <VersionHistoryTable versions={detail().versions} currentVersionId="ver_2" />,
     );
-    expect(html).toContain("Row 4");
-    expect(html).toContain("Nepali label is required");
-    expect(html).toContain("The file has validation errors");
-    expect(html).toContain("Saved as immutable version v2");
-    expect(html).toContain("The set changed since it was loaded.");
+    expect(historyHtml).toContain("v1");
+    expect(historyHtml).toContain("v2");
+    expect(historyHtml).toContain("Current");
+    expect(historyHtml).toContain("3/3 signs");
+    expect(historyHtml).toContain("2/3 signs");
   });
 });
-
-// Keep contract types referenced for shape drift.
-const _unused: [Participant?, ParticipantCollectionHistory?, Session?] = [];
-void _unused;

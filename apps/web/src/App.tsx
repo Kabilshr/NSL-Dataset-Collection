@@ -1,11 +1,12 @@
-import { Suspense, lazy, useEffect, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { AppProvider, useApp, type View } from "./state/AppProvider";
 import { Banner } from "./components/Banner";
-import { Toaster } from "./components/ui/toaster";
 import { CollectScreen } from "./screens/CollectScreen";
 import { VolunteerApp } from "./volunteer/VolunteerApp";
 import { Button } from "./components/ui/button";
 import { Clock3, Database, Languages, Menu, PanelLeftClose, PanelLeftOpen, Plus, Settings2, Upload, X } from "lucide-react";
+import { AlertDialog, AlertDialogActions, AlertDialogCancel, AlertDialogConfirm, AlertDialogContent, AlertDialogDescription, AlertDialogTitle } from "./components/ui/alert-dialog";
+import { hashForRoute, parseHashRoute, sameHashRoute, type HashRoute } from "./vocabulary/routes";
 
 // Non-recording routes load on demand. The volunteer recording path stays eager
 // so a session never waits on a chunk fetch.
@@ -29,47 +30,84 @@ const NAV = [
   { id: "exports" as const, label: "Exports", Icon: Upload },
 ];
 
-interface HashRoute {
-  volunteerSessionId: string | null;
-  view: View;
-  reviewSessionId: string | null;
-}
-
-function currentHash(): HashRoute {
-  const raw = window.location.hash.replace(/^#\/?/, "");
-  const [hash = ""] = raw.split("?");
-  const [part, id] = hash.split("/");
-  if (part === "volunteer" && id) {
-    return { volunteerSessionId: id, view: "collect", reviewSessionId: null };
-  }
-  const known = NAV.find((item) => item.id === part);
-  return {
-    volunteerSessionId: null,
-    // Keep the historical queue URL useful without exposing Review as a
-    // separate destination; review is entered from a recording.
-    view: known?.id ?? (part === "review" ? "recordings" : part === "settings" ? "settings" : "collect"),
-    reviewSessionId: part === "review" && id ? id : null,
-  };
+export function showsHeaderContext(view: View): boolean {
+  return view !== "vocabulary";
 }
 
 function openVolunteer(sessionId: string): void {
-  window.location.hash = `#/volunteer/${sessionId}`;
+  window.location.hash = `#/volunteer/${encodeURIComponent(sessionId)}`;
 }
 
+type PendingNavigation = { kind: "view"; view: View } | { kind: "hash"; hash: string };
+
 export function Shell() {
-  const [route, setRoute] = useState(currentHash);
+  const { setView } = useApp();
+  const initialHash = typeof window !== "undefined" ? window.location.hash : "#/collect";
+  const [route, setRoute] = useState<HashRoute>(() => parseHashRoute(initialHash));
+  const routeRef = useRef(route);
+  const lastHashRef = useRef(initialHash || "#/collect");
+  const dirtyRef = useRef(false);
+  const [pendingNavigation, setPendingNavigation] = useState<PendingNavigation | null>(null);
+
+  const handleVocabularyDirty = useCallback((dirty: boolean) => {
+    dirtyRef.current = dirty;
+  }, []);
+
+  const requestView = useCallback((view: View) => {
+    if (dirtyRef.current) {
+      setPendingNavigation({ kind: "view", view });
+      return;
+    }
+    setView(view);
+    if (typeof window !== "undefined") window.location.hash = `#/${view}`;
+  }, [setView]);
+
+  const requestHash = useCallback((hash: string) => {
+    if (dirtyRef.current) {
+      setPendingNavigation({ kind: "hash", hash });
+      return;
+    }
+    if (typeof window !== "undefined") window.location.hash = hash;
+  }, []);
+
+  const confirmPendingNavigation = useCallback(() => {
+    const pending = pendingNavigation;
+    setPendingNavigation(null);
+    if (!pending) return;
+    dirtyRef.current = false;
+    if (pending.kind === "view") {
+      setView(pending.view);
+      window.location.hash = `#/${pending.view}`;
+    } else {
+      window.location.hash = pending.hash;
+    }
+  }, [pendingNavigation, setView]);
 
   useEffect(() => {
-    const onHashChange = () => setRoute(currentHash());
+    const onHashChange = () => {
+      const next = parseHashRoute(window.location.hash);
+      if (dirtyRef.current && !sameHashRoute(next, routeRef.current)) {
+        // Keep the URL on the editor while the discard confirmation is open.
+        window.history.replaceState(
+          null,
+          "",
+          `${window.location.pathname}${window.location.search}${lastHashRef.current}`,
+        );
+        setPendingNavigation({ kind: "hash", hash: hashForRoute(next) });
+        return;
+      }
+      routeRef.current = next;
+      lastHashRef.current = window.location.hash || "#/collect";
+      setRoute(next);
+    };
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
   }, []);
 
-  const reviewMatch = route.reviewSessionId;
-  if (reviewMatch) {
+  if (route.reviewSessionId) {
     return (
       <Suspense fallback={<RouteFallback />}>
-        <ReviewEditor key={reviewMatch} sessionId={reviewMatch} onBack={() => { window.location.hash = "#/recordings"; setRoute(currentHash()); }} />
+        <ReviewEditor key={route.reviewSessionId} sessionId={route.reviewSessionId} onBack={() => { window.location.hash = "#/recordings"; setRoute(parseHashRoute("#/recordings")); }} />
       </Suspense>
     );
   }
@@ -80,16 +118,61 @@ export function Shell() {
         sessionId={route.volunteerSessionId}
         onExit={() => {
           window.location.hash = "#/collect";
-          setRoute(currentHash());
+          setRoute(parseHashRoute("#/collect"));
         }}
       />
     );
   }
-  return <AdminShell view={route.view} onOpenVolunteer={openVolunteer} />;
+  return (
+    <>
+      <AdminShell
+        view={route.view}
+        vocabularySetId={route.vocabularySetId}
+        onOpenVolunteer={openVolunteer}
+        onRequestView={requestView}
+        onNavigateHash={requestHash}
+        onVocabularyDirty={handleVocabularyDirty}
+      />
+      <AlertDialog
+        open={pendingNavigation !== null}
+        onOpenChange={(open) => {
+          if (!open) setPendingNavigation(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogTitle>Discard unsaved changes?</AlertDialogTitle>
+          <AlertDialogDescription>
+            This vocabulary set has unsaved edits. Leaving will discard them; saved versions are
+            unchanged.
+          </AlertDialogDescription>
+          <AlertDialogActions>
+            <AlertDialogCancel>Stay</AlertDialogCancel>
+            <AlertDialogConfirm onClick={confirmPendingNavigation}>
+              Discard changes
+            </AlertDialogConfirm>
+          </AlertDialogActions>
+        </AlertDialogContent>
+      </AlertDialog>
+    </>
+  );
 }
 
-function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (sessionId: string) => void }) {
-  const { setView, health, healthError, loading, loadError, toasts, dismissToast, refreshHealth, refreshCollect } = useApp();
+function AdminShell({
+  view,
+  vocabularySetId,
+  onOpenVolunteer,
+  onRequestView,
+  onNavigateHash,
+  onVocabularyDirty,
+}: {
+  view: View;
+  vocabularySetId: string | null;
+  onOpenVolunteer: (sessionId: string) => void;
+  onRequestView: (view: View) => void;
+  onNavigateHash: (hash: string) => void;
+  onVocabularyDirty: (dirty: boolean) => void;
+}) {
+  const { health, healthError, loading, loadError, toasts, dismissToast, refreshHealth } = useApp();
 
   const storageProblem =
     health && health.ok === false
@@ -106,9 +189,8 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
   });
   const [drawerOpen, setDrawerOpen] = useState(false);
   const changeView = (id: View) => {
-    setView(id);
-    window.location.hash = `#/${id}`;
     setDrawerOpen(false);
+    onRequestView(id);
   };
   useEffect(() => {
     if (!drawerOpen) return;
@@ -155,7 +237,9 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
       <div className="app-workspace">
         <header className="app-header">
           <button type="button" className="mobile-nav-toggle" aria-label={drawerOpen ? "Close navigation" : "Open navigation"} aria-expanded={drawerOpen} onClick={() => setDrawerOpen((open) => !open)}>{drawerOpen ? <X size={18} /> : <Menu size={18} />}</button>
-          <span className="header-context">{NAV.find((item) => item.id === view)?.label ?? "Settings"}</span>
+          {showsHeaderContext(view) ? (
+            <span className="header-context">{NAV.find((item) => item.id === view)?.label ?? "Settings"}</span>
+          ) : null}
           {storageProblem && <span className="storage-indicator" role="status">{storageProblem}</span>}
         </header>
       <main id="main" className="app-main">
@@ -177,7 +261,13 @@ function AdminShell({ view, onOpenVolunteer }: { view: View; onOpenVolunteer: (s
 
         <Suspense fallback={<RouteFallback />}>
           {view === "collect" ? <CollectScreen onOpenVolunteer={onOpenVolunteer} /> : null}
-          {view === "vocabulary" ? <VocabularyScreen /> : null}
+          {view === "vocabulary" ? (
+            <VocabularyScreen
+              setId={vocabularySetId}
+              onNavigate={onNavigateHash}
+              onDirtyChange={onVocabularyDirty}
+            />
+          ) : null}
           {view === "recordings" ? <RecordingsScreen onOpenVolunteer={onOpenVolunteer} /> : null}
           {view === "review" ? <ReviewQueue /> : null}
           {view === "explorer" ? <ExplorerScreen /> : null}

@@ -1,9 +1,11 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
+import { Check } from "lucide-react";
 import type {
   VocabularyImportDetail,
   VocabularyPreview,
   VocabularySet,
   VocabularySetDetail,
+  VocabularySetVersion,
 } from "@nsl/contracts";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -11,87 +13,113 @@ import { Select } from "../components/ui/select";
 import { Checkbox } from "../components/ui/checkbox";
 import { Table, TBody, TD, TH, THead, TR } from "../components/ui/table";
 import { formatDateTime, shortSha } from "../lib/format";
+import { editorValidationError, type SignRowDraft } from "../lib/vocabulary";
 import {
-  buildSetSelections,
-  editorValidationError,
-  estimatedMinutes,
-  filterVocabularySets,
-  initializeSignDrafts,
-  planAttempts,
-  setPlanLine,
-  type SignRowDraft,
-} from "../lib/vocabulary";
+  ActionMenu,
+  type ActionMenuItem,
+} from "./ActionMenu";
 import {
-  summarizeImportQueue,
-  type ImportQueueItem,
-} from "./import-queue";
+  attemptsCountLabel,
+  displaySetName,
+  editorActionAvailability,
+  editorPlanStats,
+  filterSignDrafts,
+  inheritedRepetitions,
+  isRepetitionOverride,
+  libraryRowActions,
+  selectAllVisibleState,
+  showTypeFilter,
+  signsCountLabel,
+  type SignEditorState,
+  type VocabularyLibraryDialogAction,
+} from "./presentation";
 
-const ACCEPT = ".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+export type { SignEditorState } from "./presentation";
+
+function InUseMarker() {
+  return (
+    <span className="vocab-in-use">
+      <Check size={12} strokeWidth={2.5} aria-hidden="true" />
+      In use
+    </span>
+  );
+}
 
 export interface VocabularyLibraryViewProps {
   sets: readonly VocabularySet[];
   search: string;
   includeArchived: boolean;
-  selectedId: string | null;
   selectedForCollectionId: string;
   onSearch(value: string): void;
   onIncludeArchived(value: boolean): void;
+  onClearSearch(): void;
   onOpen(setId: string): void;
   onUse(setId: string): void;
+  onOpenAction(setId: string, action: VocabularyLibraryDialogAction): void;
 }
 
 export function VocabularyLibraryView({
   sets,
   search,
   includeArchived,
-  selectedId,
   selectedForCollectionId,
   onSearch,
   onIncludeArchived,
+  onClearSearch,
   onOpen,
   onUse,
+  onOpenAction,
 }: VocabularyLibraryViewProps) {
+  const query = search.trim().toLowerCase();
   const visible = useMemo(
-    () => filterVocabularySets(sets, search, includeArchived),
-    [sets, search, includeArchived],
+    () =>
+      sets.filter((entry) => {
+        if (!includeArchived && entry.archivedAtMs) return false;
+        if (!query) return true;
+        const haystack =
+          `${entry.name} ${displaySetName(entry)} ${entry.sourceName} ${entry.id} ${entry.sha256}`.toLowerCase();
+        return haystack.includes(query);
+      }),
+    [sets, includeArchived, query],
   );
+
   return (
-    <section className="vocab-library stack" aria-labelledby="vocab-library-heading">
-      <div className="row space-between wrap">
-        <h2 id="vocab-library-heading">Vocabulary sets</h2>
-        <div className="row wrap">
-          <Input
-            type="search"
-            value={search}
-            onChange={(event) => onSearch(event.target.value)}
-            placeholder="Search sets or source files"
-            aria-label="Search vocabulary sets"
+    <section className="vocab-library stack" aria-label="Vocabulary sets">
+      <div className="vocab-library-toolbar row wrap">
+        <Input
+          type="search"
+          value={search}
+          onChange={(event) => onSearch(event.target.value)}
+          placeholder="Search sets"
+          aria-label="Search vocabulary sets"
+        />
+        <label className="vocab-filter row">
+          <Checkbox
+            type="checkbox"
+            checked={includeArchived}
+            onChange={(event) => onIncludeArchived(event.target.checked)}
           />
-          <label className="row" style={{ gap: 6 }}>
-            <Checkbox
-              type="checkbox"
-              checked={includeArchived}
-              onChange={(event) => onIncludeArchived(event.target.checked)}
-            />
-            Show archived
-          </label>
-        </div>
+          <span>Show archived</span>
+        </label>
       </div>
       {visible.length === 0 ? (
-        <p className="empty">
-          {sets.length === 0
-            ? "No vocabulary sets yet. Import a CSV or XLSX file to create one."
-            : "No sets match this search."}
-        </p>
+        sets.length === 0 ? (
+          <p className="empty">No vocabulary sets yet</p>
+        ) : (
+          <div className="empty vocab-no-match">
+            <p>No matching vocabulary sets</p>
+            <Button type="button" size="sm" onClick={onClearSearch}>
+              Clear search
+            </Button>
+          </div>
+        )
       ) : (
-        <Table aria-label="Vocabulary sets">
+        <Table aria-label="Vocabulary sets" className="vocab-library-table">
           <THead>
             <TR>
-              <TH>Set</TH>
-              <TH className="vocab-library-source">Source</TH>
+              <TH>Name</TH>
               <TH>Signs</TH>
               <TH>Attempts</TH>
-              <TH>Version</TH>
               <TH className="vocab-library-updated">Updated</TH>
               <TH className="vocab-library-actions" aria-label="Actions" />
             </TR>
@@ -99,43 +127,53 @@ export function VocabularyLibraryView({
           <TBody>
             {visible.map((entry) => {
               const archived = Boolean(entry.archivedAtMs);
-              const selected = selectedId === entry.id;
               const inUse = selectedForCollectionId === entry.id;
+              const name = displaySetName(entry);
+              const actions: ActionMenuItem[] = libraryRowActions({ archived, inUse }).map(
+                (spec) => ({
+                  id: spec.id,
+                  label: spec.label,
+                  hint: spec.hint,
+                  disabled: spec.disabled,
+                  danger: spec.danger,
+                  separated: spec.separated,
+                  onSelect: () => {
+                    if (spec.action === "open") onOpen(entry.id);
+                    else if (spec.action === "use") onUse(entry.id);
+                    else onOpenAction(entry.id, spec.action);
+                  },
+                }),
+              );
               return (
-                <TR key={entry.id} className={`vocab-set-row${selected ? " selected" : ""}`}>
-                  <TD>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="vocab-set-open"
-                      onClick={() => onOpen(entry.id)}
-                      aria-current={selected ? "true" : undefined}
-                    >
-                      {entry.name}
-                    </Button>
-                    {archived ? <span className="vocab-archived"> Archived</span> : null}
-                    {inUse ? <span className="hint"> · selected for collection</span> : null}
+                <TR
+                  key={entry.id}
+                  className={`vocab-set-row vocab-row-target${inUse ? " in-use" : ""}`}
+                  tabIndex={0}
+                  onClick={(event) => {
+                    const target = event.target as HTMLElement | null;
+                    if (target?.closest("button, a, input, select, [role=menu]")) return;
+                    onOpen(entry.id);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return;
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      onOpen(entry.id);
+                    }
+                  }}
+                >
+                  <TD data-label="Name">
+                    <span className="vocab-set-name">{name}</span>
+                    {inUse ? <InUseMarker /> : null}
+                    {archived ? <span className="vocab-archived">Archived</span> : null}
                   </TD>
-                   <TD className="vocab-library-source">{entry.sourceName}</TD>
-                  <TD>
-                    {entry.selectedSignCount === entry.signCount
-                      ? `${entry.signCount} signs`
-                      : `${entry.selectedSignCount} of ${entry.signCount} signs`}
+                  <TD data-label="Signs">{signsCountLabel(entry.selectedSignCount, entry.signCount)}</TD>
+                  <TD data-label="Attempts">{attemptsCountLabel(entry.totalAttempts)}</TD>
+                  <TD data-label="Updated" className="vocab-library-updated">
+                    {formatDateTime(entry.updatedAtMs)}
                   </TD>
-                  <TD>{entry.totalAttempts} attempts</TD>
-                  <TD className="mono">v{entry.versionNo}</TD>
-                   <TD className="vocab-library-updated">{formatDateTime(entry.updatedAtMs)}</TD>
-                   <TD className="vocab-library-actions">
-                    <Button
-                      type="button"
-                      size="sm"
-                      onClick={() => onUse(entry.id)}
-                      disabled={archived}
-                      aria-pressed={inUse}
-                    >
-                      Use for collection
-                    </Button>
+                  <TD data-label="" className="vocab-library-actions">
+                    <ActionMenu label={`Actions for ${name}`} items={actions} />
                   </TD>
                 </TR>
               );
@@ -147,178 +185,50 @@ export function VocabularyLibraryView({
   );
 }
 
-export interface ImportQueueViewProps {
-  items: readonly ImportQueueItem[];
-  busy: boolean;
-  onFiles(files: File[]): void;
-  onResolve(itemId: string, choice: "reuse" | "separate"): void;
-}
-
-export function ImportQueueView({ items, busy, onFiles, onResolve }: ImportQueueViewProps) {
-  const [dragging, setDragging] = useState(false);
-  const inputRef = useRef<HTMLInputElement | null>(null);
-  const summary = summarizeImportQueue(items);
-
-  const takeFiles = (list: FileList | null | undefined) => {
-    const files = Array.from(list ?? []);
-    if (files.length > 0) onFiles(files);
-  };
-
+export function VocabularyUnavailableView({ onBack }: { onBack(): void }) {
   return (
-    <section className="vocab-import stack" aria-labelledby="vocab-import-heading">
-      <div className="row space-between wrap">
-        <h2 id="vocab-import-heading">Import vocabulary files</h2>
-        <span className="hint">CSV or XLSX up to 8 MiB. Files are processed one at a time.</span>
+    <section className="vocab-unavailable stack" aria-labelledby="vocab-unavailable-heading">
+      <h2 id="vocab-unavailable-heading">Set unavailable</h2>
+      <p className="hint">
+        This vocabulary set could not be found or loaded. Check the link or return to the library.
+      </p>
+      <div>
+        <Button type="button" size="sm" onClick={onBack}>
+          Back to vocabulary
+        </Button>
       </div>
-      <div
-        className={`vocab-dropzone${dragging ? " dragging" : ""}`}
-        role="region"
-        aria-label="Drop vocabulary files"
-        onDragOver={(event) => {
-          event.preventDefault();
-          setDragging(true);
-        }}
-        onDragLeave={() => setDragging(false)}
-        onDrop={(event) => {
-          event.preventDefault();
-          setDragging(false);
-          if (busy) return;
-          takeFiles(event.dataTransfer?.files);
-        }}
-      >
-        <span>Drop CSV or XLSX files here or choose files</span>
-        <Input
-          ref={inputRef}
-          type="file"
-          multiple
-          accept={ACCEPT}
-          disabled={busy}
-          aria-label="Vocabulary files"
-          onChange={(event) => {
-            const input = event.currentTarget;
-            takeFiles(input.files);
-            input.value = "";
-          }}
-        />
-      </div>
-      {items.length > 0 ? (
-        <>
-          <p
-            className="vocab-import-summary"
-            role="status"
-            aria-live="polite"
-            data-tone={
-              summary.failed > 0 || summary.invalid > 0 || summary.needsChoice > 0
-                ? "warn"
-                : "good"
-            }
-          >
-            {summary.text}
-          </p>
-          <ul className="vocab-queue" aria-label="Import queue">
-            {items.map((item) => (
-              <li key={item.id} className={`vocab-queue-item status-${item.status}`}>
-                <div className="row space-between wrap">
-                  <span>
-                    <strong className="vocab-file-name">{item.fileName}</strong>
-                    {item.status === "pending" ? <span className="hint"> · Waiting</span> : null}
-                    {item.status === "previewing" ? <span className="hint"> · Checking file…</span> : null}
-                    {item.status === "importing" ? <span className="hint"> · Importing…</span> : null}
-                    {item.status === "imported" ? (
-                      <span className="hint"> · {item.message ?? `Imported as “${item.name}”`}</span>
-                    ) : null}
-                    {item.status === "reused" ? (
-                      <span className="hint"> · {item.message ?? `Reused “${item.name}”`}</span>
-                    ) : null}
-                    {item.status === "invalid" ? (
-                      <span className="hint"> · Invalid file{item.message ? ` · ${item.message}` : ""}</span>
-                    ) : null}
-                    {item.status === "error" ? (
-                      <span className="hint" style={{ color: "var(--bad)" }}>
-                        {" "}
-                        · {item.error ?? "Failed"}
-                      </span>
-                    ) : null}
-                  </span>
-                  {item.name && item.status !== "imported" && item.status !== "reused" ? (
-                    <span className="hint">Set name: {item.name}</span>
-                  ) : null}
-                </div>
-                {item.issues.length > 0 ? (
-                  <ul className="vocab-issues" role={item.status === "invalid" ? "alert" : undefined}>
-                    {item.issues.map((issue, index) => (
-                      <li key={`${issue.row}-${issue.field}-${index}`}>
-                        Row {issue.row} · {issue.field}: {issue.message}
-                        {issue.severity === "warning" ? " (warning)" : ""}
-                      </li>
-                    ))}
-                  </ul>
-                ) : null}
-                {item.status === "needs-choice" ||
-                (item.hadChoice && (item.status === "reused" || item.status === "imported")) ? (
-                  <div className="vocab-choice stack" role="group" aria-label={`Choose how to import ${item.fileName}`}>
-                    {item.status === "needs-choice" ? (
-                      <>
-                        <p className="hint">
-                          {item.duplicate?.existingSetId ? (
-                            <>
-                              Same SHA-256{" "}
-                              <span className="mono">
-                                {shortSha(item.preview?.sha256)} ({item.preview?.sha256.slice(0, 12) ?? ""})
-                              </span>{" "}
-                              as existing set “{item.duplicate.existingSetName}”. Choose reuse or a separate set.
-                            </>
-                          ) : (
-                            <>
-                              Same SHA-256{" "}
-                              <span className="mono">{shortSha(item.preview?.sha256)}</span> as an existing
-                              import. Choose reuse or import separately.
-                            </>
-                          )}
-                        </p>
-                        <div className="row wrap">
-                          <Button
-                            type="button"
-                            size="sm"
-                            disabled={busy}
-                            onClick={() => onResolve(item.id, "reuse")}
-                          >
-                            {item.duplicate?.existingSetId ? "Reuse existing set" : "Reuse existing import"}
-                          </Button>
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="primary"
-                            disabled={busy}
-                            onClick={() => onResolve(item.id, "separate")}
-                          >
-                            {item.duplicate?.existingSetId ? "Create separate set" : "Import separately"}
-                          </Button>
-                        </div>
-                      </>
-                    ) : (
-                      <p className="hint">
-                        {item.status === "reused"
-                          ? item.message ?? `Reused existing set “${item.name}”`
-                          : item.message ?? `Created separate set “${item.name}”`}
-                      </p>
-                    )}
-                  </div>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        </>
-      ) : null}
     </section>
   );
 }
 
-export interface SignEditorState {
-  drafts: SignRowDraft[];
-  defaultRepetitions: string;
-  search: string;
-  kind: "all" | "static" | "dynamic";
+function TriStateCheckbox({
+  state,
+  label,
+  disabled,
+  onChange,
+}: {
+  state: "all" | "some" | "none";
+  label: string;
+  disabled?: boolean;
+  onChange(checked: boolean): void;
+}) {
+  const ref = useRef<HTMLInputElement | null>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = state === "some";
+  }, [state]);
+  return (
+    <Checkbox
+      ref={ref}
+      type="checkbox"
+      checked={state === "all"}
+      aria-checked={state === "some" ? "mixed" : state === "all"}
+      data-state={state}
+      disabled={disabled}
+      onChange={(event) => onChange(event.target.checked)}
+      aria-label={label}
+      title={label}
+    />
+  );
 }
 
 export interface VocabularySetDetailViewProps {
@@ -326,30 +236,29 @@ export interface VocabularySetDetailViewProps {
   importDetail: VocabularyImportDetail | null;
   importError: string | null;
   editor: SignEditorState;
-  rename: string;
-  duplicateName: string;
-  duplicateVersionId: string;
   selectedForCollection: boolean;
+  dirty: boolean;
   activeAction: string | null;
   error: string | null;
   notice: string | null;
-  updateFile: File | null;
-  updatePreview: VocabularyPreview | null;
-  updateError: string | null;
-  onRenameChange(value: string): void;
-  onRename(): void;
+  onBack(): void;
   onUse(): void;
-  onDuplicateNameChange(value: string): void;
-  onDuplicateVersionChange(value: string): void;
-  onDuplicate(): void;
-  onArchive(): void;
   onDefaultRepetitionsChange(value: string): void;
   onSignSearchChange(value: string): void;
-  onSignKindChange(value: "all" | "static" | "dynamic"): void;
-  onDraftChange(ordinal: number, patch: Partial<Pick<SignRowDraft, "include" | "repetitions">>): void;
+  onSignKindChange(kind: SignEditorState["kind"]): void;
+  onDraftChange(
+    ordinal: number,
+    patch: Partial<Pick<SignRowDraft, "include" | "repetitions">>,
+  ): void;
+  onSetVisibleInclude(include: boolean): void;
   onSaveVersion(): void;
-  onUpdateFile(file: File | null): void;
-  onUpdateImport(): void;
+  onDiscard(): void;
+  onOpenRename(): void;
+  onOpenDuplicate(): void;
+  onOpenUpdateImport(): void;
+  onOpenVersionHistory(): void;
+  onOpenDetails(): void;
+  onArchive(): void;
 }
 
 export function VocabularySetDetailView({
@@ -357,66 +266,135 @@ export function VocabularySetDetailView({
   importDetail,
   importError,
   editor,
-  rename,
-  duplicateName,
-  duplicateVersionId,
   selectedForCollection,
+  dirty,
   activeAction,
   error,
   notice,
-  updateFile,
-  updatePreview,
-  updateError,
-  onRenameChange,
-  onRename,
+  onBack,
   onUse,
-  onDuplicateNameChange,
-  onDuplicateVersionChange,
-  onDuplicate,
-  onArchive,
   onDefaultRepetitionsChange,
   onSignSearchChange,
   onSignKindChange,
   onDraftChange,
+  onSetVisibleInclude,
   onSaveVersion,
-  onUpdateFile,
-  onUpdateImport,
+  onDiscard,
+  onOpenRename,
+  onOpenDuplicate,
+  onOpenUpdateImport,
+  onOpenVersionHistory,
+  onOpenDetails,
+  onArchive,
 }: VocabularySetDetailViewProps) {
   const entry = detail.set;
   const archived = Boolean(entry.archivedAtMs);
   const busy = activeAction !== null;
-  const validationError = editorValidationError(editor.defaultRepetitions, editor.drafts);
-  const selections = buildSetSelections(editor.drafts);
   const rows = importDetail?.rows ?? [];
-  const defaultNumber = Number(editor.defaultRepetitions) || entry.defaultRepetitions;
-  const attempts = planAttempts(rows, selections, defaultNumber);
-  const selectedCount = editor.drafts.filter((draft) => draft.include).length;
-  const query = editor.search.trim().toLowerCase();
-  const visibleDrafts = editor.drafts.filter(({ row }) => {
-    if (editor.kind !== "all" && (row.kind ?? "") !== editor.kind) return false;
-    if (!query) return true;
-    return (
-      row.labelNe.toLowerCase().includes(query) ||
-      (row.labelEn ?? "").toLowerCase().includes(query) ||
-      row.signId.toLowerCase().includes(query)
-    );
+  const name = displaySetName(entry);
+  const validationError = editorValidationError(editor.defaultRepetitions, editor.drafts);
+  const plan = editorPlanStats(detail, editor);
+  const showKindFilter = showTypeFilter(rows);
+  const effectiveKind = showKindFilter ? editor.kind : "all";
+  const visibleDrafts = useMemo(
+    () => filterSignDrafts(editor.drafts, editor.search, effectiveKind),
+    [editor.drafts, editor.search, effectiveKind],
+  );
+  const visibleState = selectAllVisibleState(visibleDrafts);
+  const visibleSelected = visibleDrafts.filter((draft) => draft.include).length;
+  const hiddenSelected = plan.selectedCount - visibleSelected;
+  const availability = editorActionAvailability({
+    archived,
+    selectedForCollection,
+    busy,
+    dirty,
   });
-  const versions = [...detail.versions].sort((a, b) => b.versionNo - a.versionNo);
+  const actions: ActionMenuItem[] = [
+    {
+      id: "rename",
+      label: "Rename",
+      disabled: availability.rename.disabled,
+      onSelect: onOpenRename,
+    },
+    {
+      id: "duplicate",
+      label: "Duplicate",
+      disabled: availability.duplicate.disabled,
+      onSelect: onOpenDuplicate,
+    },
+  ];
+  if (!archived) {
+    actions.push({
+      id: "update-import",
+      label: "Update from file",
+      hint: availability.updateImport.hint,
+      disabled: availability.updateImport.disabled,
+      onSelect: onOpenUpdateImport,
+    });
+  }
+  actions.push(
+    {
+      id: "version-history",
+      label: "Version history",
+      disabled: availability.versionHistory.disabled,
+      onSelect: onOpenVersionHistory,
+    },
+    {
+      id: "details",
+      label: "Details",
+      disabled: availability.details.disabled,
+      onSelect: onOpenDetails,
+    },
+  );
+  if (!archived) {
+    actions.push({
+      id: "archive",
+      label: "Archive",
+      hint: availability.archive.hint,
+      disabled: availability.archive.disabled,
+      danger: true,
+      separated: true,
+      onSelect: onArchive,
+    });
+  }
+  const nextVersion = entry.versionNo + 1;
 
   return (
-    <section className="vocab-detail stack" aria-label={`Configure ${entry.name}`}>
-      <div className="row space-between wrap">
-        <div>
-          <h2>
-            {entry.name}
-            {archived ? <span className="vocab-archived"> Archived</span> : null}
-          </h2>
-          <p className="hint">
-            {entry.sourceName} · {entry.format.toUpperCase()} · SHA-256{" "}
-            <span className="mono">{shortSha(entry.sha256)}</span> · {setPlanLine(entry)}
-          </p>
+    <section className="vocab-editor stack" aria-label={`Configure ${name}`}>
+      <div className="vocab-editor-head stack">
+        <div className="row wrap">
+          <Button type="button" variant="ghost" size="sm" onClick={onBack}>
+            Back to vocabulary
+          </Button>
         </div>
-        <span className="hint mono">v{entry.versionNo}</span>
+        <div className="vocab-editor-title row space-between wrap">
+          <div className="stack vocab-editor-heading">
+            <h1>
+              {name}
+              {archived ? <span className="vocab-archived">Archived</span> : null}
+              {selectedForCollection ? <InUseMarker /> : null}
+            </h1>
+            <p className="hint">{plan.planLine}</p>
+          </div>
+          <div className="row wrap">
+            <Button
+              type="button"
+              size="sm"
+              onClick={onUse}
+              disabled={availability.use.disabled}
+              aria-pressed={selectedForCollection}
+            >
+              Use for collection
+            </Button>
+            <ActionMenu label="Set actions" items={actions} />
+          </div>
+        </div>
+        {archived ? (
+          <p className="hint vocab-archived-note">
+            Archived sets remain available for history, rename and duplicate; they cannot be used
+            for collection or receive new versions.
+          </p>
+        ) : null}
       </div>
 
       {error ? (
@@ -430,294 +408,255 @@ export function VocabularySetDetailView({
         </p>
       ) : null}
 
-      <div className="vocab-controls">
-        <div className="vocab-control">
-          <label className="field" style={{ marginBottom: 0 }}>
-            <span className="field-label">Set name</span>
+      <section className="vocab-signs stack" aria-label="Sign configuration">
+        <div className="vocab-editor-toolbar row wrap">
+          <label className="field vocab-default-reps">
+            <span className="field-label">Default repetitions</span>
             <Input
-              type="text"
-              value={rename}
-              maxLength={120}
-              onChange={(event) => onRenameChange(event.target.value)}
-              aria-label="Set name"
+              type="number"
+              min={1}
+              max={20}
+              value={editor.defaultRepetitions}
+              onChange={(event) => onDefaultRepetitionsChange(event.target.value)}
+              disabled={archived || busy || !importDetail}
+              className="vocab-reps-input"
+              aria-label="Default repetitions"
             />
           </label>
-          <Button
-            type="button"
-            size="sm"
-            disabled={busy || rename.trim() === ""}
-            onClick={onRename}
-          >
-            Rename
-          </Button>
-        </div>
-        <div className="vocab-control">
-          <span className="field-label">Collection</span>
-          <div className="row wrap">
-            <Button
-              type="button"
-              size="sm"
-              variant="primary"
-              onClick={onUse}
-              disabled={archived || busy}
-              aria-pressed={selectedForCollection}
-            >
-              Use for collection
-            </Button>
-            {selectedForCollection ? <span className="hint">Selected for collection</span> : null}
-          </div>
-        </div>
-        <div className="vocab-control">
-          <span className="field-label">Duplicate</span>
-          <div className="row wrap">
-            <Input
-              type="text"
-              value={duplicateName}
-              maxLength={120}
-              onChange={(event) => onDuplicateNameChange(event.target.value)}
-              aria-label="New set name"
-              placeholder="New set name"
-            />
-            <Select
-              value={duplicateVersionId}
-              onChange={(event) => onDuplicateVersionChange(event.target.value)}
-              aria-label="Duplicate source version"
-            >
-              {versions.map((version) => (
-                <option key={version.id} value={version.id}>
-                  v{version.versionNo}
-                  {version.id === entry.currentVersionId ? " (current)" : ""} ·{" "}
-                  {version.selectedSignCount}/{version.signCount} signs
-                </option>
-              ))}
-            </Select>
-            <Button
-              type="button"
-              size="sm"
-              disabled={busy || duplicateName.trim() === "" || duplicateVersionId === ""}
-              onClick={onDuplicate}
-            >
-              Duplicate
-            </Button>
-          </div>
-        </div>
-        <div className="vocab-control">
-          <span className="field-label">Lifecycle</span>
-          <Button
-            type="button"
-            size="sm"
-            variant="danger"
-            disabled={archived || busy}
-            onClick={onArchive}
-          >
-            Archive
-          </Button>
-        </div>
-      </div>
-
-      <section className="vocab-versions stack" aria-label="Version history">
-        <h3>Version history</h3>
-        <p className="hint">Versions are immutable snapshots; saving edits creates a new version.</p>
-        <Table aria-label="Immutable versions">
-          <THead>
-            <TR>
-              <TH>Version</TH>
-              <TH>Source</TH>
-              <TH>Signs</TH>
-              <TH>Attempts</TH>
-              <TH>Default reps</TH>
-              <TH>Created</TH>
-            </TR>
-          </THead>
-          <TBody>
-            {versions.map((version) => {
-              const current = version.id === entry.currentVersionId;
-              return (
-                <TR key={version.id} className={current ? "vocab-version-current" : undefined}>
-                  <TD>
-                    <span className="mono">v{version.versionNo}</span>
-                    {current ? <span className="hint"> Current</span> : null}
-                  </TD>
-                  <TD>
-                    {version.sourceName}
-                    <span className="hint"> · {shortSha(version.sha256)}</span>
-                  </TD>
-                  <TD>
-                    {version.selectedSignCount}/{version.signCount} signs
-                  </TD>
-                  <TD>{version.totalAttempts}</TD>
-                  <TD>{version.defaultRepetitions}</TD>
-                  <TD>{formatDateTime(version.createdAtMs)}</TD>
-                </TR>
-              );
-            })}
-          </TBody>
-        </Table>
-      </section>
-
-      <section className="vocab-update-import" aria-label="Update import">
-        <h3>Update import</h3>
-        <div className="row wrap">
           <Input
-            type="file"
-            accept={ACCEPT}
-            disabled={archived || busy}
-            aria-label="Update import file"
-            onChange={(event) => onUpdateFile(event.target.files?.[0] ?? null)}
+            type="search"
+            placeholder="Search Nepali, English or ID"
+            value={editor.search}
+            onChange={(event) => onSignSearchChange(event.target.value)}
+            aria-label="Search signs"
+            className="vocab-sign-search"
           />
-          <Button
-            type="button"
-            size="sm"
-            disabled={archived || busy || !updateFile}
-            onClick={onUpdateImport}
-          >
-            Update import
-          </Button>
-        </div>
-        <p className="hint" style={{ marginTop: 6 }}>
-          Imports a new file as a new immutable version of this set. Same sign IDs must keep the same
-          labels.
-        </p>
-        {updatePreview ? (
-          updatePreview.valid ? (
-            <p className="hint">
-              Preview valid · {updatePreview.rows.length} rows · SHA-256{" "}
-              <span className="mono">{shortSha(updatePreview.sha256)}</span>
-            </p>
-          ) : (
-            <ul className="vocab-issues" role="alert">
-              {updatePreview.issues.map((issue, index) => (
-                <li key={`${issue.row}-${issue.field}-${index}`}>
-                  Row {issue.row} · {issue.field}: {issue.message}
-                </li>
-              ))}
-            </ul>
-          )
-        ) : null}
-        {updateError ? (
-          <p className="hint" role="alert" style={{ color: "var(--bad)" }}>
-            {updateError}
-          </p>
-        ) : null}
-      </section>
-
-      <section className="vocab-editor stack" aria-label="Sign configuration">
-        <div className="row space-between wrap">
-          <h3>Signs</h3>
-          <div className="row wrap">
-            <label className="field" style={{ marginBottom: 0 }}>
-              <span className="field-label">Default repetitions</span>
-              <Input
-                type="number"
-                min={1}
-                max={20}
-                value={editor.defaultRepetitions}
-                onChange={(event) => onDefaultRepetitionsChange(event.target.value)}
-                disabled={archived || busy}
-                style={{ width: 90 }}
-                aria-label="Default repetitions"
-              />
-            </label>
-            <Input
-              type="search"
-              placeholder="Search label or ID"
-              value={editor.search}
-              onChange={(event) => onSignSearchChange(event.target.value)}
-              aria-label="Search signs"
-            />
+          {showKindFilter ? (
             <Select
               value={editor.kind}
-              onChange={(event) => onSignKindChange(event.target.value as SignEditorState["kind"])}
+              onChange={(event) =>
+                onSignKindChange(event.target.value as SignEditorState["kind"])
+              }
               aria-label="Filter signs by type"
             >
               <option value="all">All types</option>
               <option value="static">Static</option>
               <option value="dynamic">Dynamic</option>
             </Select>
-          </div>
+          ) : null}
         </div>
-        <p className="hint">
-          {selectedCount}/{editor.drafts.length} selected · {attempts} attempts · ~
-          {estimatedMinutes(attempts)} min
+
+        <p className="hint vocab-selection-summary" role="status" aria-live="polite">
+          {plan.selectedCount} of {plan.totalCount} signs selected
+          {hiddenSelected > 0
+            ? ` · ${hiddenSelected} selected outside this filter`
+            : ""}
         </p>
+
         {importError ? (
-          <p className="hint" role="alert" style={{ color: "var(--bad)" }}>
+          <p className="hint vocab-error" role="alert">
             {importError}
           </p>
         ) : null}
-        {!importDetail ? (
-          <p className="hint">Loading signs…</p>
-        ) : (
-          <Table aria-label="Signs in this version">
+        {!importDetail && !importError ? <p className="hint">Loading signs…</p> : null}
+        {importDetail ? (
+          <Table aria-label="Signs in this version" className="vocab-sign-table">
             <THead>
               <TR>
-                <TH>#</TH>
-                <TH>Sign ID</TH>
-                <TH>Nepali</TH>
-                <TH>English</TH>
-                <TH>Type</TH>
-                <TH>Reps</TH>
-                <TH>Include</TH>
+                <TH className="vocab-col-check">
+                  <TriStateCheckbox
+                    state={visibleState}
+                    label={
+                      visibleState === "all"
+                        ? "Deselect all visible signs"
+                        : "Select all visible signs"
+                    }
+                    disabled={archived || busy || visibleDrafts.length === 0}
+                    onChange={onSetVisibleInclude}
+                  />
+                </TH>
+                <TH>Sign</TH>
+                <TH>Repetitions</TH>
               </TR>
             </THead>
             <TBody>
-              {visibleDrafts.map((draft) => (
-                <TR key={draft.row.ordinal}>
-                  <TD className="mono">{draft.row.ordinal}</TD>
-                  <TD className="mono">{draft.row.signId}</TD>
-                  <TD lang="ne">{draft.row.labelNe}</TD>
-                  <TD>{draft.row.labelEn || "—"}</TD>
-                  <TD>{draft.row.kind || "—"}</TD>
-                  <TD style={{ width: 96 }}>
-                    <Input
-                      type="number"
-                      min={1}
-                      max={20}
-                      value={draft.repetitions}
-                      placeholder={draft.row.repetitions ? String(draft.row.repetitions) : "default"}
-                      disabled={archived || busy}
-                      onChange={(event) =>
-                        onDraftChange(draft.row.ordinal, { repetitions: event.target.value })
-                      }
-                      aria-label={`Repetitions for ${draft.row.labelNe}`}
-                    />
-                  </TD>
-                  <TD>
-                    <Checkbox
-                      type="checkbox"
-                      checked={draft.include}
-                      disabled={archived || busy}
-                      onChange={(event) =>
-                        onDraftChange(draft.row.ordinal, { include: event.target.checked })
-                      }
-                      aria-label={`Include ${draft.row.labelNe}`}
-                    />
-                  </TD>
-                </TR>
-              ))}
+              {visibleDrafts.map((draft) => {
+                const override = isRepetitionOverride(draft);
+                const inherited = inheritedRepetitions(draft, editor.defaultRepetitions);
+                return (
+                  <TR key={draft.row.ordinal} className="vocab-sign-row">
+                    <TD className="vocab-col-check">
+                      <Checkbox
+                        type="checkbox"
+                        checked={draft.include}
+                        disabled={archived || busy}
+                        onChange={(event) =>
+                          onDraftChange(draft.row.ordinal, { include: event.target.checked })
+                        }
+                        aria-label={`Include ${draft.row.labelNe}`}
+                      />
+                    </TD>
+                    <TD data-label="Sign">
+                      <div
+                        className="vocab-sign-label"
+                        title={`${draft.row.signId}${draft.row.kind ? ` · ${draft.row.kind}` : ""}`}
+                        aria-label={`${draft.row.labelNe}${draft.row.labelEn ? ` (${draft.row.labelEn})` : ""}, ${draft.row.signId}${draft.row.kind ? `, ${draft.row.kind}` : ""}`}
+                      >
+                        <span className="vocab-sign-ne" lang="ne">
+                          {draft.row.labelNe}
+                        </span>
+                        {draft.row.labelEn ? (
+                          <span className="vocab-sign-en">{draft.row.labelEn}</span>
+                        ) : null}
+                      </div>
+                    </TD>
+                    <TD data-label="Repetitions" className="vocab-reps-cell">
+                      <Input
+                        type="number"
+                        min={1}
+                        max={20}
+                        value={draft.repetitions}
+                        placeholder={inherited}
+                        disabled={archived || busy}
+                        onChange={(event) =>
+                          onDraftChange(draft.row.ordinal, {
+                            repetitions: event.target.value,
+                          })
+                        }
+                        className="vocab-reps-input"
+                        aria-label={`Repetitions for ${draft.row.labelNe}`}
+                      />
+                      {override ? (
+                        <>
+                          <span className="vocab-rep-state vocab-rep-override">Override</span>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={archived || busy}
+                            onClick={() => onDraftChange(draft.row.ordinal, { repetitions: "" })}
+                            aria-label={`Reset repetitions for ${draft.row.labelNe} to default`}
+                          >
+                            Reset
+                          </Button>
+                        </>
+                      ) : (
+                        <span
+                          className="vocab-rep-state hint"
+                          title={
+                            draft.row.repetitions
+                              ? `Inherited from import row (${draft.row.repetitions})`
+                              : `Inherited from default (${inherited})`
+                          }
+                        >
+                          Inherited
+                        </span>
+                      )}
+                    </TD>
+                  </TR>
+                );
+              })}
             </TBody>
           </Table>
-        )}
+        ) : null}
+
         {validationError ? (
-          <p className="hint" role="alert" style={{ color: "var(--bad)" }}>
+          <p className="hint vocab-validation" role="alert">
             {validationError}
           </p>
         ) : null}
-        <div className="row space-between wrap">
-          <p className="hint">Saving creates immutable version v{entry.versionNo + 1}.</p>
-          <Button
-            type="button"
-            variant="primary"
-            onClick={onSaveVersion}
-            disabled={archived || busy || Boolean(validationError) || !importDetail}
-          >
-            Save as new version
-          </Button>
-        </div>
+
+        {dirty ? (
+          <div className="vocab-dirty-bar" role="region" aria-label="Unsaved changes">
+            <div className="vocab-dirty-copy">
+              <strong>Unsaved changes</strong>
+              <span className="hint">Saving creates immutable version v{nextVersion}.</span>
+            </div>
+            <div className="row wrap">
+              <Button type="button" size="sm" onClick={onDiscard} disabled={busy}>
+                Discard
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                onClick={onSaveVersion}
+                disabled={archived || busy || Boolean(validationError) || !importDetail}
+              >
+                Save as new version
+              </Button>
+            </div>
+          </div>
+        ) : null}
       </section>
     </section>
   );
 }
 
-// Re-export helper for consumers that initialise a draft from a loaded version.
-export { initializeSignDrafts };
+export function UpdateImportPreview({ preview }: { preview: VocabularyPreview | null }) {
+  if (!preview) return null;
+  if (preview.valid) {
+    return (
+      <p className="hint" role="status">
+        Preview valid · {preview.rows.length} rows · SHA-256{" "}
+        <span className="mono">{shortSha(preview.sha256)}</span>
+      </p>
+    );
+  }
+  return (
+    <ul className="vocab-issues" role="alert">
+      {preview.issues.map((issue, index) => (
+        <li key={`${issue.row}-${issue.field}-${index}`}>
+          Row {issue.row} · {issue.field}: {issue.message}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function VersionHistoryTable({
+  versions,
+  currentVersionId,
+}: {
+  versions: readonly VocabularySetVersion[];
+  currentVersionId: string;
+}) {
+  const ordered = [...versions].sort((a, b) => b.versionNo - a.versionNo);
+  return (
+    <Table aria-label="Immutable versions" className="vocab-version-table">
+      <THead>
+        <TR>
+          <TH>Version</TH>
+          <TH>Source</TH>
+          <TH>Signs</TH>
+          <TH>Attempts</TH>
+          <TH>Default reps</TH>
+          <TH>Created</TH>
+        </TR>
+      </THead>
+      <TBody>
+        {ordered.map((version) => {
+          const current = version.id === currentVersionId;
+          return (
+            <TR key={version.id} className={current ? "vocab-version-current" : undefined}>
+              <TD>
+                <span className="mono">v{version.versionNo}</span>
+                {current ? <span className="hint"> Current</span> : null}
+              </TD>
+              <TD>
+                {version.sourceName}
+                <span className="hint"> · {shortSha(version.sha256)}</span>
+              </TD>
+              <TD>
+                {version.selectedSignCount}/{version.signCount} signs
+              </TD>
+              <TD>{version.totalAttempts}</TD>
+              <TD>{version.defaultRepetitions}</TD>
+              <TD>{formatDateTime(version.createdAtMs)}</TD>
+            </TR>
+          );
+        })}
+      </TBody>
+    </Table>
+  );
+}

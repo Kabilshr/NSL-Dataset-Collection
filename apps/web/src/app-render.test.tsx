@@ -11,6 +11,7 @@ import { VocabularyScreen } from "./screens/VocabularyScreen";
 import { VolunteerIntro } from "./volunteer/VolunteerIntro";
 import { VolunteerSummary } from "./volunteer/RecordingView";
 import { QualityChecklist, QualityWarningLine } from "./volunteer/QualityPanel";
+import { showsHeaderContext } from "./App";
 
 function render(element: ReactElement): string {
   return renderToStaticMarkup(<AppProvider>{element}</AppProvider>);
@@ -37,12 +38,22 @@ describe("admin screens", () => {
     expect(html).toContain("Configure vocabulary");
   });
 
-  it("renders Vocabulary with import, searchable library and empty state", () => {
+  it("renders Vocabulary as a library-only page with one heading and Import files primary action", () => {
     const html = render(<VocabularyScreen />);
-    expect(html).toContain("Import vocabulary");
-    expect(html).toContain("Vocabulary sets");
+    expect(html.match(/<h1[^>]*>Vocabulary<\/h1>/g)?.length).toBe(1);
+    expect(html).toContain("Import files");
     expect(html).toContain('aria-label="Search vocabulary sets"');
-    expect(html).toContain("No vocabulary sets yet");
+    expect(html).toContain("Show archived");
+    expect(html).toContain(">No vocabulary sets yet<");
+    expect(html).not.toContain("Import a CSV or XLSX file");
+    expect(html).not.toContain("Import vocabulary files");
+    expect(html).not.toContain("Drop CSV or XLSX files here");
+  });
+
+  it("hides the redundant shell header context only on Vocabulary", () => {
+    expect(showsHeaderContext("vocabulary")).toBe(false);
+    expect(showsHeaderContext("collect")).toBe(true);
+    expect(showsHeaderContext("settings")).toBe(true);
   });
 
   it("renders Recordings with an actionable empty state and no permanent active-session notice", () => {

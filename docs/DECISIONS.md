@@ -66,7 +66,38 @@ processing worker by default; no fixed trimming.
   origins for new sessions and do not fabricate set membership for legacy
   sessions. Combined exports remain unfiltered unless the researcher explicitly
   scopes them by set; existing consent, review, current-asset and UNKNOWN rules
-  remain unchanged.
+   remain unchanged.
+
+## Vocabulary progressive-disclosure refactor (2026-12-17)
+
+- Keep `#/vocabulary` as a library-only landing route; open editors at
+  `#/vocabulary/<setId>` so browser refresh/back/forward preserve location.
+  Do not auto-open the first set. Hide the shell's redundant Vocabulary context
+  label on this route. The library has one “Vocabulary” h1; the editor has one
+  set-name h1 and a Back to vocabulary link.
+- Preserve selection semantics: the app persists a selected set ID locally,
+  and collection start pins that set's current immutable version. There is no
+  separately persisted historical-version selection or active-session edit
+  guard. Do not suggest that editing a set mutates sessions already started.
+- Keep the refactor frontend-only. Do not add schema/API operations: archive has
+  no restore endpoint, and permanent deletion is unsupported. Disable archiving
+  the locally selected collection set in this UI and direct the user to select
+  another set first; archive still leaves session history intact.
+- Use existing Radix-backed shared primitives and the established dark tokens.
+  Use focused Sheets/dialogs for occasional management; if a shared DropdownMenu
+  primitive is absent, implement one accessible in-tree rather than adding a
+  dependency. Keep menu Escape dismissal/focus return and keyboard operation.
+- Opening a management action from a library row must not navigate to the
+  editor or strand the operator on a different route after the dialog closes.
+- Keep imports queued independently from navigation: successful import updates
+  the library and reports partial results without automatically opening the
+  created set. Names remain editable before confirmation; display fallbacks
+  never mutate persisted names or source filenames.
+- The existing schema does not record whether a set name was auto-derived or
+  explicitly entered. Therefore the readable-name fallback is necessarily a
+  presentation heuristic for an exact equality between the persisted name and
+  the source filename stem; it must preserve all non-matching explicit names
+  and never write the fallback back to storage.
 
 ## Review interval initialization and trim saves (2026-12-17)
 

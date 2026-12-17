@@ -1,5 +1,79 @@
 # Project state
 
+## Vocabulary progressive-disclosure refactor (2026-12-17)
+
+- Started from the local vocabulary-set implementation at `5ea3ae9`; the
+  separate pre-existing `opencode.jsonc` edit is protected and must remain
+  untouched/unstaged.
+- User authorized existing configured role agents after provider disclosure.
+  `opencode debug agents` reports the configured implementation agents use
+  `opencode-go/deepseek-v4.1-flash`; no model configuration will be changed.
+- Scope is `apps/web` and synthetic UI tests only. Do not change API/storage
+  contracts, database schema, Collect/recording engine, Review Editor or
+  playback implementation.
+- Initial audit found `VocabularyScreen` currently auto-opens the first set
+  and stores library, detail/editor, import queue and all management-dialog
+  state together; route parsing currently accepts only top-level hash routes.
+  Existing domain views live in `apps/web/src/vocabulary/views.tsx`.
+- Read-only preservation audit confirmed the API client/queue already support
+  one immutable import per set version, CSV/XLSX, sequential multi-file
+  processing, preview validation, explicit same-content choice, partial
+  success, and mutation request IDs. Existing editor helpers enforce 1–20
+  repetitions, imported-row/default/selection precedence, version snapshots,
+  and optimistic current-version checks.
+- Routing change needed: add `#/vocabulary/<setId>` in `App.tsx` and pass route
+  identity into the screen; `#/vocabulary` stays library-only. Remove the
+  auto-open effect. Import success may update the list but must not implicitly
+  navigate into an editor. Hide shell `header-context` on Vocabulary. The
+  library route has one `<h1>Vocabulary</h1>`; the editor route has one `<h1>`
+  using the set name and a Back to vocabulary link.
+- Persisted “in use” state is `AppProvider.selectedSetId` in local storage;
+  session start pins that set's current version. No persisted historical
+  collection-version selection exists. Archive API does not reject an active
+  local selection; UI will prevent archiving the currently selected set and
+  ask the operator to choose another first. No active-session editing guard,
+  restore endpoint, or permanent deletion exists; retain those limitations and
+  existing historic access rather than imply unsupported operations.
+- Locked component boundary: frontend owns `App.tsx`, `VocabularyScreen.tsx`,
+  `screens/VocabularyScreen.test.tsx`, `app-render.test.tsx`, presentation
+  components under `apps/web/src/vocabulary/` except the import dialog, and
+  Vocabulary-specific styling in `styles.css`. General owns shared
+  `components/ui/dialog.tsx` + tests, `vocabulary/ImportDialog.tsx` + tests,
+  staged import queue behavior + tests, and the synthetic
+  `scripts/qa/multi-vocabulary.browser.spec.ts` regression updates. The shared
+  Dialog exports are `Dialog`, `DialogTrigger`, `DialogClose`, `DialogContent`,
+  `DialogTitle`, `DialogDescription`; content uses new `ui-modal*` CSS classes
+  to avoid changing existing AlertDialog consumers. Frontend will consume the
+  import dialog's controlled props and render its own CSS.
+- Component acceptance: hash-backed `#/vocabulary` and `#/vocabulary/<id>`;
+  explicit library row navigation; no auto-open; one heading; contextual
+  keyboard-operable set menu; dialog-contained import/rename/duplicate/update/
+  history/details flows; current-selection indicator distinct from viewed
+  route; immutable version save/discard with dirty guard; 1512, 1280, 1024 and
+  480px isolated browser checks. Existing API, SQLite/schema and capture/review
+  paths remain untouched.
+- Independent review caught and drove fixes for an obsolete display-name
+  assertion, incomplete library action coverage, route changes caused by
+  library-hosted dialogs, outside-click menu focus stealing, raw notification
+  names, unstyled native upload control, and Archive focus restoration.
+  Library management dialogs now leave the hash/history unchanged; row menu
+  outside-pointer dismissal no longer restores focus to the old trigger; both
+  generic and Archive dialogs restore focus; upload retains a keyboard-accessible
+  native input behind a visible Browse files control. Browser coverage verifies
+  library and editor actions, success/failure/cancel, hash/history invariance,
+  keyboard/focus behavior, dirty browser-back/forward/sidebar guards, import
+  template/partial results, and collection activation.
+- Final coordinator verification: `bun run test` passed contracts (69 paths,
+  55 schemas, 55 refs), TypeScript, full Go tests/vet, and 602 web tests /
+  3,822 assertions. `bun run build` passed with the existing
+  `recording/browser.ts` static/dynamic import warning. Fresh served
+  `multi-vocabulary.browser.spec.ts` passed 11/11; screenshots at
+  1512×982, 1280×800, 1024×768 and 480×844 are in ignored
+  `dev-artifacts/qa/screenshots/`. Visually inspected current library/editor and
+  import-dialog screenshots; synthetic metrics report no overflow or clipped
+  controls. Final independent read-only re-review and staged-diff audit remain
+  before the local commit.
+
 ## Multi-vocabulary library and session-level set selection (2026-12-17)
 
 - Architecture and compatibility decisions are locked in `docs/DECISIONS.md`:
